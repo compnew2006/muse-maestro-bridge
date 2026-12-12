@@ -132,26 +132,26 @@ func TestRoleRevokeQueueAlertsRetention(t *testing.T) {
 	}
 	// Send without a mailbox configured: durably queued, visible.
 	out = c.mustRun("send", "--db", c.db, "--identity", c.ident,
-		"--to", "worker-a", "--type", "task.assign", "--task", "task-1",
-		"--payload", `{"title":"t","goal":"x","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`, "--idempotency-key", "cli-task-1")
+		"--to", "worker-a", "--type", "escalate", "--task", "task-1",
+		"--payload", `{"kind":"notice","detail":"x"}`, "--idempotency-key", "cli-task-1")
 	if !strings.Contains(out, "queued") {
 		t.Fatalf("send output: %s", out)
 	}
 	// Resend with the same key and content: duplicate, no second copy.
 	out = c.mustRun("send", "--db", c.db, "--identity", c.ident,
-		"--to", "worker-a", "--type", "task.assign", "--task", "task-1",
-		"--payload", `{"title":"t","goal":"x","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`, "--idempotency-key", "cli-task-1")
+		"--to", "worker-a", "--type", "escalate", "--task", "task-1",
+		"--payload", `{"kind":"notice","detail":"x"}`, "--idempotency-key", "cli-task-1")
 	if !strings.Contains(out, "duplicate") || !strings.Contains(out, "no second copy") {
 		t.Fatalf("resend output: %s", out)
 	}
 	// Same key with different content is refused.
 	if code := c.run("send", "--db", c.db, "--identity", c.ident,
-		"--to", "worker-a", "--type", "task.assign", "--task", "task-1",
-		"--payload", `{"title":"t","goal":"y","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`, "--idempotency-key", "cli-task-1"); code == 0 {
+		"--to", "worker-a", "--type", "escalate", "--task", "task-1",
+		"--payload", `{"kind":"notice","detail":"y"}`, "--idempotency-key", "cli-task-1"); code == 0 {
 		t.Fatal("same idempotency key with different payload accepted via CLI")
 	}
 	out = c.mustRun("queue", "--db", c.db, "--member", "worker-a")
-	if strings.Count(out, "task.assign") != 1 {
+	if strings.Count(out, "escalate") != 1 {
 		t.Fatalf("queue output after resend/conflict, want exactly one copy: %s", out)
 	}
 	out = c.mustRun("alerts", "--db", c.db)

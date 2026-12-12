@@ -30,9 +30,10 @@ type BackupManifest struct {
 	AuditEntries  int       `json:"audit_entries"`
 	Traces        int       `json:"traces,omitempty"`
 	Tasks         int       `json:"tasks,omitempty"`
+	Reviews       int       `json:"reviews,omitempty"`
 }
 
-func (s *Store) countsLocked() (members, pending, auditEntries, traces, tasks int, err error) {
+func (s *Store) countsLocked() (members, pending, auditEntries, traces, tasks, reviews int, err error) {
 	err = s.db.QueryRow(`SELECT COUNT(*) FROM members`).Scan(&members)
 	if err != nil {
 		return
@@ -49,7 +50,10 @@ func (s *Store) countsLocked() (members, pending, auditEntries, traces, tasks in
 	if err != nil {
 		return
 	}
-	err = s.db.QueryRow(`SELECT COUNT(*) FROM tasks`).Scan(&tasks)
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM tasks`).Scan(&tasks); err != nil {
+		return
+	}
+	err = s.db.QueryRow(`SELECT COUNT(*) FROM review_rounds`).Scan(&reviews)
 	return
 }
 
@@ -96,7 +100,7 @@ func (s *Store) Backup(destPath string, now time.Time) (BackupManifest, error) {
 		s.mu.Unlock()
 		return BackupManifest{}, err
 	}
-	members, pending, auditEntries, traces, tasks, err := s.countsLocked()
+	members, pending, auditEntries, traces, tasks, reviews, err := s.countsLocked()
 	if err != nil {
 		s.mu.Unlock()
 		return BackupManifest{}, err
@@ -138,7 +142,7 @@ func (s *Store) Backup(destPath string, now time.Time) (BackupManifest, error) {
 		CreatedAt: now.UTC(), SchemaVersion: schemaVersion,
 		DBFile: filepath.Base(destPath), SHA256: digest,
 		AuditAnchor: anchor, Members: members,
-		QueuePending: pending, AuditEntries: auditEntries, Traces: traces, Tasks: tasks,
+		QueuePending: pending, AuditEntries: auditEntries, Traces: traces, Tasks: tasks, Reviews: reviews,
 	}
 	raw, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -254,7 +258,7 @@ func RestoreBackup(backupPath, destDir string) (BackupManifest, error) {
 		return fail(fmt.Errorf("store: restored audit anchor: %w", err))
 	}
 	restored.mu.Lock()
-	members, pending, auditEntries, traces, tasks, err := restored.countsLocked()
+	members, pending, auditEntries, traces, tasks, reviews, err := restored.countsLocked()
 	restored.mu.Unlock()
 	if err != nil {
 		return fail(err)
@@ -262,11 +266,12 @@ func RestoreBackup(backupPath, destDir string) (BackupManifest, error) {
 	if members != manifest.Members || pending != manifest.QueuePending ||
 		auditEntries != manifest.AuditEntries ||
 		(manifest.SchemaVersion >= 2 && traces != manifest.Traces) ||
-		(manifest.SchemaVersion >= 3 && tasks != manifest.Tasks) {
+		(manifest.SchemaVersion >= 3 && tasks != manifest.Tasks) ||
+		(manifest.SchemaVersion >= 4 && reviews != manifest.Reviews) {
 		return fail(fmt.Errorf(
-			"store: restored counts members=%d pending=%d audit=%d traces=%d tasks=%d, manifest says %d/%d/%d/%d/%d",
-			members, pending, auditEntries, traces, tasks,
-			manifest.Members, manifest.QueuePending, manifest.AuditEntries, manifest.Traces, manifest.Tasks))
+			"store: restored counts members=%d pending=%d audit=%d traces=%d tasks=%d reviews=%d, manifest says %d/%d/%d/%d/%d/%d",
+			members, pending, auditEntries, traces, tasks, reviews,
+			manifest.Members, manifest.QueuePending, manifest.AuditEntries, manifest.Traces, manifest.Tasks, manifest.Reviews))
 	}
 	if _, err := restored.AppendAudit("owner", "backup.restored", manifest.DBFile,
 		map[string]any{"sha256": manifest.SHA256, "anchor_seq": manifest.AuditAnchor.Seq},

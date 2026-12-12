@@ -388,6 +388,15 @@ func (c *Client) Send(ctx context.Context, params SendParams) (SendResult, error
 	if err := task.ValidatePayload(params.Type, params.Payload); err != nil {
 		return SendResult{}, err
 	}
+	// Review direction: only the maestro opens review, and
+	// verdicts go to the maestro alone — a verdict to another
+	// reviewer would break independence before they record theirs.
+	if params.Type == protocol.MessageReviewRequest {
+		return SendResult{}, fmt.Errorf("client: review.request comes only from the maestro")
+	}
+	if params.Type == protocol.MessageReviewVerdict && params.To != c.maestroName {
+		return SendResult{}, fmt.Errorf("client: review.verdict goes to the maestro only, not %q", params.To)
+	}
 	peer, ok, err := c.peer(params.To)
 	if err != nil {
 		return SendResult{}, err
@@ -671,11 +680,13 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 	if err := task.ValidatePayload(env.Type, payload); err != nil {
 		return reject("invalid_task_payload", true)
 	}
-	if env.Type == protocol.MessageTaskAssign && env.From != c.maestroName {
+	if (env.Type == protocol.MessageTaskAssign || env.Type == protocol.MessageReviewRequest) &&
+		env.From != c.maestroName {
 		return reject("task_assign_not_maestro", true)
 	}
 	switch env.Type {
-	case protocol.MessageTaskAccept, protocol.MessageTaskProgress, protocol.MessageTaskResult:
+	case protocol.MessageTaskAccept, protocol.MessageTaskProgress, protocol.MessageTaskResult,
+		protocol.MessageReviewVerdict:
 		return reject("task_lifecycle_misdirected", true)
 	}
 

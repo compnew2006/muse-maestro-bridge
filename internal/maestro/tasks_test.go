@@ -120,9 +120,17 @@ func TestAssignAcceptProgressResultLifecycle(t *testing.T) {
 	if !foundLate {
 		t.Fatalf("late result alert missing: %+v", alerts)
 	}
-	// Review acceptance (Task 8 will drive this; the gate lives here).
-	accepted, err := f.svc.RecordAcceptedResult("task-1", "env-result-1", "maestro")
-	if err != nil || accepted.State != store.TaskAccepted {
+	// Review acceptance (Task 8): the result auto-opened a round
+	// with reviewer-a; their accept verdict wins it. Direct
+	// acceptance without a round is refused.
+	if _, err := f.svc.RecordAcceptedResult("task-1", "env-result-1", "maestro"); err == nil {
+		t.Fatal("direct acceptance bypassed the review quorum")
+	}
+	f.now = t0.Add(22 * time.Minute)
+	f.submitFrom(t, f.reviewer, "env-verdict-1", protocol.MessageReviewVerdict, "task-1",
+		[]byte(`{"verdict":"accept","reason":"evidence holds","findings":[],"result_ref":"env-result-1","round":1}`))
+	accepted, found, err := f.st.GetTask("task-1")
+	if err != nil || !found || accepted.State != store.TaskAccepted {
 		t.Fatalf("accepted = %+v err=%v", accepted, err)
 	}
 }
@@ -300,9 +308,10 @@ func TestTaskPayloadAndDirectionGuards(t *testing.T) {
 	if got.State != store.TaskAssigned {
 		t.Fatalf("task moved by refused mail: %+v", got)
 	}
-	// Generic maestro send of a malformed assign payload is refused too.
+	// Generic maestro send of an assign is refused: assignment
+	// goes through the lifecycle record, never around it.
 	if _, _, err := f.svc.SendAsMaestro(ctx, "worker-a", protocol.MessageTaskAssign,
-		"task-9", protocol.ScopePairwise, "", []byte(`{"title":"x"}`)); !errors.Is(err, task.ErrInvalidPayload) {
-		t.Fatalf("send malformed assign err = %v", err)
+		"task-9", protocol.ScopePairwise, "", []byte(`{"title":"x"}`)); err == nil {
+		t.Fatal("generic send bypassed the task record")
 	}
 }

@@ -1,8 +1,9 @@
-// Package task is the task-lifecycle payload contract (Task 7):
+// Package task is the task-lifecycle payload contract (Tasks 7-8):
 // the strict shapes for task.assign / task.accept / task.progress /
-// task.result, the sensitivity and side-effect classes the maestro
-// records at assignment, and the assignment modes (named member by
-// default, or the available queue).
+// task.result and review.request / review.verdict, the sensitivity
+// and side-effect classes the maestro records at assignment, and
+// the assignment modes (named member by default, or the available
+// queue).
 //
 // Payloads travel sealed to the recipient, so structure is
 // validated at the two ends that can read them — the sender before
@@ -49,22 +50,41 @@ const (
 	MaxFileBytes        = 512
 	MaxOpenRisks        = 32
 	MaxRiskBytes        = 1000
+	MaxCriteriaBytes    = 4000
+	MaxFindings         = 32
+	MaxFindingBytes     = 1000
 )
 
 // Sensitivity is the maestro's classification at assignment
-// (ADR-0006): normal work needs one reviewer, sensitive work two
-// plus the owner approval gate (Tasks 8/9). Any member may raise
-// it; only the owner may lower it — that rule is the skill's, the
-// value recorded here is the maestro's at assignment time.
+// (ADR-0006): normal work needs one reviewer, large or sensitive
+// work two independent reviewers, and sensitive work also carries
+// the owner approval gate (Task 9). Any member may raise it to
+// sensitive; only the owner may lower it.
 type Sensitivity string
 
 const (
 	SensitivityNormal    Sensitivity = "normal"
+	SensitivityLarge     Sensitivity = "large"
 	SensitivitySensitive Sensitivity = "sensitive"
 )
 
 func (s Sensitivity) Valid() bool {
-	return s == SensitivityNormal || s == SensitivitySensitive
+	switch s {
+	case SensitivityNormal, SensitivityLarge, SensitivitySensitive:
+		return true
+	}
+	return false
+}
+
+// RequiredReviewers is the review quorum for the classification:
+// one for normal work, two independent reviewers for large or
+// sensitive work. The store enforces it at round opening and at
+// verdict counting; it never silently drops.
+func (s Sensitivity) RequiredReviewers() int {
+	if s == SensitivityNormal {
+		return 1
+	}
+	return 2
 }
 
 // SideEffectClass decides what a disappearance mid-task means.
@@ -307,6 +327,137 @@ func ParseResult(payload []byte) (Result, error) {
 	}, nil
 }
 
+// Verdict is a reviewer's judgment on one result: accept it,
+// return it for repair with findings, or reject it with findings.
+type Verdict string
+
+const (
+	VerdictAccept Verdict = "accept"
+	VerdictRepair Verdict = "repair"
+	VerdictReject Verdict = "reject"
+)
+
+func (v Verdict) Valid() bool {
+	switch v {
+	case VerdictAccept, VerdictRepair, VerdictReject:
+		return true
+	}
+	return false
+}
+
+// ReviewRequest is a review.request payload (maestro → reviewer).
+// It carries the result under review itself — a bare reference is
+// not reviewable and file transfer is a later task — plus the
+// criteria and the round it belongs to. It deliberately names no
+// other reviewer and no other verdict: independence is structural,
+// each request is sealed to its reviewer alone.
+type ReviewRequest struct {
+	ResultRef   string      `json:"result_ref"`
+	Criteria    string      `json:"criteria"`
+	Sensitivity Sensitivity `json:"sensitivity"`
+	Round       int         `json:"round"`
+	Result      Result      `json:"result"`
+}
+
+// ReviewVerdict is a review.verdict payload (reviewer → maestro,
+// never reviewer → reviewer). It binds to exactly one result and
+// round; repair and reject must carry findings the executor can
+// act on. CitedInsights is the RoMem-lite reuse instrument.
+type ReviewVerdict struct {
+	Verdict       Verdict  `json:"verdict"`
+	Reason        string   `json:"reason"`
+	Findings      []string `json:"findings"`
+	ResultRef     string   `json:"result_ref"`
+	Round         int      `json:"round"`
+	CitedInsights []string `json:"cited_insights,omitempty"`
+}
+
+// ParseReviewRequest strictly decodes a review.request payload,
+// including the embedded result's own strict shape.
+func ParseReviewRequest(payload []byte) (ReviewRequest, error) {
+	var raw struct {
+		ResultRef   string          `json:"result_ref"`
+		Criteria    string          `json:"criteria"`
+		Sensitivity Sensitivity     `json:"sensitivity"`
+		Round       int             `json:"round"`
+		Result      json.RawMessage `json:"result"`
+	}
+	if err := decodeStrict(payload, &raw); err != nil {
+		return ReviewRequest{}, err
+	}
+	if err := requireText("result_ref", raw.ResultRef, 128); err != nil {
+		return ReviewRequest{}, err
+	}
+	if err := requireText("criteria", raw.Criteria, MaxCriteriaBytes); err != nil {
+		return ReviewRequest{}, err
+	}
+	if !raw.Sensitivity.Valid() {
+		return ReviewRequest{}, fmt.Errorf("task: unknown sensitivity %q", raw.Sensitivity)
+	}
+	if raw.Round < 1 {
+		return ReviewRequest{}, fmt.Errorf("task: review round must be >= 1")
+	}
+	if len(raw.Result) == 0 {
+		return ReviewRequest{}, fmt.Errorf("task: review request must carry the result under review")
+	}
+	result, err := ParseResult(raw.Result)
+	if err != nil {
+		return ReviewRequest{}, err
+	}
+	return ReviewRequest{
+		ResultRef: raw.ResultRef, Criteria: raw.Criteria,
+		Sensitivity: raw.Sensitivity, Round: raw.Round, Result: result,
+	}, nil
+}
+
+// ParseReviewVerdict strictly decodes a review.verdict payload.
+// findings must be present; repair/reject findings must be
+// non-empty — a return without actionable findings is a refusal
+// to review, not a verdict.
+func ParseReviewVerdict(payload []byte) (ReviewVerdict, error) {
+	var raw struct {
+		Verdict       Verdict   `json:"verdict"`
+		Reason        string    `json:"reason"`
+		Findings      *[]string `json:"findings"`
+		ResultRef     string    `json:"result_ref"`
+		Round         int       `json:"round"`
+		CitedInsights []string  `json:"cited_insights,omitempty"`
+	}
+	if err := decodeStrict(payload, &raw); err != nil {
+		return ReviewVerdict{}, err
+	}
+	if !raw.Verdict.Valid() {
+		return ReviewVerdict{}, fmt.Errorf("task: unknown verdict %q", raw.Verdict)
+	}
+	if err := requireText("reason", raw.Reason, MaxReasonBytes); err != nil {
+		return ReviewVerdict{}, err
+	}
+	if raw.Findings == nil {
+		return ReviewVerdict{}, fmt.Errorf("task: findings is required (empty list is a claim)")
+	}
+	if raw.Verdict != VerdictAccept && len(*raw.Findings) == 0 {
+		return ReviewVerdict{}, fmt.Errorf("task: %s verdict requires findings", raw.Verdict)
+	}
+	if len(*raw.Findings) > MaxFindings {
+		return ReviewVerdict{}, fmt.Errorf("task: findings has %d entries, cap is %d", len(*raw.Findings), MaxFindings)
+	}
+	for _, finding := range *raw.Findings {
+		if err := requireText("findings entry", finding, MaxFindingBytes); err != nil {
+			return ReviewVerdict{}, err
+		}
+	}
+	if err := requireText("result_ref", raw.ResultRef, 128); err != nil {
+		return ReviewVerdict{}, err
+	}
+	if raw.Round < 1 {
+		return ReviewVerdict{}, fmt.Errorf("task: review round must be >= 1")
+	}
+	return ReviewVerdict{
+		Verdict: raw.Verdict, Reason: raw.Reason, Findings: *raw.Findings,
+		ResultRef: raw.ResultRef, Round: raw.Round, CitedInsights: raw.CitedInsights,
+	}, nil
+}
+
 // ValidatePayload validates a payload if its type is a task
 // lifecycle type; other types belong to their own schemas and pass.
 // Both send paths and both receive paths call this, so a malformed
@@ -322,6 +473,10 @@ func ValidatePayload(typ protocol.MessageType, payload []byte) error {
 		_, err = ParseProgress(payload)
 	case protocol.MessageTaskResult:
 		_, err = ParseResult(payload)
+	case protocol.MessageReviewRequest:
+		_, err = ParseReviewRequest(payload)
+	case protocol.MessageReviewVerdict:
+		_, err = ParseReviewVerdict(payload)
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidPayload, err)

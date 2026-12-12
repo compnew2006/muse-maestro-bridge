@@ -516,6 +516,27 @@ func (s *Store) queueQuery(query string, args ...any) ([]QueueItem, error) {
 	return items, rows.Err()
 }
 
+// QueueItemByEnvelope returns one queued envelope by sender and
+// envelope ID, acked or not, while the queue record still exists.
+// The review loop uses it to re-read a sealed result/verdict the
+// maestro is entitled to open (manual dispatch after a restart,
+// repair findings) without storing plaintext in the review record.
+func (s *Store) QueueItemByEnvelope(from, envelopeID string) (QueueItem, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, err := scanQueueItem(s.db.QueryRow(
+		`SELECT `+queueColumns+` FROM queue
+		 WHERE from_member = ? AND envelope_id = ? ORDER BY seq LIMIT 1`,
+		from, envelopeID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return QueueItem{}, false, nil
+	}
+	if err != nil {
+		return QueueItem{}, false, err
+	}
+	return item, true, nil
+}
+
 // PendingFor returns the member's unacknowledged queue in order,
 // terminally failed items included: failed mail stays visible here
 // (status and last error) until the recipient acks it, so a

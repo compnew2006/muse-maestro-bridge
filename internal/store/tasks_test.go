@@ -56,13 +56,22 @@ func TestTaskLifecycleNamedAcceptProgressResultAccepted(t *testing.T) {
 	if err != nil || late.Disposition != ResultLate || late.Task.ResultEnvelopeID != "env-r1" {
 		t.Fatalf("late = %+v err=%v", late, err)
 	}
-	// Review acceptance: only the pending result can win.
-	if _, err := st.RecordAcceptedResult("task-1", "env-r2", "maestro", t0.Add(22*time.Minute)); err == nil {
-		t.Fatal("late result accepted over the pending one")
+	// Review acceptance (Task 8): no direct acceptance path — only
+	// a completed review round wins a result.
+	if _, err := st.RecordAcceptedResult("task-1", "env-r1", "maestro", t0.Add(22*time.Minute)); err == nil {
+		t.Fatal("direct acceptance bypassed the review quorum")
 	}
-	done, err := st.RecordAcceptedResult("task-1", "env-r1", "maestro", t0.Add(23*time.Minute))
-	if err != nil || done.State != TaskAccepted || done.AcceptedResultEnvelopeID != "env-r1" {
-		t.Fatalf("accepted = %+v err=%v", done, err)
+	if _, err := st.OpenReview("task-1", []string{"reviewer-a"}, "maestro", t0.Add(22*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	verdictOut, err := st.recordTaskEvent("task-1", "reviewer-a", "env-v1",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(23*time.Minute))
+	if err != nil || verdictOut.ReviewState != ReviewAccepted {
+		t.Fatalf("verdict = %+v err=%v", verdictOut, err)
+	}
+	done, _, _ := st.GetTask("task-1")
+	if done.State != TaskAccepted || done.AcceptedResultEnvelopeID != "env-r1" {
+		t.Fatalf("accepted = %+v", done)
 	}
 	// Idempotent re-record of the same winner; a different winner refused.
 	if _, err := st.RecordAcceptedResult("task-1", "env-r1", "maestro", t0.Add(24*time.Minute)); err != nil {

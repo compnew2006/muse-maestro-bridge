@@ -633,7 +633,7 @@ func TestForeignUnknownAndPoisonRejectedVisibly(t *testing.T) {
 	// maestro redelivery must still deliver it).
 	peerEnv, err := protocol.NewEnvelope(protocol.EnvelopeParams{
 		ID: "peer-1", IdempotencyKey: "peer-1", From: "reviewer-a", To: "worker-a",
-		Type: protocol.MessageReviewVerdict, TaskID: "task-1", Scope: protocol.ScopePairwise,
+		Type: protocol.MessageEscalate, TaskID: "task-1", Scope: protocol.ScopePairwise,
 		Payload: []byte("looks good"), SentAt: f.now,
 	})
 	if err != nil {

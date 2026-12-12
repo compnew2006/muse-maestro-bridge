@@ -232,15 +232,25 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 		// maestro assigns, and accept/progress/result come back to
 		// the maestro. Lifecycle mail in any other direction would
 		// move work off-record, so it is refused visibly.
-		if env.Type == protocol.MessageTaskAssign && env.From != s.cfg.Name {
+		if (env.Type == protocol.MessageTaskAssign || env.Type == protocol.MessageReviewRequest) &&
+			env.From != s.cfg.Name {
 			_ = s.store.RejectUndecodable(env.From, "task_assign_not_maestro", now)
-			return SubmitResult{}, fmt.Errorf("%w: task.assign from %q, only the maestro assigns",
-				task.ErrInvalidPayload, env.From)
+			return SubmitResult{}, fmt.Errorf("%w: %s from %q, only the maestro assigns and opens review",
+				task.ErrInvalidPayload, env.Type, env.From)
 		}
 		if isTaskLifecycleReply(env.Type) && (env.To != s.cfg.Name || env.From == s.cfg.Name) {
 			_ = s.store.RejectUndecodable(env.From, "task_lifecycle_not_to_maestro", now)
 			return SubmitResult{}, fmt.Errorf("%w: %s from %q to %q; lifecycle replies go to the maestro",
 				task.ErrInvalidPayload, env.Type, env.From, env.To)
+		}
+		// Verdicts travel reviewer → maestro only. A verdict
+		// addressed to another reviewer would break independence
+		// before that reviewer records their own, so it is refused
+		// here and never relayed.
+		if env.Type == protocol.MessageReviewVerdict && (env.To != s.cfg.Name || env.From == s.cfg.Name) {
+			_ = s.store.RejectUndecodable(env.From, "review_verdict_not_to_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: review.verdict from %q to %q; verdicts go to the maestro only",
+				task.ErrInvalidPayload, env.From, env.To)
 		}
 		// Mail addressed to the maestro itself is mail the maestro
 		// can open: memory and task payloads are validated here
@@ -431,16 +441,27 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 	case protocol.MessageReviewVerdict:
 		payload, err := env.OpenPayload(s.identity)
 		if err != nil {
-			// Unopenable local mail still queues for the maestro
-			// agent to see; only the citation reading is skipped.
-			return opts, nil
+			_ = s.store.RejectUndecodable(env.From, "review_undecryptable", now)
+			return opts, fmt.Errorf("%w: review payload from %q does not open", task.ErrInvalidPayload, env.From)
+		}
+		if err := task.ValidatePayload(env.Type, payload); err != nil {
+			_ = s.store.RejectUndecodable(env.From, "invalid_review_payload", now)
+			return opts, err
+		}
+		verdict, err := task.ParseReviewVerdict(payload)
+		if err != nil {
+			return opts, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
 		}
 		ids, _, err := memory.CitedInsights(payload)
 		if err != nil {
 			opts.CitationInvalid = true
-			return opts, nil
+		} else {
+			opts.Citations = ids
 		}
-		opts.Citations = ids
+		opts.TaskEvent = &store.TaskEvent{
+			Kind: "verdict", Verdict: verdict.Verdict,
+			ResultRef: verdict.ResultRef, Round: verdict.Round,
+		}
 	}
 	return opts, nil
 }
@@ -463,11 +484,26 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 // queue retention deletes the acked original, a duplicate returns
 // an envelope carrying only the identity/metadata fields.
 func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.MessageType, taskID string, scope protocol.Scope, idempotencyKey string, payload []byte) (protocol.Envelope, bool, error) {
+	// task.assign and review.request carry lifecycle records:
+	// sending them generically would move work off-record, so
+	// they go through AssignTask/DispatchReview only.
+	if typ == protocol.MessageTaskAssign || typ == protocol.MessageReviewRequest {
+		return protocol.Envelope{}, false, fmt.Errorf(
+			"maestro: %s goes through the task/review record (task-assign/review-open), not generic send", typ)
+	}
+	return s.sendAsMaestro(ctx, to, typ, taskID, scope, idempotencyKey, payload, false)
+}
+
+// sendAsMaestro is SendAsMaestro plus the recorded-lifecycle
+// types, for the assignment/review paths that wrote the record
+// first.
+func (s *Service) sendAsMaestro(ctx context.Context, to string, typ protocol.MessageType, taskID string, scope protocol.Scope, idempotencyKey string, payload []byte, recorded bool) (protocol.Envelope, bool, error) {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
 	if typ == protocol.MessageMemberAnnounce || typ == protocol.MessageHeartbeat {
 		return protocol.Envelope{}, false, fmt.Errorf("maestro: %s is a member-to-maestro message, not maestro-originated", typ)
 	}
+	_ = recorded
 	if scope == "" {
 		scope = protocol.ScopePairwise
 	}

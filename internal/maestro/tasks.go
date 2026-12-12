@@ -129,9 +129,9 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 // retry never queues a second copy and a reassignment (new
 // attempt) is a new envelope to the new assignee.
 func (s *Service) sendAssign(ctx context.Context, t store.Task) error {
-	_, _, err := s.SendAsMaestro(ctx, t.Assignee, protocol.MessageTaskAssign,
+	_, _, err := s.sendAsMaestro(ctx, t.Assignee, protocol.MessageTaskAssign,
 		t.ID, protocol.ScopePairwise,
-		fmt.Sprintf("task-assign:%s:%d", t.ID, t.Attempt), t.AssignPayload)
+		fmt.Sprintf("task-assign:%s:%d", t.ID, t.Attempt), t.AssignPayload, true)
 	return err
 }
 
@@ -273,8 +273,9 @@ func (s *Service) CancelTask(ctx context.Context, taskID, reason string) (store.
 	return updated, nil
 }
 
-// RecordAcceptedResult records the review-accepted result (Task 8
-// drives the review; the first-wins gate lives in the store).
+// RecordAcceptedResult re-records the review-accepted winner
+// idempotently. There is no direct acceptance: a result wins only
+// through a completed review round (see reviews.go).
 func (s *Service) RecordAcceptedResult(taskID, envelopeID, actor string) (store.Task, error) {
 	return s.store.RecordAcceptedResult(taskID, envelopeID, actor, s.now())
 }
@@ -327,6 +328,8 @@ func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, o
 				fmt.Sprintf("your accept of task %s was refused (%s); do not start it", env.TaskID, outcome.Refusal),
 				"task-notice:"+env.ID+":task_accept_refused")
 		}
+	case "verdict":
+		s.afterReviewOutcome(ctx, env, outcome)
 	case "progress":
 		if outcome.Recorded && outcome.Task.State == store.TaskRunning {
 			_, _ = s.store.ClearAlerts("task_stuck", env.From, s.now())
@@ -336,6 +339,13 @@ func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, o
 		case store.ResultPendingReview:
 			_, _ = s.store.ClearAlerts("task_stuck", env.From, s.now())
 			_, _ = s.store.ClearAlerts("task_outcome_unknown", env.From, s.now())
+			// Open the review round at once with the quorum the
+			// sensitivity requires; a shortage alerts visibly
+			// inside DispatchReview and waits for review-open.
+			if _, err := s.DispatchReview(ctx, env.TaskID, nil, ""); err != nil {
+				s.cfg.Logger.Warn("review dispatch after result",
+					"task", env.TaskID, "error", err)
+			}
 			if _, err := s.DispatchAvailable(ctx); err != nil {
 				s.cfg.Logger.Warn("dispatch after result", "error", err)
 			}

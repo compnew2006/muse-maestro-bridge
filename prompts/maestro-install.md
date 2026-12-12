@@ -21,7 +21,7 @@
 - دعوة صندوق بريد المايسترو (لمرة واحدة): `{{MAESTRO_MAILBOX_INVITE: أو «موجودة/مستهلكة» إن كان التثبيت قائمًا}}`
 - قائمة الفريق المطلوبة (اسم + دور افتراضي لكل عضو، بلا المايسترو):
   `{{ROSTER: مثال worker-a=worker, reviewer-a=reviewer}}`
-- نسخة المهارة المطلوبة: `muse-bridge/1.2.0` (ما لم يكتب المالك غيرها: `{{SKILL_VERSION}}`)
+- نسخة المهارة المطلوبة: `muse-bridge/1.3.0` (ما لم يكتب المالك غيرها: `{{SKILL_VERSION}}`)
 
 ## دورك وحدودك أولًا
 
@@ -79,7 +79,7 @@
    شغّل اختبارات المستودع (`go test ./...`)؛ إن فشلت توقف وبلّغ،
    ولا تثبّت بناءً فاشل الاختبار.
 4. **الهوية والقاعدة — مرة واحدة فقط:** إن لم توجد هوية، شغّل:
-   `maestro init --db ~/.muse-bridge/maestro.db --identity ~/.muse-bridge/maestro-identity.json --name {{MAESTRO_NAME}} --skill muse-bridge/1.2.0`
+   `maestro init --db ~/.muse-bridge/maestro.db --identity ~/.muse-bridge/maestro-identity.json --name {{MAESTRO_NAME}} --skill muse-bridge/1.3.0`
    إن وجدت هوية وقاعدة قائمتان، **لا تعيد init ولا تحذفهما ولا
    تولّد هوية جديدة**؛ هذا إصلاح/ترقية. تحقق من صلاحياتهما (0600)
    ومن أن الاسم يطابق المطلوب؛ عدم التطابق عائق يُبلَّغ لا يُصلَح
