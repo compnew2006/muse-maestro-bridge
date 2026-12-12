@@ -516,8 +516,8 @@ func TestForwardFailureStaysQueuedThenSucceeds(t *testing.T) {
 	f.mailbox.mu.Lock()
 	f.mailbox.failSend = true
 	f.mailbox.mu.Unlock()
-	env, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
-		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise, []byte(`{"work":"x"}`))
+	env, _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
+		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise, "", []byte(`{"work":"x"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,6 +546,82 @@ func TestForwardFailureStaysQueuedThenSucceeds(t *testing.T) {
 	}
 }
 
+func TestSendAsMaestroIdempotencyKeyResendNoSecondCopy(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	ctx := context.Background()
+	payload := []byte(`{"work":"x"}`)
+	env, duplicate, err := f.svc.SendAsMaestro(ctx, "worker-a",
+		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise,
+		"assign-task-1", payload)
+	if err != nil || duplicate {
+		t.Fatalf("first send: duplicate=%v err=%v", duplicate, err)
+	}
+	if env.IdempotencyKey != "assign-task-1" {
+		t.Fatalf("envelope key = %q, want caller key", env.IdempotencyKey)
+	}
+	if pending, _ := f.st.PendingFor("worker-a", 10); len(pending) != 1 {
+		t.Fatalf("pending after first send = %d, want 1", len(pending))
+	}
+	if got := f.mailbox.inboxCount("worker-a"); got != 1 {
+		t.Fatalf("worker inbox after first send = %d, want 1", got)
+	}
+
+	// Retry after doubt about delivery, an hour later: same key and
+	// content must return the original envelope and queue/relay no
+	// second copy, even though a re-seal would differ on the wire.
+	f.now = t0.Add(time.Hour)
+	again, duplicate, err := f.svc.SendAsMaestro(ctx, "worker-a",
+		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise,
+		"assign-task-1", payload)
+	if err != nil || !duplicate {
+		t.Fatalf("resend: duplicate=%v err=%v", duplicate, err)
+	}
+	if again.ID != env.ID {
+		t.Fatalf("resend envelope ID = %q, want original %q", again.ID, env.ID)
+	}
+	if pending, _ := f.st.PendingFor("worker-a", 10); len(pending) != 1 {
+		t.Fatalf("pending after resend = %d, want 1 (no second copy)", len(pending))
+	}
+	if got := f.mailbox.inboxCount("worker-a"); got != 1 {
+		t.Fatalf("worker inbox after resend = %d, want 1 (no second copy)", got)
+	}
+
+	// Same key, different content is a conflict, never a silent
+	// duplicate and never a second copy.
+	if _, _, err := f.svc.SendAsMaestro(ctx, "worker-a",
+		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise,
+		"assign-task-1", []byte(`{"work":"y"}`)); !errors.Is(err, protocol.ErrIdempotencyConflict) {
+		t.Fatalf("same key different payload: err=%v, want idempotency conflict", err)
+	}
+	if _, _, err := f.svc.SendAsMaestro(ctx, "reviewer-a",
+		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise,
+		"assign-task-1", payload); !errors.Is(err, protocol.ErrIdempotencyConflict) {
+		t.Fatalf("same key different recipient: err=%v, want idempotency conflict", err)
+	}
+	if pending, _ := f.st.PendingFor("worker-a", 10); len(pending) != 1 {
+		t.Fatalf("pending after conflicts = %d, want 1", len(pending))
+	}
+	if pending, _ := f.st.PendingFor("reviewer-a", 10); len(pending) != 0 {
+		t.Fatalf("reviewer pending after conflict = %d, want 0", len(pending))
+	}
+
+	// The absorbed retry is audited exactly once as a duplicate.
+	entries, err := f.st.AuditEntries(0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicates := 0
+	for _, e := range entries {
+		if e.Kind == "message.duplicate" {
+			duplicates++
+		}
+	}
+	if duplicates != 1 {
+		t.Fatalf("message.duplicate audited %d times, want 1", duplicates)
+	}
+}
+
 func TestOversizeEnvelopeFailsTerminallyWithAlert(t *testing.T) {
 	f := newFixture(t, Config{})
 	f.registerDirect(t)
@@ -553,8 +629,8 @@ func TestOversizeEnvelopeFailsTerminallyWithAlert(t *testing.T) {
 	for i := range big {
 		big[i] = 'x'
 	}
-	if _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
-		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise, big); err != nil {
+	if _, _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
+		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise, "", big); err != nil {
 		t.Fatal(err)
 	}
 	pending, _ := f.st.PendingFor("worker-a", 10)
@@ -592,8 +668,8 @@ func TestOversizeEnvelopeFailsTerminallyWithAlert(t *testing.T) {
 		t.Fatalf("forward_failed alert did not remain open: %v %v", alerts, err)
 	}
 	// And it does not block later mail to the same member.
-	if _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
-		protocol.MessageTaskAssign, "task-2", protocol.ScopePairwise, []byte(`{"work":"y"}`)); err != nil {
+	if _, _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
+		protocol.MessageTaskAssign, "task-2", protocol.ScopePairwise, "", []byte(`{"work":"y"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.mailbox.inboxCount("worker-a"); got != 1 {
@@ -786,8 +862,8 @@ func TestInviteCannotGrantMaestroAndAnnounceMustAddressMaestro(t *testing.T) {
 	if _, err := f.svc.Submit(context.Background(), announce); err == nil {
 		t.Fatal("announce addressed to a non-maestro accepted")
 	}
-	if _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
-		protocol.MessageHeartbeat, "", protocol.ScopePrivate, nil); err == nil {
+	if _, _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
+		protocol.MessageHeartbeat, "", protocol.ScopePrivate, "", nil); err == nil {
 		t.Fatal("maestro-originated heartbeat accepted")
 	}
 }

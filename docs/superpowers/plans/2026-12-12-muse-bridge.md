@@ -158,11 +158,15 @@ small interface, behaviour hidden behind it, tested through that interface.
 **Files:** Create `skill/muse-bridge/SKILL.md`, `prompts/maestro-install.md`, `prompts/client-install.md`
 **Interfaces:** Produces the versioned skill every member installs (roles, message formats, memory-ask etiquette, review, escalation, owner override, secrets ban, trust hierarchy) and the two self-contained install prompts. Re-pasting either prompt repairs/upgrades idempotently; skill version announced on connect (Task 4) and maestro flags stale versions before assigning sensitive work.
 
-- [ ] Write skill from spec sections (roles, messages, RoMem-lite memory, review, escalation, override, trust)
-- [ ] Write maestro prompt: understand role → install service + skill → set roster/default roles → generate per-member invites → verify health → report readiness
-- [ ] Write client prompt: understand assigned role → install client + skill → join with invite → announce → connection + memory-ask self-test → report readiness or exact blocker
+- [x] Write skill from spec sections (roles, messages, RoMem-lite memory, review, escalation, override, trust)
+  - Done 2026-12-13: `skill/muse-bridge/SKILL.md` version `muse-bridge/1.0.0` (announced on announce/heartbeat), including the owner-approved sensitive list, payload formats for all 13 types, and the skill-agreement limits.
+- [x] Write maestro prompt: understand role → install service + skill → set roster/default roles → generate per-member invites → verify health → report readiness
+  - Done 2026-12-13: `prompts/maestro-install.md`, idempotent re-paste, fingerprint export, revocation/rollback; mailbox invites remain owner-seeded and the prompt says so.
+- [x] Write client prompt: understand assigned role → install client + skill → join with invite → announce → connection + memory-ask self-test → report readiness or exact blocker
+  - Done 2026-12-13: `prompts/client-install.md`, maestro fingerprint pinning, 5s wake-hook registration, pending-vs-confirmed readiness states.
 - [ ] Dry-run both prompts on a fresh account pair, including re-paste upgrade, rollback to previous version, and member revocation; fix every place the receiving Muse had to guess
-- [ ] Commit
+  - Local dry-run done 2026-12-13 (two isolated local homes, Worker-mirroring fake relay, built binaries): join→confirm→announce→memory-ask/answer→hook wake/done/silent, re-paste init refused, rollback path, revocation rejected at maestro. Evidence in HANDOFF.md. Fresh live account pair still pending the owner (Task 4 live check), so this box stays open.
+- [x] Commit (branch `task5-skill-prompts`, PR to main, merge after independent green review)
 
 ### Task 6: Memory ask — RoMem-lite traces and scoped insights
 

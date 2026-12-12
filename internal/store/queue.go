@@ -327,6 +327,68 @@ func (s *Store) AcceptEnvelope(env protocol.Envelope, wire []byte, queue, relay 
 	return result, err
 }
 
+// DedupRecord is what the dedup table remembers about one accepted
+// (sender, idempotency key): the envelope ID it was accepted under,
+// and the queued item while that item still exists. Item is nil
+// after queue retention deletes the acked item; the dedup record
+// itself is what keeps a late retry from queueing a second copy.
+type DedupRecord struct {
+	EnvelopeID string
+	Item       *QueueItem
+}
+
+// LookupDedup reports the record for (from, idempotencyKey), if any.
+// Maestro-originated retries check this before sealing: a re-sealed
+// retry never matches the original wire hash, so AcceptEnvelope
+// alone would report a conflict instead of a duplicate.
+func (s *Store) LookupDedup(from, idempotencyKey string) (DedupRecord, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var record DedupRecord
+	err := s.db.QueryRow(
+		`SELECT envelope_id FROM dedup
+		 WHERE from_member = ? AND idempotency_key = ?`,
+		from, idempotencyKey).Scan(&record.EnvelopeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DedupRecord{}, false, nil
+	}
+	if err != nil {
+		return DedupRecord{}, false, err
+	}
+	item, err := scanQueueItem(s.db.QueryRow(
+		`SELECT `+queueColumns+` FROM queue
+		 WHERE from_member = ? AND envelope_id = ?`, from, record.EnvelopeID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return record, true, nil
+	}
+	if err != nil {
+		return DedupRecord{}, false, err
+	}
+	record.Item = &item
+	return record, true, nil
+}
+
+// RecordDuplicate audits a retry that dedup absorbed without
+// queueing a second copy, mirroring the message.duplicate entry
+// AcceptEnvelope writes for an identical redelivery. Metadata only,
+// never payload.
+func (s *Store) RecordDuplicate(env protocol.Envelope, now time.Time) error {
+	_, err := s.AppendAudit(env.From, "message.duplicate", env.From,
+		messageDetail(env), now)
+	return err
+}
+
+// RecordIdempotencyConflict audits a caller-keyed retry whose key
+// was first used with different content, mirroring the
+// message.rejected entry AcceptEnvelope writes for the same
+// condition on the inbound path. Metadata only, never payload.
+func (s *Store) RecordIdempotencyConflict(env protocol.Envelope, now time.Time) error {
+	detail := messageDetail(env)
+	detail["reason"] = "idempotency_conflict"
+	_, err := s.AppendAudit("maestro", "message.rejected", env.From, detail, now)
+	return err
+}
+
 // RejectUndecodable audits mail that could not even be decoded or
 // whose claimed sender does not match the transport sender, so
 // foreign traffic is visible without trusting its contents. Claimed

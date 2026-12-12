@@ -133,13 +133,26 @@ func TestRoleRevokeQueueAlertsRetention(t *testing.T) {
 	// Send without a mailbox configured: durably queued, visible.
 	out = c.mustRun("send", "--db", c.db, "--identity", c.ident,
 		"--to", "worker-a", "--type", "task.assign", "--task", "task-1",
-		"--payload", `{"work":"x"}`)
+		"--payload", `{"work":"x"}`, "--idempotency-key", "cli-task-1")
 	if !strings.Contains(out, "queued") {
 		t.Fatalf("send output: %s", out)
 	}
+	// Resend with the same key and content: duplicate, no second copy.
+	out = c.mustRun("send", "--db", c.db, "--identity", c.ident,
+		"--to", "worker-a", "--type", "task.assign", "--task", "task-1",
+		"--payload", `{"work":"x"}`, "--idempotency-key", "cli-task-1")
+	if !strings.Contains(out, "duplicate") || !strings.Contains(out, "no second copy") {
+		t.Fatalf("resend output: %s", out)
+	}
+	// Same key with different content is refused.
+	if code := c.run("send", "--db", c.db, "--identity", c.ident,
+		"--to", "worker-a", "--type", "task.assign", "--task", "task-1",
+		"--payload", `{"work":"y"}`, "--idempotency-key", "cli-task-1"); code == 0 {
+		t.Fatal("same idempotency key with different payload accepted via CLI")
+	}
 	out = c.mustRun("queue", "--db", c.db, "--member", "worker-a")
-	if !strings.Contains(out, "task.assign") {
-		t.Fatalf("queue output: %s", out)
+	if strings.Count(out, "task.assign") != 1 {
+		t.Fatalf("queue output after resend/conflict, want exactly one copy: %s", out)
 	}
 	out = c.mustRun("alerts", "--db", c.db)
 	if !strings.Contains(out, "no open alerts") {

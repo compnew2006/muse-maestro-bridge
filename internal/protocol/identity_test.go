@@ -385,3 +385,31 @@ func TestFingerprintIgnoresRoleAndConfirmNormalizesPaste(t *testing.T) {
 		t.Fatalf("confirm with pasted variant: %v", err)
 	}
 }
+
+func TestIdempotencyEnvelopeIDDerivation(t *testing.T) {
+	maestro := mustIdentity(t, "maestro", RoleMaestro)
+	other := mustIdentity(t, "maestro", RoleMaestro)
+	derive := func(id *Identity, key string, payload []byte) string {
+		return id.IdempotencyEnvelopeID("worker-a", MessageTaskAssign,
+			"task-1", ScopePairwise, key, payload)
+	}
+	base := derive(maestro, "assign-task-1", []byte(`{"work":"x"}`))
+	if again := derive(maestro, "assign-task-1", []byte(`{"work":"x"}`)); again != base {
+		t.Fatalf("same key+content derived %q then %q", base, again)
+	}
+	if changed := derive(maestro, "assign-task-1", []byte(`{"work":"y"}`)); changed == base {
+		t.Fatal("different payload derived the same envelope ID")
+	}
+	if changed := derive(maestro, "assign-task-2", []byte(`{"work":"x"}`)); changed == base {
+		t.Fatal("different key derived the same envelope ID")
+	}
+	// Keyed by the signing key: another identity with the same
+	// member name derives a different ID, so the travelling ID is
+	// not a guessable plain hash of the sealed payload.
+	if changed := derive(other, "assign-task-1", []byte(`{"work":"x"}`)); changed == base {
+		t.Fatal("different signing key derived the same envelope ID")
+	}
+	if !validName(base) {
+		t.Fatalf("derived ID %q is not a valid envelope ID", base)
+	}
+}

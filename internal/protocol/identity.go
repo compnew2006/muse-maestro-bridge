@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -166,6 +167,31 @@ func (id *Identity) Public() PublicIdentity {
 		SigningPublicKey:    append([]byte(nil), id.signingKey.Public().(ed25519.PublicKey)...),
 		EncryptionPublicKey: id.encryptionKey.PublicKey().Bytes(),
 	}
+}
+
+// IdempotencyEnvelopeID derives the envelope ID for a send that
+// carries a caller-chosen idempotency key. Re-sealing the same
+// message never reproduces the same wire form (fresh ephemeral key
+// and nonce, new sent-at), so wire equality cannot distinguish a
+// retry from key reuse with different content. Deriving the ID from
+// the key plus every content field makes that distinction exact:
+// the same key and content derive the same ID (a duplicate), while
+// the same key with any field changed derives a different ID (a
+// conflict). The derivation is HMAC keyed by the signing key, so
+// the ID that travels to the relay and recipient reveals nothing
+// guessable about the sealed payload, unlike a plain content hash.
+func (id *Identity) IdempotencyEnvelopeID(to string, typ MessageType, taskID string, scope Scope, idempotencyKey string, payload []byte) string {
+	mac := hmac.New(sha256.New, id.signingKey.Seed())
+	mac.Write([]byte("muse-maestro-bridge/idempotency-envelope-id/v1\n"))
+	for _, field := range [][]byte{
+		[]byte(id.member), []byte(to), []byte(typ), []byte(taskID),
+		[]byte(scope), []byte(idempotencyKey), payload,
+	} {
+		fmt.Fprintf(mac, "%d:", len(field))
+		mac.Write(field)
+		mac.Write([]byte("\n"))
+	}
+	return "m-" + hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
 // Fingerprint returns this identity's owner-confirmable fingerprint.
