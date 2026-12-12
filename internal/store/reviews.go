@@ -471,8 +471,17 @@ func (s *Store) ReviewRounds(taskID string) ([]ReviewDetail, error) {
 // under the lower classification is invalidated here on record —
 // it never counts toward a sensitive decision, and clearing it
 // leaves the seat replaceable instead of deadlocking the round.
+// An undecided round already past quorum — tie_break awaiting the
+// maestro, or escalated to the owner at the repair cap — is
+// handled the same way inside this transaction: its sensitivity
+// updates with the task, an unconfirmed verdict is invalidated on
+// record, and the round reopens (task back to awaiting_review) so
+// the seat is replaced and two confirmed verdicts complete it; no
+// tie-break or owner decision can ride on the unconfirmed
+// verdict. A tie-break/escalation whose seats are all confirmed
+// keeps its state — only its recorded sensitivity moves.
 // Re-raising an already-sensitive task is idempotent, except that
-// it reconciles an open round a pre-fix raise left unwidened.
+// it reconciles an undecided round a pre-fix raise left behind.
 func (s *Store) RaiseSensitivity(taskID, actor, reason string, now time.Time) (Task, error) {
 	if err := requireNow(now); err != nil {
 		return Task{}, err
@@ -511,7 +520,9 @@ func (s *Store) RaiseSensitivity(taskID, actor, reason string, now time.Time) (T
 			return err
 		}
 		reconciled := false
-		if exists && round.State == ReviewOpen &&
+		undecided := round.State == ReviewOpen || round.State == ReviewTieBreak ||
+			round.State == ReviewEscalatedOwner
+		if exists && undecided &&
 			round.ResultEnvelopeID == t.ResultEnvelopeID {
 			required := task.SensitivitySensitive.RequiredReviewers()
 			if round.Required > required {
@@ -544,7 +555,44 @@ func (s *Store) RaiseSensitivity(taskID, actor, reason string, now time.Time) (T
 				}
 				reconciled = true
 			}
-			if round.Required != required ||
+			detail["round"] = round.Round
+			detail["required"] = required
+			detail["seated"] = len(assignments)
+			if len(unconfirmed) > 0 {
+				detail["unconfirmed_seats"] = strings.Join(unconfirmed, ",")
+			}
+			// Past quorum with an unconfirmed seat, the round
+			// cannot stay decidable: reopen it in this same
+			// transaction (decision fields cleared, task back to
+			// awaiting_review) so the invalidated seat is
+			// replaced and the quorum completes on confirmed
+			// verdicts only. All-confirmed rounds keep their
+			// tie-break/escalation; only sensitivity moves.
+			if round.State != ReviewOpen && len(unconfirmed) > 0 {
+				fromState := round.State
+				if _, err := tx.Exec(
+					`UPDATE review_rounds
+					 SET required = ?, sensitivity = ?, state = ?,
+					     decision = '', decided_by = '', closed_at = NULL
+					 WHERE id = ?`,
+					required, task.SensitivitySensitive, ReviewOpen, round.ID); err != nil {
+					return err
+				}
+				t.State = TaskAwaitingReview
+				if err := updateTaskTx(tx, t, now); err != nil {
+					return err
+				}
+				updated = t
+				if _, err := appendAuditTx(tx, actor, "review.round_reopened", taskID,
+					map[string]any{"round": round.Round, "from_state": fromState,
+						"unconfirmed_seats": strings.Join(unconfirmed, ","),
+						"reason":            "unconfirmed fingerprint after sensitivity raise"}, now); err != nil {
+					return err
+				}
+				detail["reopened"] = true
+				detail["from_state"] = fromState
+				reconciled = true
+			} else if round.Required != required ||
 				round.Sensitivity != task.SensitivitySensitive {
 				if _, err := tx.Exec(
 					`UPDATE review_rounds SET required = ?, sensitivity = ? WHERE id = ?`,
@@ -552,12 +600,6 @@ func (s *Store) RaiseSensitivity(taskID, actor, reason string, now time.Time) (T
 					return err
 				}
 				reconciled = true
-			}
-			detail["round"] = round.Round
-			detail["required"] = required
-			detail["seated"] = len(assignments)
-			if len(unconfirmed) > 0 {
-				detail["unconfirmed_seats"] = strings.Join(unconfirmed, ",")
 			}
 		}
 		if already {
@@ -816,7 +858,12 @@ func applyReviewDecisionTx(tx *sql.Tx, t *Task, round *ReviewRound, decision tas
 // or the owner's decision on a repair-cap escalation. The maestro
 // cannot decide an owner escalation, and a maestro repair at the
 // cap escalates instead of ordering a third round; an owner repair
-// is the one explicit cap exception.
+// is the one explicit cap exception. A sensitive round carrying a
+// recorded verdict from an unconfirmed-fingerprint seat is never
+// decidable here — the raise transaction invalidates such a
+// verdict and reopens the round, and this guard is the defense in
+// depth for a record that predates that handling: re-raising
+// sensitivity reconciles it, deciding on it does not happen.
 func (s *Store) DecideReview(taskID string, decision task.Verdict, actor, reason string, now time.Time) (Task, ReviewRound, error) {
 	if err := requireNow(now); err != nil {
 		return Task{}, ReviewRound{}, err
@@ -861,6 +908,24 @@ func (s *Store) DecideReview(taskID string, decision task.Verdict, actor, reason
 		default:
 			return &rejection{fmt.Errorf("%w: task %s round %d is %s, nothing to decide",
 				ErrTaskTransition, taskID, r.Round, r.State)}
+		}
+		if t.Sensitivity == task.SensitivitySensitive ||
+			r.Sensitivity == task.SensitivitySensitive {
+			assignments, err := assignmentsTx(tx, r.ID)
+			if err != nil {
+				return err
+			}
+			unconfirmed, err := unconfirmedSeatsTx(tx, assignments)
+			if err != nil {
+				return err
+			}
+			for _, a := range assignments {
+				if a.Verdict != "" && containsName(unconfirmed, a.Reviewer) {
+					return &rejection{fmt.Errorf(
+						"%w: task %s sensitive round %d carries a verdict from unconfirmed reviewer %q; re-raise sensitivity to invalidate it and reopen the round",
+						ErrTaskTransition, taskID, r.Round, a.Reviewer)}
+				}
+			}
 		}
 		r.Decision = decision
 		r.DecidedBy = actor

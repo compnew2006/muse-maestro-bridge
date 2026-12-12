@@ -159,10 +159,12 @@ func (s *Service) DecideReview(ctx context.Context, taskID string, decision task
 // RaiseSensitivity raises a task to sensitive (any member may
 // raise; only the owner may lower, which no code path here does)
 // and tops up an open review round to the wider quorum. The store
-// widened the round inside the raise transaction, so a failed
-// top-up (no second eligible seat yet, or a seat left unconfirmed
-// by the raise) leaves the round open and undecidable — visibly,
-// via the persisted alert, never decided on the old quorum.
+// widened the round inside the raise transaction — reopening an
+// undecided tie-break/escalation that carried an unconfirmed
+// verdict, invalidated on record — so a failed top-up (no second
+// eligible seat yet, or a seat left unconfirmed by the raise)
+// leaves the round open and undecidable — visibly, via the
+// persisted alert, never decided on the old quorum.
 func (s *Service) RaiseSensitivity(ctx context.Context, taskID, actor, reason string) (store.Task, error) {
 	updated, err := s.store.RaiseSensitivity(taskID, actor, reason, s.now())
 	if err != nil {

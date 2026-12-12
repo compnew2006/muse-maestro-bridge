@@ -483,3 +483,274 @@ func TestRaiseSensitivityInvalidatesUnconfirmedRecordedVerdict(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Regression (PR #12 re-review): raising sensitivity while a large
+// round sits in tie_break must handle the undecided round inside
+// the raise transaction — the round turns sensitive, the
+// unconfirmed seat's recorded verdict is invalidated on record,
+// and the round reopens so the seat can be replaced. No decision
+// (maestro tie-break included) may accept on the unconfirmed
+// verdict; acceptance needs two confirmed verdicts.
+func TestRaiseSensitivityDuringTieBreakReopensRound(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	addReviewer(t, st, "reviewer-b")
+	addUnconfirmedReviewer(t, st, "reviewer-u")
+	createTaskSens(t, st, "task-1", "worker-a", task.SensitivityLarge)
+	runToResult(t, st, "task-1", "worker-a", "env-r1", t0)
+	if _, err := st.OpenReview("task-1", []string{"reviewer-a", "reviewer-u"}, "maestro", t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.recordTaskEvent("task-1", "reviewer-a", "env-v1",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := st.recordTaskEvent("task-1", "reviewer-u", "env-vu",
+		verdictEvent(task.VerdictRepair, "env-r1", 1), t0.Add(2*time.Hour))
+	if err != nil || out.ReviewState != ReviewTieBreak {
+		t.Fatalf("split verdict = %+v err=%v, want tie_break", out, err)
+	}
+	got, _, _ := st.GetTask("task-1")
+	if got.State != TaskAwaitingTieBreak {
+		t.Fatalf("task = %+v, want awaiting tie-break", got)
+	}
+	raised, err := st.RaiseSensitivity("task-1", "reviewer-a", "now sensitive", t0.Add(3*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raised.Sensitivity != task.SensitivitySensitive || raised.State != TaskAwaitingReview {
+		t.Fatalf("raised task = %+v, want sensitive awaiting_review (round reopened)", raised)
+	}
+	rounds, err := st.ReviewRounds("task-1")
+	if err != nil || len(rounds) != 1 {
+		t.Fatalf("rounds = %+v err=%v", rounds, err)
+	}
+	round := rounds[0].Round
+	if round.State != ReviewOpen || round.Sensitivity != task.SensitivitySensitive ||
+		round.Required != 2 || round.Decision != "" || round.DecidedBy != "" {
+		t.Fatalf("round after raise in tie_break = %+v, want open sensitive required=2 undecided", round)
+	}
+	for _, seat := range rounds[0].Assignments {
+		switch seat.Reviewer {
+		case "reviewer-a":
+			if seat.Verdict != task.VerdictAccept {
+				t.Fatalf("confirmed verdict lost in raise: %+v", seat)
+			}
+		case "reviewer-u":
+			if seat.Verdict != "" {
+				t.Fatalf("unconfirmed verdict survived raise in tie_break: %+v", seat)
+			}
+		}
+	}
+	// No tie-break decision can accept now: the round is open and
+	// only one confirmed verdict stands.
+	if _, _, err := st.DecideReview("task-1", task.VerdictAccept, "maestro",
+		"accept anyway", t0.Add(4*time.Hour)); err == nil {
+		t.Fatal("maestro decided a reopened sensitive round on one confirmed verdict")
+	}
+	got, _, _ = st.GetTask("task-1")
+	if got.State != TaskAwaitingReview {
+		t.Fatalf("task decided after raise in tie_break: %+v", got)
+	}
+	// The invalidated seat is replaceable; the replacement's
+	// confirmed verdict completes the two-confirmed quorum.
+	if _, err := st.ReplaceReviewer("task-1", "reviewer-u", "reviewer-b", "maestro",
+		"unconfirmed fingerprint after sensitivity raise", t0.Add(5*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	out, err = st.recordTaskEvent("task-1", "reviewer-b", "env-v2",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(6*time.Hour))
+	if err != nil || out.ReviewState != ReviewAccepted {
+		t.Fatalf("replacement verdict = %+v err=%v, want accepted on two confirmed", out, err)
+	}
+	got, _, _ = st.GetTask("task-1")
+	if got.State != TaskAccepted || got.AcceptedResultEnvelopeID != "env-r1" {
+		t.Fatalf("task after two confirmed verdicts = %+v", got)
+	}
+	if err := st.VerifyAudit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Regression (PR #12 re-review), guard half: a sensitive tie_break
+// round that still carries a recorded unconfirmed verdict (a raise
+// persisted before this fix, simulated by writing the task's
+// sensitivity directly) must not be decided at all — DecideReview
+// refuses. Re-raising then reconciles the round the same way:
+// invalidate, reopen, replace, two confirmed verdicts.
+func TestDecideReviewRefusesSensitiveTieBreakWithUnconfirmedVerdict(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	addReviewer(t, st, "reviewer-b")
+	addUnconfirmedReviewer(t, st, "reviewer-u")
+	createTaskSens(t, st, "task-1", "worker-a", task.SensitivityLarge)
+	runToResult(t, st, "task-1", "worker-a", "env-r1", t0)
+	if _, err := st.OpenReview("task-1", []string{"reviewer-a", "reviewer-u"}, "maestro", t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.recordTaskEvent("task-1", "reviewer-a", "env-v1",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := st.recordTaskEvent("task-1", "reviewer-u", "env-vu",
+		verdictEvent(task.VerdictRepair, "env-r1", 1), t0.Add(2*time.Hour))
+	if err != nil || out.ReviewState != ReviewTieBreak {
+		t.Fatalf("split verdict = %+v err=%v, want tie_break", out, err)
+	}
+	// Simulate the pre-fix record: the raise landed on the task
+	// only, leaving the tie_break round large with the unconfirmed
+	// verdict recorded.
+	if _, err := st.db.Exec(`UPDATE tasks SET sensitivity = ? WHERE task_id = ?`,
+		string(task.SensitivitySensitive), "task-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.DecideReview("task-1", task.VerdictAccept, "maestro",
+		"accept anyway", t0.Add(3*time.Hour)); err == nil {
+		t.Fatal("maestro decided a sensitive tie_break carrying an unconfirmed verdict")
+	}
+	got, _, _ := st.GetTask("task-1")
+	if got.State != TaskAwaitingTieBreak {
+		t.Fatalf("refused decision moved task: %+v", got)
+	}
+	// Re-raise reconciles the undecided round: invalidate the
+	// unconfirmed verdict and reopen for a confirmed replacement.
+	if _, err := st.RaiseSensitivity("task-1", "reviewer-a", "now sensitive", t0.Add(4*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	rounds, err := st.ReviewRounds("task-1")
+	if err != nil || len(rounds) != 1 || rounds[0].Round.State != ReviewOpen ||
+		rounds[0].Round.Sensitivity != task.SensitivitySensitive {
+		t.Fatalf("round after re-raise = %+v err=%v, want open sensitive", rounds, err)
+	}
+	if _, err := st.ReplaceReviewer("task-1", "reviewer-u", "reviewer-b", "maestro",
+		"unconfirmed fingerprint after sensitivity raise", t0.Add(5*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	out, err = st.recordTaskEvent("task-1", "reviewer-b", "env-v2",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(6*time.Hour))
+	if err != nil || out.ReviewState != ReviewAccepted {
+		t.Fatalf("replacement verdict = %+v err=%v, want accepted on two confirmed", out, err)
+	}
+	if err := st.VerifyAudit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Raising sensitivity during a tie_break whose seats are all
+// confirmed must not reopen the round: the two confirmed verdicts
+// already meet the sensitive quorum, only the round's recorded
+// sensitivity moves, and the maestro can still break the tie.
+// (Reopening here would deadlock — both seats already recorded.)
+func TestRaiseSensitivityDuringTieBreakAllConfirmedStaysDecidable(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	addReviewer(t, st, "reviewer-b")
+	createTaskSens(t, st, "task-1", "worker-a", task.SensitivityLarge)
+	runToResult(t, st, "task-1", "worker-a", "env-r1", t0)
+	if _, err := st.OpenReview("task-1", []string{"reviewer-a", "reviewer-b"}, "maestro", t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.recordTaskEvent("task-1", "reviewer-a", "env-v1",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := st.recordTaskEvent("task-1", "reviewer-b", "env-v2",
+		verdictEvent(task.VerdictRepair, "env-r1", 1), t0.Add(2*time.Hour))
+	if err != nil || out.ReviewState != ReviewTieBreak {
+		t.Fatalf("split verdict = %+v err=%v, want tie_break", out, err)
+	}
+	raised, err := st.RaiseSensitivity("task-1", "reviewer-a", "now sensitive", t0.Add(3*time.Hour))
+	if err != nil || raised.State != TaskAwaitingTieBreak {
+		t.Fatalf("raised task = %+v err=%v, want still awaiting tie-break", raised, err)
+	}
+	rounds, err := st.ReviewRounds("task-1")
+	if err != nil || len(rounds) != 1 || rounds[0].Round.State != ReviewTieBreak ||
+		rounds[0].Round.Sensitivity != task.SensitivitySensitive {
+		t.Fatalf("round after raise = %+v err=%v, want tie_break sensitive", rounds, err)
+	}
+	decided, _, err := st.DecideReview("task-1", task.VerdictAccept, "maestro",
+		"reviewer-a is right", t0.Add(4*time.Hour))
+	if err != nil || decided.State != TaskAccepted {
+		t.Fatalf("tie-break decision = %+v err=%v", decided, err)
+	}
+	if err := st.VerifyAudit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The same undecided-round handling covers a repair-cap owner
+// escalation carrying an unconfirmed verdict: the raise reopens
+// it instead of letting the owner decision ride on that verdict,
+// and the round completes on confirmed verdicts (split again →
+// tie-break → maestro decision).
+func TestRaiseSensitivityDuringOwnerEscalationReopensRound(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	addReviewer(t, st, "reviewer-b")
+	addUnconfirmedReviewer(t, st, "reviewer-u")
+	createTaskSens(t, st, "task-1", "worker-a", task.SensitivityLarge)
+	runToResult(t, st, "task-1", "worker-a", "env-r1", t0)
+	at := t0
+	for round := 1; round <= 3; round++ {
+		ref := "env-r" + string(rune('0'+round))
+		if _, err := st.OpenReview("task-1", []string{"reviewer-a", "reviewer-u"}, "maestro", at); err != nil {
+			t.Fatal(err)
+		}
+		for _, seat := range []string{"reviewer-a", "reviewer-u"} {
+			out, err := st.recordTaskEvent("task-1", seat,
+				"env-v"+string(rune('0'+round))+"-"+seat,
+				verdictEvent(task.VerdictRepair, ref, round), at.Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seat == "reviewer-u" {
+				want := ReviewRepair
+				if round == 3 {
+					want = ReviewEscalatedOwner
+				}
+				if out.ReviewState != want {
+					t.Fatalf("round %d = %+v, want %s", round, out, want)
+				}
+			}
+		}
+		if round < 3 {
+			res, err := st.RecordResult("task-1", "worker-a",
+				"env-r"+string(rune('1'+round)), at.Add(2*time.Hour))
+			if err != nil || res.Disposition != ResultPendingReview {
+				t.Fatalf("repair resubmit round %d = %+v err=%v", round, res, err)
+			}
+		}
+		at = at.Add(3 * time.Hour)
+	}
+	got, _, _ := st.GetTask("task-1")
+	if got.State != TaskEscalatedOwner {
+		t.Fatalf("task = %+v, want escalated to owner", got)
+	}
+	raised, err := st.RaiseSensitivity("task-1", "reviewer-a", "now sensitive", at)
+	if err != nil || raised.State != TaskAwaitingReview {
+		t.Fatalf("raised task = %+v err=%v, want reopened awaiting_review", raised, err)
+	}
+	if _, _, err := st.DecideReview("task-1", task.VerdictAccept, "owner",
+		"accept anyway", at.Add(time.Hour)); err == nil {
+		t.Fatal("owner decided a reopened sensitive round")
+	}
+	if _, err := st.ReplaceReviewer("task-1", "reviewer-u", "reviewer-b", "maestro",
+		"unconfirmed fingerprint after sensitivity raise", at.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	// reviewer-a's confirmed repair stands; reviewer-b accepts:
+	// split on two confirmed verdicts → tie-break, maestro decides.
+	out, err := st.recordTaskEvent("task-1", "reviewer-b", "env-vb",
+		verdictEvent(task.VerdictAccept, "env-r3", 3), at.Add(3*time.Hour))
+	if err != nil || out.ReviewState != ReviewTieBreak {
+		t.Fatalf("replacement verdict = %+v err=%v, want tie_break on confirmed verdicts", out, err)
+	}
+	decided, _, err := st.DecideReview("task-1", task.VerdictAccept, "maestro",
+		"reviewer-b is right", at.Add(4*time.Hour))
+	if err != nil || decided.State != TaskAccepted {
+		t.Fatalf("tie-break decision = %+v err=%v", decided, err)
+	}
+	if err := st.VerifyAudit(); err != nil {
+		t.Fatal(err)
+	}
+}
