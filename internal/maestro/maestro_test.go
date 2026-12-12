@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"muse-maestro-bridge/internal/mailbox"
 	"muse-maestro-bridge/internal/protocol"
 	"muse-maestro-bridge/internal/store"
 )
@@ -825,7 +826,7 @@ func TestForwardingMailboxHostileEnvelopeIDs(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, msg := range msgs {
-		if !mailboxIDRE.MatchString(msg.ID) {
+		if !mailbox.ValidMessageID(msg.ID) {
 			t.Fatalf("forwarded mailbox id %q does not fit the mailbox shape", msg.ID)
 		}
 		if seen[msg.ID] {

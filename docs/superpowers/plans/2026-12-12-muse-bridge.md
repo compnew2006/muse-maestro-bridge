@@ -144,9 +144,13 @@ small interface, behaviour hidden behind it, tested through that interface.
 **Files:** Create `internal/client/`, `cmd/client/` (+ tests)
 **Interfaces:** Consumes wake mechanism (ADR-0003) and protocol. Produces client daemon: joins with invite, announces identity/role/capabilities/skill version, instant notification → wake member Muse with the message, auto-reconnect with missed-message catch-up, heartbeat.
 
-- [ ] Failing tests: reconnect catch-up without duplicates, announce on connect, heartbeat/last-seen, wake adapter invoked exactly once per message, load/quiet-hours caps refuse new work visibly instead of silently queueing forever
-- [ ] Implement; tests green; live check against maestro with the second account
-- [ ] Commit
+- [x] Failing tests: reconnect catch-up without duplicates, announce on connect, heartbeat/last-seen, wake adapter invoked exactly once per message, load/quiet-hours caps refuse new work visibly instead of silently queueing forever
+  - Done 2026-12-13 (TDD, tests written first and observed red): `internal/client/client_test.go` (init pinning, sealed join/announce/heartbeat, durable-before-ack + dedup, reconnect catch-up, foreign/unknown/poison rejection with escalation, load-cap and quiet-hours visible refusal, send queue/flush/idempotency, claim concurrency/timeout/cap, peer pinning, serve reconnect), `internal/client/e2e_test.go` (full join→confirm→announce→task→claim→result→heartbeat-ack against the real Task 3 maestro service over a Worker-mirroring relay), `internal/mailbox/mailbox_test.go`, `cmd/client/main_test.go`.
+- [x] Implement; tests green
+  - Done 2026-12-13: `internal/mailbox/` (shared relay transport extracted from the maestro package, aliases keep its API), `internal/client/` (SQLite WAL + synchronous=FULL local queue, hashed relay IDs, fsync-before-ack, announce/heartbeat, reconnect with re-announce catch-up, wake claim exactly once with timeout reap, load/quiet-hours visible refusal via sealed escalation, pinned peers), `cmd/client/` CLI including the `hook` wake adapter (5s hook check, silent|wake + JSON event), `maestro public-identity` export for the install prompt. Live mailbox `healthz` verified 200; evidence in HANDOFF.md.
+- [ ] Live check against maestro with the second account
+  - Pending the owner's second account + fresh invites (no secrets in this task): install the client there, register the 5s wake hook, and run join→announce→task→wake→result against the live maestro/mailbox. Local end-to-end against the real maestro service is green; the live member wake itself was already proven at the gate (ADR-0003).
+- [x] Commit
 
 ### Task 5: Unified team skill + fixed install prompts
 
