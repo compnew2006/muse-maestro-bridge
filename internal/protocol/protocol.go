@@ -502,7 +502,7 @@ func Decode(wire []byte) (Envelope, error) {
 	if err := dec.Decode(&env); err != nil {
 		return Envelope{}, fmt.Errorf("protocol: decode envelope: %w", err)
 	}
-	if dec.More() {
+	if err := rejectTrailingData(dec); err != nil {
 		return Envelope{}, errors.New("protocol: trailing data after envelope")
 	}
 	env.SentAt = env.SentAt.UTC()

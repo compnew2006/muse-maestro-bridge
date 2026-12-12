@@ -140,6 +140,13 @@ func TestDecodeRejectsUnsupportedVersionUnknownAndTrailing(t *testing.T) {
 	if _, err := Decode(append(wire, []byte(` {}`)...)); err == nil {
 		t.Fatal("trailing JSON accepted")
 	}
+	// Decoder.More reports false for a trailing '}' or ']'; strict
+	// decoding must still reject them (PR #6 re-review).
+	for _, trailing := range []string{`}`, `]`, ` garbage`} {
+		if _, err := Decode(append(append([]byte(nil), wire...), trailing...)); err == nil {
+			t.Fatalf("trailing data %q accepted", trailing)
+		}
+	}
 	if _, err := Decode(make([]byte, MaxEnvelopeBytes+1)); err == nil {
 		t.Fatal("oversize wire accepted")
 	}
