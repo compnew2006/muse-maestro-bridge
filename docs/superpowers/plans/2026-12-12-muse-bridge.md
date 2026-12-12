@@ -78,10 +78,10 @@ small interface, behaviour hidden behind it, tested through that interface.
 **Files:** Create `GLOSSARY.md`, `docs/adr/0001-custom-bridge-not-a2a.md`, `docs/adr/0002-romem-lite-memory.md`, `docs/adr/0004-go-stack.md`, `go.mod`, `README.md`
 **Interfaces:** Produces the canonical vocabulary (Maestro, Member, Role, Task, Trace, Insight, Scope, Override) every later task uses.
 
-- [ ] Write GLOSSARY.md with the design's terms, one precise meaning each
-- [ ] Write ADR-0001 (custom light bridge; A2A/NATS rejected, reasons from spec), ADR-0002 (RoMem-lite over broad sharing, RoMem citation), and ADR-0004 (Go stack choice vs Rust/Elixir/Node/Python, with the library evidence)
-- [ ] Init Go module (go 1.26); `~/go/bin/go build ./...` passes on empty packages
-- [ ] Commit
+- [x] Write GLOSSARY.md with the design's terms, one precise meaning each
+- [x] Write ADR-0001 (custom light bridge; A2A/NATS rejected, reasons from spec), ADR-0002 (RoMem-lite over broad sharing, RoMem citation), and ADR-0004 (Go stack choice vs Rust/Elixir/Node/Python, with the library evidence)
+- [x] Init Go module (go 1.26); `~/go/bin/go build ./...` passes on empty packages
+- [x] Commit
 
 ### Task 1: Wake + transport prototype (throwaway spike) — THE DOUBLE GATE
 
