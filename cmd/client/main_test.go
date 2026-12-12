@@ -214,7 +214,7 @@ func TestClientCLIEndToEnd(t *testing.T) {
 	env2, err := protocol.NewEnvelope(protocol.EnvelopeParams{
 		ID: "m-1", IdempotencyKey: "m-1", From: "maestro", To: "worker-a",
 		Type: protocol.MessageTaskAssign, TaskID: "task-1", Scope: protocol.ScopePairwise,
-		Payload: []byte("do it"), SentAt: time.Now().UTC(),
+		Payload: []byte(`{"title":"t","goal":"do it","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`), SentAt: time.Now().UTC(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func TestClientCLIEndToEnd(t *testing.T) {
 	}
 	// Send a result back; it lands sealed at the maestro relay inbox.
 	out, errOut, code = run("send", "--to", "maestro", "--type", "task.result",
-		"--task", "task-1", "--payload", "finished")
+		"--task", "task-1", "--payload", `{"outcome":"finished","evidence":"e","open_risks":[]}`)
 	if code != 0 || !strings.Contains(out, "sent") {
 		t.Fatalf("send code=%d out=%s stderr=%s", code, out, errOut)
 	}

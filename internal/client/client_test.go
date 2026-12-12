@@ -514,7 +514,7 @@ func TestPollDurableBeforeAckAndDedup(t *testing.T) {
 	f.join()
 	ctx := context.Background()
 	// Envelope ID wider than the mailbox shape must still arrive.
-	env := f.deliverFromMaestro("task:1", protocol.MessageTaskAssign, "task-1", []byte("do the thing"))
+	env := f.deliverFromMaestro("task:1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"do the thing","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
 	relayID := f.mailbox.inboxFor("worker-a")[0].ID
 
 	// Ack fails: the message must already be durably queued locally
@@ -524,7 +524,7 @@ func TestPollDurableBeforeAckAndDedup(t *testing.T) {
 		t.Fatal("poll with failing ack succeeded")
 	}
 	item, ok := f.queueByID(env.ID)
-	if !ok || item.State != client.StatePending || string(item.Payload) != "do the thing" {
+	if !ok || item.State != client.StatePending || !strings.Contains(string(item.Payload), "do the thing") {
 		t.Fatalf("queued before ack: %+v ok=%v", item, ok)
 	}
 	if len(f.mailbox.inboxFor("worker-a")) != 1 {
@@ -570,8 +570,8 @@ func TestReconnectCatchUpMissedWithoutDuplicates(t *testing.T) {
 	f.join()
 	ctx := context.Background()
 	// Mail arrives while the client cannot reach the relay.
-	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte("one"))
-	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte("two"))
+	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"one","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte(`{"title":"t","goal":"two","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
 	f.mailbox.setFail(true, false, false)
 	if _, err := f.client.PollOnce(ctx); err == nil {
 		t.Fatal("poll while relay down succeeded")
@@ -741,8 +741,8 @@ func TestLoadCapRefusesVisibly(t *testing.T) {
 	f := newFixture(t, func(o *client.InitOptions) { o.MaxPending = 1 })
 	f.join()
 	ctx := context.Background()
-	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte("one"))
-	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte("two"))
+	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"one","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte(`{"title":"t","goal":"two","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
 	res, err := f.client.PollOnce(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -772,7 +772,7 @@ func TestLoadCapRefusesVisibly(t *testing.T) {
 		t.Fatal("no load_cap escalation reached the maestro")
 	}
 	// Replies are not new work: accepted even at cap.
-	f.deliverFromMaestro("m-3", protocol.MessageTaskResult, "task-0", []byte("done earlier"))
+	f.deliverFromMaestro("m-3", protocol.MessageEscalate, "", []byte(`{"kind":"notice","detail":"done earlier"}`))
 	res, err = f.client.PollOnce(ctx)
 	if err != nil || res.Accepted != 1 {
 		t.Fatalf("reply at cap: %+v err=%v", res, err)
@@ -793,7 +793,7 @@ func TestLoadCapRefusesVisibly(t *testing.T) {
 	if err := f.client.Done("m-1"); err != nil {
 		t.Fatal(err)
 	}
-	f.deliverFromMaestro("m-4", protocol.MessageTaskAssign, "task-4", []byte("four"))
+	f.deliverFromMaestro("m-4", protocol.MessageTaskAssign, "task-4", []byte(`{"title":"t","goal":"four","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
 	res, err = f.client.PollOnce(ctx)
 	if err != nil || res.Accepted != 1 || res.Refused != 0 {
 		t.Fatalf("work after space freed: %+v err=%v", res, err)
@@ -823,7 +823,7 @@ func TestQuietHoursRefusesWorkButOverrideWakes(t *testing.T) {
 	})
 	f.join() // f.now = 10:00 UTC, inside quiet hours
 	ctx := context.Background()
-	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte("one"))
+	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"one","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
 	res, err := f.client.PollOnce(ctx)
 	if err != nil || res.Refused != 1 || res.Accepted != 0 {
 		t.Fatalf("quiet poll: %+v err=%v", res, err)
@@ -847,7 +847,7 @@ func TestQuietHoursRefusesWorkButOverrideWakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.now = time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC) // outside quiet
-	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte("two"))
+	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte(`{"title":"t","goal":"two","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
 	if res, err := f.client.PollOnce(ctx); err != nil || res.Accepted != 1 {
 		t.Fatalf("daytime poll: %+v err=%v", res, err)
 	}
@@ -899,7 +899,7 @@ func TestSendSealedQueuedAndFlushRetry(t *testing.T) {
 	f.mailbox.setFail(false, true, false)
 	result, err := f.client.Send(ctx, client.SendParams{
 		To: "maestro", Type: protocol.MessageTaskResult, TaskID: "task-1",
-		Scope: protocol.ScopePairwise, Payload: []byte("result body"),
+		Scope: protocol.ScopePairwise, Payload: []byte(`{"outcome":"result body","evidence":"e","open_risks":[]}`),
 		IdempotencyKey: "result:1",
 	})
 	if err != nil {
@@ -911,7 +911,7 @@ func TestSendSealedQueuedAndFlushRetry(t *testing.T) {
 	// Same idempotency key + same content: duplicate, no second copy.
 	dup, err := f.client.Send(ctx, client.SendParams{
 		To: "maestro", Type: protocol.MessageTaskResult, TaskID: "task-1",
-		Scope: protocol.ScopePairwise, Payload: []byte("result body"),
+		Scope: protocol.ScopePairwise, Payload: []byte(`{"outcome":"result body","evidence":"e","open_risks":[]}`),
 		IdempotencyKey: "result:1",
 	})
 	if err != nil || !dup.Duplicate || dup.Envelope.ID != result.Envelope.ID {
@@ -920,7 +920,7 @@ func TestSendSealedQueuedAndFlushRetry(t *testing.T) {
 	// Same key, different content: conflict.
 	if _, err := f.client.Send(ctx, client.SendParams{
 		To: "maestro", Type: protocol.MessageTaskResult, TaskID: "task-1",
-		Scope: protocol.ScopePairwise, Payload: []byte("different"),
+		Scope: protocol.ScopePairwise, Payload: []byte(`{"outcome":"different","evidence":"e","open_risks":[]}`),
 		IdempotencyKey: "result:1",
 	}); !errors.Is(err, protocol.ErrIdempotencyConflict) {
 		t.Fatalf("conflicting send: %v", err)
@@ -928,7 +928,7 @@ func TestSendSealedQueuedAndFlushRetry(t *testing.T) {
 	// Unknown peer / announce via send / oversize refuse visibly.
 	if _, err := f.client.Send(ctx, client.SendParams{
 		To: "reviewer-a", Type: protocol.MessageTaskResult, TaskID: "task-1",
-		Scope: protocol.ScopePairwise, Payload: []byte("x"),
+		Scope: protocol.ScopePairwise, Payload: []byte(`{"outcome":"x","evidence":"e","open_risks":[]}`),
 	}); !errors.Is(err, client.ErrUnknownPeer) {
 		t.Fatalf("send to unknown peer: %v", err)
 	}
@@ -939,7 +939,7 @@ func TestSendSealedQueuedAndFlushRetry(t *testing.T) {
 		t.Fatal("announce via generic send accepted")
 	}
 	if _, err := f.client.Send(ctx, client.SendParams{
-		To: "maestro", Type: protocol.MessageTaskResult, TaskID: "task-1",
+		To: "maestro", Type: protocol.MessageEscalate,
 		Scope: protocol.ScopePairwise, Payload: []byte(strings.Repeat("x", 60000)),
 	}); err == nil {
 		t.Fatal("oversize payload accepted for mailbox relay")
@@ -981,7 +981,7 @@ func TestSendSealedQueuedAndFlushRetry(t *testing.T) {
 			msg := m
 			found = &msg
 			plain, err := env.OpenPayload(f.maestro)
-			if err != nil || string(plain) != "result body" {
+			if err != nil || !strings.Contains(string(plain), "result body") {
 				t.Fatalf("sealed payload: %q err=%v", plain, err)
 			}
 		}
@@ -1002,8 +1002,8 @@ func TestClaimConcurrencyTimeoutAndConcurrentCap(t *testing.T) {
 	f := newFixture(t, func(o *client.InitOptions) { o.ClaimTimeout = time.Hour })
 	f.join()
 	ctx := context.Background()
-	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte("one"))
-	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte("two"))
+	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"one","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte(`{"title":"t","goal":"two","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
 	if _, err := f.client.PollOnce(ctx); err != nil {
 		t.Fatal(err)
 	}

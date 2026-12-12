@@ -186,9 +186,9 @@ small interface, behaviour hidden behind it, tested through that interface.
 **Files:** Modify `internal/maestro/`, `internal/client/` (+ tests)
 **Interfaces:** Produces full lifecycle: assign (named member default, or available-queue) → accept → progress → result; one running task per member in v1; stuck task escalates to maestro before reassignment; first review-accepted result wins, late results logged not substituted.
 
-- [ ] Failing tests: lifecycle transitions, one-running-task rule, stuck definition by heartbeat+progress timeout, late-result handling, never-auto-retry side-effect class blocks reassignment until owner/maestro resolves the unknown outcome
-- [ ] Implement; tests green
-- [ ] Commit
+- [x] Failing tests: lifecycle transitions, one-running-task rule, stuck definition by heartbeat+progress timeout, late-result handling, never-auto-retry side-effect class blocks reassignment until owner/maestro resolves the unknown outcome
+- [x] Implement; tests green
+- [x] Commit
 
 ### Task 8: Review loop by sensitivity
 

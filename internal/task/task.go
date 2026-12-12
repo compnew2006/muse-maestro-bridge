@@ -1,0 +1,330 @@
+// Package task is the task-lifecycle payload contract (Task 7):
+// the strict shapes for task.assign / task.accept / task.progress /
+// task.result, the sensitivity and side-effect classes the maestro
+// records at assignment, and the assignment modes (named member by
+// default, or the available queue).
+//
+// Payloads travel sealed to the recipient, so structure is
+// validated at the two ends that can read them — the sender before
+// sealing and the recipient after opening — exactly like the
+// RoMem-lite memory shapes. The maestro is the lifecycle record:
+// assign flows maestro → member, accept/progress/result flow
+// member → maestro, and the maestro service refuses the reverse
+// directions so no transition happens off-record.
+package task
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"muse-maestro-bridge/internal/protocol"
+)
+
+// ErrInvalidPayload marks a task payload that fails its strict
+// shape or travels in a direction the lifecycle does not allow:
+// refused visibly at whichever end can read it, audited as a
+// rejection, never queued as work and never a state transition.
+var ErrInvalidPayload = errors.New("task: invalid payload")
+
+// Payload size caps. A task brief and a result are working
+// documents, not dumps; anything larger belongs in files (Task 10),
+// and the mailbox envelope cap binds first anyway.
+const (
+	MaxTitleBytes       = 200
+	MaxGoalBytes        = 4000
+	MaxScopeBytes       = 4000
+	MaxDeliverableBytes = 2000
+	MaxReasonBytes      = 1000
+	MaxStateBytes       = 100
+	MaxProgressBytes    = 2000
+	MaxBlockerBytes     = 1000
+	MaxOutcomeBytes     = 8000
+	MaxEvidenceBytes    = 8000
+	MaxFiles            = 64
+	MaxFileBytes        = 512
+	MaxOpenRisks        = 32
+	MaxRiskBytes        = 1000
+)
+
+// Sensitivity is the maestro's classification at assignment
+// (ADR-0006): normal work needs one reviewer, sensitive work two
+// plus the owner approval gate (Tasks 8/9). Any member may raise
+// it; only the owner may lower it — that rule is the skill's, the
+// value recorded here is the maestro's at assignment time.
+type Sensitivity string
+
+const (
+	SensitivityNormal    Sensitivity = "normal"
+	SensitivitySensitive Sensitivity = "sensitive"
+)
+
+func (s Sensitivity) Valid() bool {
+	return s == SensitivityNormal || s == SensitivitySensitive
+}
+
+// SideEffectClass decides what a disappearance mid-task means.
+// Repeatable work may be reassigned after stuck escalation;
+// idempotent-keyed work may too, its key preventing double
+// execution; never-auto-retry work (external send, payment,
+// deletion) blocks reassignment until the maestro/owner resolves
+// whether the first attempt happened.
+type SideEffectClass string
+
+const (
+	SideEffectRepeatable      SideEffectClass = "repeatable"
+	SideEffectIdempotentKeyed SideEffectClass = "idempotent-keyed"
+	SideEffectNeverAutoRetry  SideEffectClass = "never-auto-retry"
+)
+
+func (c SideEffectClass) Valid() bool {
+	switch c {
+	case SideEffectRepeatable, SideEffectIdempotentKeyed, SideEffectNeverAutoRetry:
+		return true
+	}
+	return false
+}
+
+// AssignmentMode: named is the default (the maestro picks the
+// member); available puts the task in the available queue and the
+// maestro dispatches it to the first eligible member who is
+// actually available — no broadcast, no claim race, and the
+// one-running-task rule is checked before dispatch and again at
+// accept.
+type AssignmentMode string
+
+const (
+	ModeNamed     AssignmentMode = "named"
+	ModeAvailable AssignmentMode = "available"
+)
+
+func (m AssignmentMode) Valid() bool {
+	return m == ModeNamed || m == ModeAvailable
+}
+
+// Assign is a task.assign payload: what, why, bounds, classification,
+// and what counts as delivered. Deadline is optional RFC3339.
+type Assign struct {
+	Title           string          `json:"title"`
+	Goal            string          `json:"goal"`
+	ScopeOfWork     string          `json:"scope_of_work"`
+	Sensitivity     Sensitivity     `json:"sensitivity"`
+	SideEffectClass SideEffectClass `json:"side_effect_class"`
+	Deliverable     string          `json:"deliverable"`
+	Deadline        string          `json:"deadline,omitempty"`
+	AssignmentMode  AssignmentMode  `json:"assignment_mode"`
+}
+
+// Accept is a task.accept payload. Declining requires a reason: the
+// maestro reassigns on evidence, not silence.
+type Accept struct {
+	Accepted bool   `json:"accepted"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// Progress is a task.progress payload: where the work stands, what
+// is done, what is next, and any blocker. Progress timestamps are
+// half of the stuck definition (with heartbeat), so silence is
+// itself a signal.
+type Progress struct {
+	State   string `json:"state"`
+	Done    string `json:"done"`
+	Next    string `json:"next"`
+	Blocker string `json:"blocker,omitempty"`
+}
+
+// Result is a task.result payload: outcome with evidence, not
+// assertion. OpenRisks must be present (empty is a claim too).
+// CitedInsights carries memory.answer envelope IDs actually used
+// (the RoMem-lite reuse instrument, Task 6).
+type Result struct {
+	Outcome       string   `json:"outcome"`
+	Evidence      string   `json:"evidence"`
+	Files         []string `json:"files,omitempty"`
+	OpenRisks     []string `json:"open_risks"`
+	CitedInsights []string `json:"cited_insights,omitempty"`
+}
+
+func decodeStrict(payload []byte, into any) error {
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(into); err != nil {
+		return fmt.Errorf("task: invalid payload: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("task: trailing data after payload")
+	}
+	return nil
+}
+
+func requireText(name, value string, max int) error {
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("task: %s is required", name)
+	}
+	if len(value) > max {
+		return fmt.Errorf("task: %s is %d bytes, cap is %d", name, len(value), max)
+	}
+	return nil
+}
+
+func optionalText(name, value string, max int) error {
+	if len(value) > max {
+		return fmt.Errorf("task: %s is %d bytes, cap is %d", name, len(value), max)
+	}
+	return nil
+}
+
+// ParseAssign strictly decodes and validates a task.assign payload.
+func ParseAssign(payload []byte) (Assign, error) {
+	var assign Assign
+	if err := decodeStrict(payload, &assign); err != nil {
+		return Assign{}, err
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+		max   int
+	}{
+		{"title", assign.Title, MaxTitleBytes},
+		{"goal", assign.Goal, MaxGoalBytes},
+		{"scope_of_work", assign.ScopeOfWork, MaxScopeBytes},
+		{"deliverable", assign.Deliverable, MaxDeliverableBytes},
+	} {
+		if err := requireText(field.name, field.value, field.max); err != nil {
+			return Assign{}, err
+		}
+	}
+	if !assign.Sensitivity.Valid() {
+		return Assign{}, fmt.Errorf("task: unknown sensitivity %q", assign.Sensitivity)
+	}
+	if !assign.SideEffectClass.Valid() {
+		return Assign{}, fmt.Errorf("task: unknown side_effect_class %q", assign.SideEffectClass)
+	}
+	if !assign.AssignmentMode.Valid() {
+		return Assign{}, fmt.Errorf("task: unknown assignment_mode %q", assign.AssignmentMode)
+	}
+	if assign.Deadline != "" {
+		if _, err := time.Parse(time.RFC3339, assign.Deadline); err != nil {
+			return Assign{}, fmt.Errorf("task: deadline %q is not RFC3339", assign.Deadline)
+		}
+	}
+	return assign, nil
+}
+
+// ParseAccept strictly decodes a task.accept payload. The accepted
+// field must be present — a missing field is not a decline.
+func ParseAccept(payload []byte) (Accept, error) {
+	var raw struct {
+		Accepted *bool  `json:"accepted"`
+		Reason   string `json:"reason,omitempty"`
+	}
+	if err := decodeStrict(payload, &raw); err != nil {
+		return Accept{}, err
+	}
+	if raw.Accepted == nil {
+		return Accept{}, fmt.Errorf("task: accepted is required")
+	}
+	if err := optionalText("reason", raw.Reason, MaxReasonBytes); err != nil {
+		return Accept{}, err
+	}
+	if !*raw.Accepted && strings.TrimSpace(raw.Reason) == "" {
+		return Accept{}, fmt.Errorf("task: declining requires a reason")
+	}
+	return Accept{Accepted: *raw.Accepted, Reason: raw.Reason}, nil
+}
+
+// ParseProgress strictly decodes a task.progress payload.
+func ParseProgress(payload []byte) (Progress, error) {
+	var progress Progress
+	if err := decodeStrict(payload, &progress); err != nil {
+		return Progress{}, err
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+		max   int
+	}{
+		{"state", progress.State, MaxStateBytes},
+		{"done", progress.Done, MaxProgressBytes},
+		{"next", progress.Next, MaxProgressBytes},
+	} {
+		if err := requireText(field.name, field.value, field.max); err != nil {
+			return Progress{}, err
+		}
+	}
+	if err := optionalText("blocker", progress.Blocker, MaxBlockerBytes); err != nil {
+		return Progress{}, err
+	}
+	return progress, nil
+}
+
+// ParseResult strictly decodes a task.result payload. open_risks
+// must be present (possibly empty): unstated risk is how a result
+// oversells itself.
+func ParseResult(payload []byte) (Result, error) {
+	var raw struct {
+		Outcome       string    `json:"outcome"`
+		Evidence      string    `json:"evidence"`
+		Files         []string  `json:"files,omitempty"`
+		OpenRisks     *[]string `json:"open_risks"`
+		CitedInsights []string  `json:"cited_insights,omitempty"`
+	}
+	if err := decodeStrict(payload, &raw); err != nil {
+		return Result{}, err
+	}
+	if err := requireText("outcome", raw.Outcome, MaxOutcomeBytes); err != nil {
+		return Result{}, err
+	}
+	if err := requireText("evidence", raw.Evidence, MaxEvidenceBytes); err != nil {
+		return Result{}, err
+	}
+	if raw.OpenRisks == nil {
+		return Result{}, fmt.Errorf("task: open_risks is required (empty list is a claim)")
+	}
+	if len(raw.Files) > MaxFiles {
+		return Result{}, fmt.Errorf("task: files has %d entries, cap is %d", len(raw.Files), MaxFiles)
+	}
+	for _, file := range raw.Files {
+		if err := requireText("files entry", file, MaxFileBytes); err != nil {
+			return Result{}, err
+		}
+	}
+	if len(*raw.OpenRisks) > MaxOpenRisks {
+		return Result{}, fmt.Errorf("task: open_risks has %d entries, cap is %d", len(*raw.OpenRisks), MaxOpenRisks)
+	}
+	for _, risk := range *raw.OpenRisks {
+		if err := requireText("open_risks entry", risk, MaxRiskBytes); err != nil {
+			return Result{}, err
+		}
+	}
+	return Result{
+		Outcome: raw.Outcome, Evidence: raw.Evidence, Files: raw.Files,
+		OpenRisks: *raw.OpenRisks, CitedInsights: raw.CitedInsights,
+	}, nil
+}
+
+// ValidatePayload validates a payload if its type is a task
+// lifecycle type; other types belong to their own schemas and pass.
+// Both send paths and both receive paths call this, so a malformed
+// lifecycle payload is refused visibly at whichever end can read it.
+func ValidatePayload(typ protocol.MessageType, payload []byte) error {
+	var err error
+	switch typ {
+	case protocol.MessageTaskAssign:
+		_, err = ParseAssign(payload)
+	case protocol.MessageTaskAccept:
+		_, err = ParseAccept(payload)
+	case protocol.MessageTaskProgress:
+		_, err = ParseProgress(payload)
+	case protocol.MessageTaskResult:
+		_, err = ParseResult(payload)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidPayload, err)
+	}
+	return nil
+}

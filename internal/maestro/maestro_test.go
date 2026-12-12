@@ -517,7 +517,7 @@ func TestForwardFailureStaysQueuedThenSucceeds(t *testing.T) {
 	f.mailbox.failSend = true
 	f.mailbox.mu.Unlock()
 	env, _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
-		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise, "", []byte(`{"work":"x"}`))
+		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise, "", []byte(`{"title":"t","goal":"x","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,7 +541,7 @@ func TestForwardFailureStaysQueuedThenSucceeds(t *testing.T) {
 		t.Fatalf("delivered envelope: %+v %v", got, err)
 	}
 	plain, err := got.OpenPayload(f.worker)
-	if err != nil || string(plain) != `{"work":"x"}` {
+	if err != nil || string(plain) != `{"title":"t","goal":"x","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}` {
 		t.Fatalf("payload: %s %v", plain, err)
 	}
 }
@@ -550,7 +550,7 @@ func TestSendAsMaestroIdempotencyKeyResendNoSecondCopy(t *testing.T) {
 	f := newFixture(t, Config{})
 	f.registerDirect(t)
 	ctx := context.Background()
-	payload := []byte(`{"work":"x"}`)
+	payload := []byte(`{"title":"t","goal":"x","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`)
 	env, duplicate, err := f.svc.SendAsMaestro(ctx, "worker-a",
 		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise,
 		"assign-task-1", payload)
@@ -591,7 +591,7 @@ func TestSendAsMaestroIdempotencyKeyResendNoSecondCopy(t *testing.T) {
 	// duplicate and never a second copy.
 	if _, _, err := f.svc.SendAsMaestro(ctx, "worker-a",
 		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise,
-		"assign-task-1", []byte(`{"work":"y"}`)); !errors.Is(err, protocol.ErrIdempotencyConflict) {
+		"assign-task-1", []byte(`{"title":"t","goal":"y","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`)); !errors.Is(err, protocol.ErrIdempotencyConflict) {
 		t.Fatalf("same key different payload: err=%v, want idempotency conflict", err)
 	}
 	if _, _, err := f.svc.SendAsMaestro(ctx, "reviewer-a",
@@ -630,7 +630,7 @@ func TestOversizeEnvelopeFailsTerminallyWithAlert(t *testing.T) {
 		big[i] = 'x'
 	}
 	if _, _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
-		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise, "", big); err != nil {
+		protocol.MessageEscalate, "", protocol.ScopePairwise, "", big); err != nil {
 		t.Fatal(err)
 	}
 	pending, _ := f.st.PendingFor("worker-a", 10)
@@ -669,7 +669,7 @@ func TestOversizeEnvelopeFailsTerminallyWithAlert(t *testing.T) {
 	}
 	// And it does not block later mail to the same member.
 	if _, _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
-		protocol.MessageTaskAssign, "task-2", protocol.ScopePairwise, "", []byte(`{"work":"y"}`)); err != nil {
+		protocol.MessageTaskAssign, "task-2", protocol.ScopePairwise, "", []byte(`{"title":"t","goal":"y","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.mailbox.inboxCount("worker-a"); got != 1 {

@@ -100,7 +100,7 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 
 	// Maestro assigns work; client polls, queues durably, claims once.
 	taskEnv, _, err := svc.SendAsMaestro(ctx, "worker-a", protocol.MessageTaskAssign,
-		"task-1", protocol.ScopePairwise, "", []byte("summarize the report"))
+		"task-1", protocol.ScopePairwise, "", []byte(`{"title":"t","goal":"summarize the report","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 	}
 	claimed, err := f.client.ClaimNext()
 	if err != nil || claimed == nil || claimed.EnvelopeID != taskEnv.ID ||
-		string(claimed.Payload) != "summarize the report" {
+		!strings.Contains(string(claimed.Payload), "summarize the report") {
 		t.Fatalf("claimed task: %+v err=%v", claimed, err)
 	}
 	if again, _ := f.client.ClaimNext(); again != nil {
@@ -121,7 +121,7 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 	// task so the maestro stops redelivering it.
 	if _, err := f.client.Send(ctx, client.SendParams{
 		To: "maestro", Type: protocol.MessageTaskResult, TaskID: "task-1",
-		Scope: protocol.ScopePairwise, Payload: []byte("summary done"),
+		Scope: protocol.ScopePairwise, Payload: []byte(`{"outcome":"summary done","evidence":"e","open_risks":[]}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 		if item.Envelope.Type == protocol.MessageTaskResult && item.Envelope.From == "worker-a" {
 			foundResult = true
 			plain, err := item.Envelope.OpenPayload(f.maestro)
-			if err != nil || string(plain) != "summary done" {
+			if err != nil || !strings.Contains(string(plain), "summary done") {
 				t.Fatalf("result payload: %q err=%v", plain, err)
 			}
 		}

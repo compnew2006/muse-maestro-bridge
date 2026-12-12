@@ -17,6 +17,7 @@ import (
 	"muse-maestro-bridge/internal/mailbox"
 	"muse-maestro-bridge/internal/memory"
 	"muse-maestro-bridge/internal/protocol"
+	"muse-maestro-bridge/internal/task"
 )
 
 // MailboxMessageID derives the relay message ID for a client-sent
@@ -379,9 +380,12 @@ func (c *Client) Send(ctx context.Context, params SendParams) (SendResult, error
 	if params.Scope == "" {
 		params.Scope = protocol.ScopePairwise
 	}
-	// RoMem-lite payloads are validated before sealing: a malformed
-	// or raw-carrying memory payload never leaves this account.
+	// RoMem-lite and task lifecycle payloads are validated before
+	// sealing: a malformed payload never leaves this account.
 	if err := memory.ValidatePayload(params.Type, params.Scope, params.Payload, c.now().UTC()); err != nil {
+		return SendResult{}, err
+	}
+	if err := task.ValidatePayload(params.Type, params.Payload); err != nil {
 		return SendResult{}, err
 	}
 	peer, ok, err := c.peer(params.To)
@@ -659,6 +663,20 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 	// never queued as work.
 	if err := memory.ValidatePayload(env.Type, env.Scope, payload, now); err != nil {
 		return reject("invalid_memory_payload", true)
+	}
+	// Same for task lifecycle payloads, plus direction: only the
+	// maestro assigns, and accept/progress/result belong to the
+	// maestro's record — one addressed to a member is misdirected
+	// and rejected visibly, never acted on off-record.
+	if err := task.ValidatePayload(env.Type, payload); err != nil {
+		return reject("invalid_task_payload", true)
+	}
+	if env.Type == protocol.MessageTaskAssign && env.From != c.maestroName {
+		return reject("task_assign_not_maestro", true)
+	}
+	switch env.Type {
+	case protocol.MessageTaskAccept, protocol.MessageTaskProgress, protocol.MessageTaskResult:
+		return reject("task_lifecycle_misdirected", true)
 	}
 
 	var outcome processOutcome

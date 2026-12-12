@@ -195,6 +195,9 @@ type QueueItem struct {
 type AcceptResult struct {
 	Duplicate bool
 	QueueSeq  int64
+	// TaskOutcome is set when a task lifecycle event was applied
+	// in the accept transaction (AcceptOptions.TaskEvent).
+	TaskOutcome *TaskOutcome
 }
 
 func messageDetail(env protocol.Envelope) map[string]any {
@@ -219,6 +222,14 @@ func messageDetail(env protocol.Envelope) map[string]any {
 type AcceptOptions struct {
 	Citations       []string
 	CitationInvalid bool
+	// TaskEvent is the parsed task lifecycle content of an
+	// accept/progress/result envelope addressed to the maestro.
+	// It is applied in this transaction, after authentication and
+	// dedup, for the same reason citations are: exactly once, and
+	// a failure rolls the acceptance back so redelivery redoes
+	// the whole unit instead of finding a burned idempotency key
+	// with its transition lost.
+	TaskEvent *TaskEvent
 }
 
 // AcceptEnvelope is AcceptEnvelopeWithOptions with no side effects.
@@ -357,6 +368,13 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 				map[string]any{"type": string(env.Type), "task_id": env.TaskID}, now); err != nil {
 				return err
 			}
+		}
+		if opts.TaskEvent != nil {
+			outcome, err := applyTaskEventTx(tx, env, *opts.TaskEvent, now)
+			if err != nil {
+				return err
+			}
+			result.TaskOutcome = &outcome
 		}
 		if queue {
 			status := QueueLocal

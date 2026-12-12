@@ -29,9 +29,10 @@ type BackupManifest struct {
 	QueuePending  int       `json:"queue_pending"`
 	AuditEntries  int       `json:"audit_entries"`
 	Traces        int       `json:"traces,omitempty"`
+	Tasks         int       `json:"tasks,omitempty"`
 }
 
-func (s *Store) countsLocked() (members, pending, auditEntries, traces int, err error) {
+func (s *Store) countsLocked() (members, pending, auditEntries, traces, tasks int, err error) {
 	err = s.db.QueryRow(`SELECT COUNT(*) FROM members`).Scan(&members)
 	if err != nil {
 		return
@@ -45,6 +46,10 @@ func (s *Store) countsLocked() (members, pending, auditEntries, traces int, err 
 		return
 	}
 	err = s.db.QueryRow(`SELECT COUNT(*) FROM traces`).Scan(&traces)
+	if err != nil {
+		return
+	}
+	err = s.db.QueryRow(`SELECT COUNT(*) FROM tasks`).Scan(&tasks)
 	return
 }
 
@@ -91,7 +96,7 @@ func (s *Store) Backup(destPath string, now time.Time) (BackupManifest, error) {
 		s.mu.Unlock()
 		return BackupManifest{}, err
 	}
-	members, pending, auditEntries, traces, err := s.countsLocked()
+	members, pending, auditEntries, traces, tasks, err := s.countsLocked()
 	if err != nil {
 		s.mu.Unlock()
 		return BackupManifest{}, err
@@ -133,7 +138,7 @@ func (s *Store) Backup(destPath string, now time.Time) (BackupManifest, error) {
 		CreatedAt: now.UTC(), SchemaVersion: schemaVersion,
 		DBFile: filepath.Base(destPath), SHA256: digest,
 		AuditAnchor: anchor, Members: members,
-		QueuePending: pending, AuditEntries: auditEntries, Traces: traces,
+		QueuePending: pending, AuditEntries: auditEntries, Traces: traces, Tasks: tasks,
 	}
 	raw, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -183,8 +188,8 @@ func RestoreBackup(backupPath, destDir string) (BackupManifest, error) {
 		return BackupManifest{}, fmt.Errorf("store: backup schema %d, this build speaks %d",
 			manifest.SchemaVersion, schemaVersion)
 	}
-	// A v1 backup restores fine: Open migrates it to the current
-	// schema (traces table appears empty) before counts verify.
+	// An older backup restores fine: Open migrates it to the
+	// current schema (newer tables appear empty) before counts verify.
 	digest, err := hashFile(backupPath)
 	if err != nil {
 		return BackupManifest{}, err
@@ -249,18 +254,19 @@ func RestoreBackup(backupPath, destDir string) (BackupManifest, error) {
 		return fail(fmt.Errorf("store: restored audit anchor: %w", err))
 	}
 	restored.mu.Lock()
-	members, pending, auditEntries, traces, err := restored.countsLocked()
+	members, pending, auditEntries, traces, tasks, err := restored.countsLocked()
 	restored.mu.Unlock()
 	if err != nil {
 		return fail(err)
 	}
 	if members != manifest.Members || pending != manifest.QueuePending ||
 		auditEntries != manifest.AuditEntries ||
-		(manifest.SchemaVersion >= 2 && traces != manifest.Traces) {
+		(manifest.SchemaVersion >= 2 && traces != manifest.Traces) ||
+		(manifest.SchemaVersion >= 3 && tasks != manifest.Tasks) {
 		return fail(fmt.Errorf(
-			"store: restored counts members=%d pending=%d audit=%d traces=%d, manifest says %d/%d/%d/%d",
-			members, pending, auditEntries, traces,
-			manifest.Members, manifest.QueuePending, manifest.AuditEntries, manifest.Traces))
+			"store: restored counts members=%d pending=%d audit=%d traces=%d tasks=%d, manifest says %d/%d/%d/%d/%d",
+			members, pending, auditEntries, traces, tasks,
+			manifest.Members, manifest.QueuePending, manifest.AuditEntries, manifest.Traces, manifest.Tasks))
 	}
 	if _, err := restored.AppendAudit("owner", "backup.restored", manifest.DBFile,
 		map[string]any{"sha256": manifest.SHA256, "anchor_seq": manifest.AuditAnchor.Seq},
