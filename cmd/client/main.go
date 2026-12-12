@@ -64,6 +64,9 @@ const usage = `usage: client <command> [flags]
   peer-add      pin a peer identity by fingerprint
   peers         list pinned peers                peer-revoke  stop trusting a peer
   config        update skill/capabilities/quiet hours/load caps
+  owner-direct-report    report direct owner intervention from your chat
+  owner-approval-request park a task at the owner gate before a sensitive action
+  sensitivity-raise      raise a task to sensitive (owner gate)
 
 common flags: --db (env CLIENT_DB), --identity (env CLIENT_IDENTITY),
 --token-file (env CLIENT_TOKEN_FILE), --mailbox-url (env CLIENT_MAILBOX_URL);
@@ -92,7 +95,10 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"release": c.cmdRelease, "touch": c.cmdTouch, "queue": c.cmdQueue,
 		"outbound": c.cmdOutbound, "status": c.cmdStatus,
 		"peer-add": c.cmdPeerAdd, "peers": c.cmdPeers, "peer-revoke": c.cmdPeerRevoke,
-		"config": c.cmdConfig,
+		"config":                 c.cmdConfig,
+		"owner-direct-report":    c.cmdOwnerDirectReport,
+		"owner-approval-request": c.cmdOwnerApprovalRequest,
+		"sensitivity-raise":      c.cmdSensitivityRaise,
 	}
 	fn, ok := commands[args[0]]
 	if !ok {

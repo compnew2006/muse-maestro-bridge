@@ -31,24 +31,34 @@ import (
 //	stuck                escalated to the maestro before any reassignment
 //	outcome_unknown      never-auto-retry fate unresolved; blocks reassign
 //	outcome_resolved     never-auto-retry confirmed happened (terminal)
+//	awaiting_owner_approval sensitive work parked at the owner gate (Task 9)
+//	paused_owner         stopped by owner intervention, direct or relayed (Task 9)
 //	cancelled            maestro/owner cancelled (terminal)
+//
+// awaiting_owner_approval and paused_owner carry PausedFrom: the
+// lifecycle state to return to when the gate/pause releases. A
+// paused task keeps occupying its member when PausedFrom was
+// running/repair (or stuck from there), so no second task starts
+// under a stopped plan.
 type TaskState string
 
 const (
-	TaskAvailable          TaskState = "available"
-	TaskAssigned           TaskState = "assigned"
-	TaskRunning            TaskState = "running"
-	TaskAwaitingReview     TaskState = "awaiting_review"
-	TaskAwaitingTieBreak   TaskState = "awaiting_tiebreak"
-	TaskRepair             TaskState = "repair"
-	TaskEscalatedOwner     TaskState = "escalated_owner"
-	TaskRejected           TaskState = "rejected"
-	TaskAccepted           TaskState = "accepted"
-	TaskAwaitingAssignment TaskState = "awaiting_assignment"
-	TaskStuck              TaskState = "stuck"
-	TaskOutcomeUnknown     TaskState = "outcome_unknown"
-	TaskOutcomeResolved    TaskState = "outcome_resolved"
-	TaskCancelled          TaskState = "cancelled"
+	TaskAvailable             TaskState = "available"
+	TaskAssigned              TaskState = "assigned"
+	TaskRunning               TaskState = "running"
+	TaskAwaitingReview        TaskState = "awaiting_review"
+	TaskAwaitingTieBreak      TaskState = "awaiting_tiebreak"
+	TaskRepair                TaskState = "repair"
+	TaskEscalatedOwner        TaskState = "escalated_owner"
+	TaskRejected              TaskState = "rejected"
+	TaskAccepted              TaskState = "accepted"
+	TaskAwaitingAssignment    TaskState = "awaiting_assignment"
+	TaskStuck                 TaskState = "stuck"
+	TaskOutcomeUnknown        TaskState = "outcome_unknown"
+	TaskOutcomeResolved       TaskState = "outcome_resolved"
+	TaskAwaitingOwnerApproval TaskState = "awaiting_owner_approval"
+	TaskPausedOwner           TaskState = "paused_owner"
+	TaskCancelled             TaskState = "cancelled"
 )
 
 // Result dispositions in the append-only task_results log. A late
@@ -118,6 +128,21 @@ type Task struct {
 	// at MaxRepairRounds the next repair outcome escalates to
 	// the owner instead of ordering another round.
 	RepairRounds int
+	// Owner gates (Task 9): the recorded classification, the
+	// approved-list actions the task carries, the current gate
+	// state/request, and the pause bookkeeping. PlanRevision
+	// moves when the plan changes under the member (narrowing
+	// resume); lifecycle replies answering an older revision
+	// are stale and refused.
+	ClassificationReason string
+	SensitiveActions     []task.SensitiveAction
+	OwnerApprovalState   task.OwnerApprovalState
+	OwnerApprovalID      string
+	PausedFrom           TaskState
+	PauseSource          string
+	PauseReason          string
+	NarrowedScope        string
+	PlanRevision         int
 }
 
 // TaskResultRecord is one submitted result envelope and what the
@@ -134,16 +159,18 @@ type TaskResultRecord struct {
 // Assignee; available mode takes optional Candidates (empty = any
 // eligible member) and waits for dispatch.
 type CreateTaskParams struct {
-	ID              string
-	Title           string
-	Mode            task.AssignmentMode
-	Assignee        string
-	Candidates      []string
-	Sensitivity     task.Sensitivity
-	SideEffectClass task.SideEffectClass
-	AssignPayload   []byte
-	Deadline        *time.Time
-	Actor           string
+	ID                   string
+	Title                string
+	Mode                 task.AssignmentMode
+	Assignee             string
+	Candidates           []string
+	Sensitivity          task.Sensitivity
+	ClassificationReason string
+	SensitiveActions     []task.SensitiveAction
+	SideEffectClass      task.SideEffectClass
+	AssignPayload        []byte
+	Deadline             *time.Time
+	Actor                string
 }
 
 const taskColumns = `task_id, title, mode, sensitivity, side_effect_class,
@@ -151,11 +178,13 @@ const taskColumns = `task_id, title, mode, sensitivity, side_effect_class,
 	assign_payload, deadline, created_at, updated_at, assigned_at,
 	accepted_at, last_progress_at, stuck_at, stuck_reason, stuck_from,
 	result_envelope_id, accepted_result_envelope_id, outcome_resolution,
-	repair_rounds`
+	repair_rounds, classification_reason, sensitive_actions,
+	owner_approval_state, owner_approval_id, paused_from, pause_source,
+	pause_reason, narrowed_scope, plan_revision`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
-	var candidates, excluded, past string
+	var candidates, excluded, past, sensitiveActions string
 	var deadline, assigned, accepted, progress, stuck sql.NullInt64
 	var created, updated int64
 	err := row.Scan(&t.ID, &t.Title, &t.Mode, &t.Sensitivity, &t.SideEffectClass,
@@ -163,7 +192,9 @@ func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 		&t.AssignPayload, &deadline, &created, &updated, &assigned,
 		&accepted, &progress, &stuck, &t.StuckReason, &t.StuckFrom,
 		&t.ResultEnvelopeID, &t.AcceptedResultEnvelopeID, &t.OutcomeResolution,
-		&t.RepairRounds)
+		&t.RepairRounds, &t.ClassificationReason, &sensitiveActions,
+		&t.OwnerApprovalState, &t.OwnerApprovalID, &t.PausedFrom,
+		&t.PauseSource, &t.PauseReason, &t.NarrowedScope, &t.PlanRevision)
 	if err != nil {
 		return Task{}, err
 	}
@@ -174,6 +205,18 @@ func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 		if err := json.Unmarshal([]byte(pair.raw), pair.dst); err != nil {
 			return Task{}, fmt.Errorf("store: task %s member list: %w", t.ID, err)
 		}
+	}
+	if err := json.Unmarshal([]byte(sensitiveActions), &t.SensitiveActions); err != nil {
+		return Task{}, fmt.Errorf("store: task %s sensitive actions: %w", t.ID, err)
+	}
+	if t.SensitiveActions == nil {
+		t.SensitiveActions = []task.SensitiveAction{}
+	}
+	if t.OwnerApprovalState == "" {
+		t.OwnerApprovalState = task.OwnerApprovalNotRequired
+	}
+	if t.PlanRevision < 1 {
+		t.PlanRevision = 1
 	}
 	t.Deadline = nullNanos(deadline)
 	t.CreatedAt = fromNanos(created)
@@ -260,7 +303,10 @@ func updateTaskTx(tx *sql.Tx, t Task, now time.Time) error {
 			assigned_at = ?, accepted_at = ?, last_progress_at = ?, stuck_at = ?,
 			stuck_reason = ?, stuck_from = ?, result_envelope_id = ?,
 			accepted_result_envelope_id = ?, outcome_resolution = ?,
-			repair_rounds = ?
+			repair_rounds = ?, classification_reason = ?,
+			sensitive_actions = ?, owner_approval_state = ?,
+			owner_approval_id = ?, paused_from = ?, pause_source = ?,
+			pause_reason = ?, narrowed_scope = ?, plan_revision = ?
 		 WHERE task_id = ?`,
 		t.Title, t.Mode, t.Sensitivity, t.SideEffectClass, t.State, t.Assignee,
 		marshalNames(t.Candidates), marshalNames(t.Excluded), marshalNames(t.PastAssignees),
@@ -268,7 +314,10 @@ func updateTaskTx(tx *sql.Tx, t Task, now time.Time) error {
 		timePtrNanos(t.AssignedAt), timePtrNanos(t.AcceptedAt),
 		timePtrNanos(t.LastProgressAt), timePtrNanos(t.StuckAt),
 		t.StuckReason, t.StuckFrom, t.ResultEnvelopeID,
-		t.AcceptedResultEnvelopeID, t.OutcomeResolution, t.RepairRounds, t.ID)
+		t.AcceptedResultEnvelopeID, t.OutcomeResolution, t.RepairRounds,
+		t.ClassificationReason, marshalSensitiveActions(t.SensitiveActions),
+		string(t.OwnerApprovalState), t.OwnerApprovalID, string(t.PausedFrom),
+		t.PauseSource, t.PauseReason, t.NarrowedScope, t.PlanRevision, t.ID)
 	return err
 }
 
@@ -326,13 +375,19 @@ func eligibleMemberTx(tx *sql.Tx, name string, sensitivity task.Sensitivity, req
 // occupyingPredicate matches the tasks that occupy a member: the
 // one running task, a task in repair (executor working findings),
 // a task stuck from running/repair (it may still revive on
-// progress), and a never-auto-retry task whose outcome is unknown
-// (its attempt may still be live). Assigned and stuck-from-assigned
+// progress), a never-auto-retry task whose outcome is unknown
+// (its attempt may still be live), and a task parked at the owner
+// gate or paused by owner intervention from running/repair (or
+// stuck from there) — the stopped plan still holds the member, so
+// no second task starts under it. Assigned and stuck-from-assigned
 // tasks do not occupy: the member never accepted them.
-const occupyingPredicate = `(state IN (?, ?, ?) OR (state = ? AND stuck_from IN (?, ?)))`
+const occupyingPredicate = `(state IN (?, ?, ?) OR (state = ? AND stuck_from IN (?, ?)) OR (state IN (?, ?) AND (paused_from IN (?, ?) OR (paused_from = ? AND stuck_from IN (?, ?)))))`
 
 func occupyingArgs() []any {
 	return []any{string(TaskRunning), string(TaskRepair), string(TaskOutcomeUnknown),
+		string(TaskStuck), string(TaskRunning), string(TaskRepair),
+		string(TaskAwaitingOwnerApproval), string(TaskPausedOwner),
+		string(TaskRunning), string(TaskRepair),
 		string(TaskStuck), string(TaskRunning), string(TaskRepair)}
 }
 
@@ -352,10 +407,15 @@ func occupyingTaskForTx(tx *sql.Tx, member, excludeTaskID string) (string, bool,
 }
 
 // CreateTask records a new assignment. Named tasks start assigned
-// (attempt 1); available tasks wait for dispatch (attempt 0). The
-// assign envelope itself is sent by the maestro service; this
-// record is what makes the assignment durable and auditable
-// before any envelope moves.
+// (attempt 1); available tasks wait for dispatch (attempt 0).
+// Sensitive tasks — declared sensitive, or carrying a listed
+// sensitive action whatever was declared — start parked at the
+// owner gate (awaiting_owner_approval, PausedFrom the intended
+// start state) with a pending approval request in the same
+// transaction: the assign envelope is not sent and no execution
+// transition applies until the owner approves on record, even
+// while the owner sleeps. Normal/large work proceeds unattended.
+// The record precedes any envelope, durable and auditable.
 func (s *Store) CreateTask(params CreateTaskParams, now time.Time) (Task, error) {
 	if err := requireNow(now); err != nil {
 		return Task{}, err
@@ -370,6 +430,17 @@ func (s *Store) CreateTask(params CreateTaskParams, now time.Time) (Task, error)
 		return Task{}, fmt.Errorf("store: invalid mode/sensitivity/side_effect_class %q/%q/%q",
 			params.Mode, params.Sensitivity, params.SideEffectClass)
 	}
+	if strings.TrimSpace(params.ClassificationReason) == "" ||
+		len(params.ClassificationReason) > task.MaxClassificationBytes {
+		return Task{}, fmt.Errorf("store: classification reason is required (maestro classification is recorded, ADR-0006)")
+	}
+	actions, err := task.NormalizeSensitiveActions(params.SensitiveActions)
+	if err != nil {
+		return Task{}, err
+	}
+	if len(actions) > 0 {
+		params.Sensitivity = task.SensitivitySensitive
+	}
 	if len(params.AssignPayload) == 0 {
 		return Task{}, fmt.Errorf("store: assign payload is required")
 	}
@@ -377,7 +448,7 @@ func (s *Store) CreateTask(params CreateTaskParams, now time.Time) (Task, error)
 		return Task{}, fmt.Errorf("store: task actor is required")
 	}
 	var created Task
-	err := s.withTxAudited(func(tx *sql.Tx) error {
+	err = s.withTxAudited(func(tx *sql.Tx) error {
 		if _, exists, err := getTaskTx(tx, params.ID); err != nil {
 			return err
 		} else if exists {
@@ -386,7 +457,11 @@ func (s *Store) CreateTask(params CreateTaskParams, now time.Time) (Task, error)
 		created = Task{
 			ID: params.ID, Title: params.Title, Mode: params.Mode,
 			Sensitivity: params.Sensitivity, SideEffectClass: params.SideEffectClass,
-			Candidates: params.Candidates, AssignPayload: params.AssignPayload,
+			ClassificationReason: params.ClassificationReason,
+			SensitiveActions:     actions,
+			OwnerApprovalState:   task.OwnerApprovalNotRequired,
+			PlanRevision:         1,
+			Candidates:           params.Candidates, AssignPayload: params.AssignPayload,
 			Deadline: params.Deadline, CreatedAt: now.UTC(), UpdatedAt: now.UTC(),
 		}
 		switch params.Mode {
@@ -407,26 +482,51 @@ func (s *Store) CreateTask(params CreateTaskParams, now time.Time) (Task, error)
 			}
 			created.State = TaskAvailable
 		}
+		if created.Sensitivity == task.SensitivitySensitive {
+			created.PausedFrom = created.State
+			created.State = TaskAwaitingOwnerApproval
+			created.OwnerApprovalState = task.OwnerApprovalPending
+		}
 		if _, err := tx.Exec(
 			`INSERT INTO tasks (`+taskColumns+`)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			created.ID, created.Title, created.Mode, created.Sensitivity,
 			created.SideEffectClass, created.State, created.Assignee,
 			marshalNames(created.Candidates), marshalNames(created.Excluded),
 			marshalNames(created.PastAssignees), created.Attempt,
 			created.AssignPayload, timePtrNanos(created.Deadline),
 			nanos(created.CreatedAt), nanos(created.UpdatedAt),
-			timePtrNanos(created.AssignedAt), nil, nil, nil, "", "", "", "", "", 0); err != nil {
+			timePtrNanos(created.AssignedAt), nil, nil, nil, "", "", "", "", "", 0,
+			created.ClassificationReason, marshalSensitiveActions(created.SensitiveActions),
+			string(created.OwnerApprovalState), "", string(created.PausedFrom),
+			"", "", "", created.PlanRevision); err != nil {
 			return err
 		}
-		_, err := appendAuditTx(tx, params.Actor, "task.created", created.ID,
+		if _, err := appendAuditTx(tx, params.Actor, "task.created", created.ID,
 			map[string]any{
 				"mode": string(created.Mode), "assignee": created.Assignee,
-				"candidates":        len(created.Candidates),
-				"sensitivity":       string(created.Sensitivity),
-				"side_effect_class": string(created.SideEffectClass),
-			}, now)
-		return err
+				"candidates":            len(created.Candidates),
+				"sensitivity":           string(created.Sensitivity),
+				"classification_reason": created.ClassificationReason,
+				"sensitive_actions":     sensitiveActionNames(created.SensitiveActions),
+				"owner_approval":        string(created.OwnerApprovalState),
+				"side_effect_class":     string(created.SideEffectClass),
+			}, now); err != nil {
+			return err
+		}
+		if created.OwnerApprovalState == task.OwnerApprovalPending {
+			req, err := createApprovalTx(tx, ApprovalKindTaskSensitive, created.ID,
+				created.ID, "", created.SensitiveActions,
+				created.ClassificationReason, params.Actor, now)
+			if err != nil {
+				return err
+			}
+			created.OwnerApprovalID = req.ID
+			if err := updateTaskTx(tx, created, now); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return created, err
 }
@@ -437,7 +537,7 @@ func (s *Store) CreateTask(params CreateTaskParams, now time.Time) (Task, error)
 // lands in the maestro inbox.
 type TaskOutcome struct {
 	TaskID      string
-	Kind        string // accept | progress | result | verdict
+	Kind        string // accept | progress | result | verdict | owner_direct | owner_approval | sensitivity_raise
 	Found       bool
 	Accepted    bool         // accept only
 	Recorded    bool         // progress only
@@ -446,6 +546,7 @@ type TaskOutcome struct {
 	Verdict     task.Verdict // verdict only
 	ReviewState string       // verdict only: round state after applying
 	Round       int          // verdict only
+	ApprovalID  string       // owner-gate kinds: the pending/decided request
 	Task        Task
 }
 
@@ -454,15 +555,27 @@ type TaskOutcome struct {
 // crash cannot leave an accepted envelope whose transition was
 // lost, and a duplicate redelivery cannot apply it twice.
 type TaskEvent struct {
-	Kind     string // accept | progress | result | verdict
+	Kind     string // accept | progress | result | verdict | owner_direct | owner_approval | sensitivity_raise
 	Accepted bool   // accept only
 	Reason   string // decline reason, audit metadata only as a code path
+	// PlanRevision binds accept/progress/result to the current
+	// plan; 0 is the standalone-record path (tests) and means
+	// the current revision. Envelope paths always set it.
+	PlanRevision int
 	// Verdict fields (review.verdict): the judgment and the
 	// result+round it binds to. Findings stay in the sealed
 	// envelope; the record keeps metadata only.
 	Verdict   task.Verdict
 	ResultRef string
 	Round     int
+	// Owner-gate fields (Task 9): direct action reported by the
+	// member, approval-request detail/actions, narrowing scope,
+	// and the lower target for a direct lower.
+	OwnerAction      task.DirectAction
+	Detail           string
+	NarrowedScope    string
+	Sensitivity      task.Sensitivity
+	SensitiveActions []task.SensitiveAction
 }
 
 func applyTaskEventTx(tx *sql.Tx, env protocol.Envelope, event TaskEvent, now time.Time) (TaskOutcome, error) {
@@ -479,11 +592,13 @@ func applyTaskEventTx(tx *sql.Tx, env protocol.Envelope, event TaskEvent, now ti
 	case "accept":
 		return applyAcceptTx(tx, t, found, env, event, now, outcome)
 	case "progress":
-		return applyProgressTx(tx, t, found, env, now, outcome)
+		return applyProgressTx(tx, t, found, env, event, now, outcome)
 	case "result":
-		return applyResultTx(tx, t, found, env, now, outcome)
+		return applyResultTx(tx, t, found, env, event, now, outcome)
 	case "verdict":
 		return applyVerdictTx(tx, t, found, env, event, now, outcome)
+	case "owner_direct", "owner_approval", "sensitivity_raise":
+		return applyOwnerEventTx(tx, t, found, env, event, now, outcome)
 	}
 	return outcome, fmt.Errorf("store: unknown task event kind %q", event.Kind)
 }
@@ -501,6 +616,12 @@ func applyAcceptTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 	}
 	if env.From != t.Assignee {
 		return refuse("not_assignee")
+	}
+	if code := gateRefusalCode(t); code != "" {
+		return refuse(code)
+	}
+	if event.PlanRevision != 0 && event.PlanRevision != t.PlanRevision {
+		return refuse("stale_plan")
 	}
 	if t.State != TaskAssigned {
 		return refuse("wrong_state")
@@ -550,7 +671,7 @@ func applyAcceptTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 	return outcome, err
 }
 
-func applyProgressTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now time.Time, outcome TaskOutcome) (TaskOutcome, error) {
+func applyProgressTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event TaskEvent, now time.Time, outcome TaskOutcome) (TaskOutcome, error) {
 	refuse := func(code string) (TaskOutcome, error) {
 		outcome.Refusal = code
 		_, err := appendAuditTx(tx, env.From, "task.progress_refused", env.TaskID,
@@ -563,6 +684,12 @@ func applyProgressTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now 
 	}
 	if env.From != t.Assignee {
 		return refuse("not_assignee")
+	}
+	if code := gateRefusalCode(t); code != "" {
+		return refuse(code)
+	}
+	if event.PlanRevision != 0 && event.PlanRevision != t.PlanRevision {
+		return refuse("stale_plan")
 	}
 	switch t.State {
 	case TaskRunning, TaskRepair:
@@ -604,7 +731,7 @@ func applyProgressTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now 
 	return outcome, err
 }
 
-func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now time.Time, outcome TaskOutcome) (TaskOutcome, error) {
+func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event TaskEvent, now time.Time, outcome TaskOutcome) (TaskOutcome, error) {
 	// One record per result envelope, whatever its disposition.
 	var existingDisposition string
 	err := tx.QueryRow(`SELECT disposition FROM task_results WHERE envelope_id = ?`, env.ID).
@@ -618,7 +745,15 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now ti
 	}
 	disposition := ResultRejected
 	auditKind := "task.result_rejected"
+	refusalCode := ""
 	if found {
+		if code := gateRefusalCode(t); code != "" {
+			refusalCode = code
+		} else if event.PlanRevision != 0 && event.PlanRevision != t.PlanRevision {
+			refusalCode = "stale_plan"
+		}
+	}
+	if found && refusalCode == "" {
 		switch {
 		case env.From == t.Assignee && (t.State == TaskRunning || t.State == TaskRepair ||
 			(t.State == TaskStuck && (t.StuckFrom == TaskRunning || t.StuckFrom == TaskRepair))):
@@ -645,6 +780,12 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now ti
 			t.State = TaskAwaitingReview
 			t.ResultEnvelopeID = env.ID
 			t.OutcomeResolution = OutcomeHappened
+			if err := supersedePendingApprovalsTx(tx, t.ID, "outcome proven by result", now); err != nil {
+				return outcome, err
+			}
+			if t.OwnerApprovalState == task.OwnerApprovalPending {
+				t.OwnerApprovalState = task.OwnerApprovalApproved
+			}
 			if _, err := appendAuditTx(tx, env.From, "task.outcome_resolved", t.ID,
 				map[string]any{"resolution": string(OutcomeHappened),
 					"by": "result", "envelope_id": env.ID}, now); err != nil {
@@ -671,9 +812,11 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now ti
 		outcome.Task = t
 	}
 	outcome.Disposition = disposition
+	outcome.Refusal = refusalCode
 	_, err = appendAuditTx(tx, env.From, auditKind, env.TaskID,
 		map[string]any{"envelope_id": env.ID, "disposition": disposition,
-			"state": string(t.State), "assignee": t.Assignee}, now)
+			"reason": refusalCode,
+			"state":  string(t.State), "assignee": t.Assignee}, now)
 	return outcome, err
 }
 
@@ -864,9 +1007,28 @@ func (s *Store) MarkStuck(taskID, reason string, now time.Time) (Task, bool, err
 		t.StuckReason = reason
 		t.StuckFrom = t.State
 		kind := "task.stuck_escalated"
+		approvalID := ""
 		if t.State == TaskRunning && t.SideEffectClass == task.SideEffectNeverAutoRetry {
 			t.State = TaskOutcomeUnknown
 			kind = "task.outcome_unknown"
+			// An unresolved never-auto-retry attempt is itself
+			// a listed sensitive action (ADR-0006): any retry
+			// waits for owner approval, whatever the original
+			// classification. The pending request is created
+			// now so the gate is visible while fate is settled.
+			t.Sensitivity = task.SensitivitySensitive
+			t.SensitiveActions = mergeSensitiveActions(t.SensitiveActions,
+				[]task.SensitiveAction{task.SensitiveNeverRetryUnknown})
+			req, err := createApprovalTx(tx, ApprovalKindTaskSensitive, t.ID, t.ID, "",
+				t.SensitiveActions,
+				"never-auto-retry outcome unresolved: retry requires owner approval",
+				"maestro", now)
+			if err != nil {
+				return err
+			}
+			approvalID = req.ID
+			t.OwnerApprovalState = task.OwnerApprovalPending
+			t.OwnerApprovalID = req.ID
 		} else {
 			t.State = TaskStuck
 		}
@@ -878,7 +1040,8 @@ func (s *Store) MarkStuck(taskID, reason string, now time.Time) (Task, bool, err
 		_, err = appendAuditTx(tx, "maestro", kind, t.ID,
 			map[string]any{"reason": reason, "from_state": string(t.StuckFrom),
 				"assignee": t.Assignee, "side_effect_class": string(t.SideEffectClass),
-				"attempt": t.Attempt}, now)
+				"approval_id": approvalID,
+				"attempt":     t.Attempt}, now)
 		return err
 	})
 	return updated, changed, err
@@ -891,6 +1054,9 @@ func (s *Store) MarkStuck(taskID, reason string, now time.Time) (Task, bool, err
 // by a task (running, stuck from running, or outcome_unknown).
 // Most recently seen first, then name — deterministic.
 func (s *Store) AvailableMembers(t Task, now time.Time, seenWithin time.Duration) ([]string, error) {
+	if t.State != TaskAvailable || t.OwnerApprovalState == task.OwnerApprovalPending {
+		return nil, nil // gated work dispatches to nobody
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.db.Query(`SELECT ` + memberColumns + ` FROM members ORDER BY name`)
@@ -981,6 +1147,13 @@ func (s *Store) ReassignTask(taskID, member, actor, reason string, now time.Time
 		updated = t
 		switch t.State {
 		case TaskAvailable, TaskAwaitingAssignment, TaskStuck, TaskAssigned, TaskRejected:
+			if t.OwnerApprovalState == task.OwnerApprovalPending {
+				return &rejection{fmt.Errorf("%w: task %s awaits owner approval %s",
+					ErrOwnerGate, taskID, t.OwnerApprovalID)}
+			}
+		case TaskAwaitingOwnerApproval, TaskPausedOwner:
+			return &rejection{fmt.Errorf("%w: task %s is %s",
+				ErrOwnerGate, taskID, t.State)}
 		case TaskOutcomeUnknown:
 			return &rejection{fmt.Errorf("%w: task %s", ErrOutcomeUnknown, taskID)}
 		default:
@@ -1088,6 +1261,10 @@ func (s *Store) ResumeTask(taskID, actor, reason string, now time.Time) (Task, e
 			return &rejection{fmt.Errorf("%w: task %s is %s, not stuck",
 				ErrTaskTransition, taskID, t.State)}
 		}
+		if t.OwnerApprovalState == task.OwnerApprovalPending {
+			return &rejection{fmt.Errorf("%w: task %s awaits owner approval %s",
+				ErrOwnerGate, taskID, t.OwnerApprovalID)}
+		}
 		if t.StuckFrom == TaskRunning || t.StuckFrom == TaskRepair {
 			if busyID, busy, err := occupyingTaskForTx(tx, t.Assignee, t.ID); err != nil {
 				return err
@@ -1154,6 +1331,13 @@ func (s *Store) ResolveOutcome(taskID string, resolution OutcomeResolution, acto
 		t.StuckFrom = ""
 		if resolution == OutcomeHappened {
 			t.State = TaskOutcomeResolved
+			if err := supersedePendingApprovalsTx(tx, t.ID,
+				"outcome happened; no retry to approve", now); err != nil {
+				return err
+			}
+			if t.OwnerApprovalState == task.OwnerApprovalPending {
+				t.OwnerApprovalState = task.OwnerApprovalSuperseded
+			}
 		} else {
 			t.PastAssignees = addName(t.PastAssignees, t.Assignee)
 			t.Excluded = addName(t.Excluded, t.Assignee)
@@ -1162,9 +1346,24 @@ func (s *Store) ResolveOutcome(taskID string, resolution OutcomeResolution, acto
 			t.AcceptedAt = nil
 			t.LastProgressAt = nil
 			if t.Mode == task.ModeAvailable {
-				t.State = TaskAvailable
+				t.PausedFrom = TaskAvailable
 			} else {
-				t.State = TaskAwaitingAssignment
+				t.PausedFrom = TaskAwaitingAssignment
+			}
+			// Fate resolution is not retry authorization: the
+			// task parks at the owner gate until the owner
+			// approves a retry on record.
+			t.State = TaskAwaitingOwnerApproval
+			if t.OwnerApprovalState != task.OwnerApprovalPending {
+				req, err := createApprovalTx(tx, ApprovalKindTaskSensitive, t.ID, t.ID, "",
+					t.SensitiveActions,
+					"never-auto-retry did not happen: retry requires owner approval",
+					actor, now)
+				if err != nil {
+					return err
+				}
+				t.OwnerApprovalState = task.OwnerApprovalPending
+				t.OwnerApprovalID = req.ID
 			}
 		}
 		if err := updateTaskTx(tx, t, now); err != nil {
@@ -1173,7 +1372,8 @@ func (s *Store) ResolveOutcome(taskID string, resolution OutcomeResolution, acto
 		updated = t
 		_, err = appendAuditTx(tx, actor, "task.outcome_resolved", t.ID,
 			map[string]any{"resolution": string(resolution), "reason": reason,
-				"next_state": string(t.State)}, now)
+				"approval_id": t.OwnerApprovalID,
+				"next_state":  string(t.State)}, now)
 		return err
 	})
 	return updated, err
@@ -1200,7 +1400,19 @@ func (s *Store) CancelTask(taskID, actor, reason string, now time.Time) (Task, e
 		}
 		updated = t
 		switch t.State {
-		case TaskAvailable, TaskAssigned, TaskAwaitingAssignment, TaskStuck, TaskRepair:
+		case TaskAvailable, TaskAssigned, TaskAwaitingAssignment, TaskStuck, TaskRepair,
+			TaskAwaitingOwnerApproval:
+		case TaskPausedOwner:
+			// A task stopped by owner intervention is cancelled
+			// only by the owner (or a direct report), never by
+			// the maestro around the stop.
+			if actor != "owner" {
+				return &rejection{fmt.Errorf("%w: task %s paused by %s; only the owner cancels it",
+					ErrOwnerGate, taskID, t.PauseSource)}
+			}
+			if t.PausedFrom == TaskRunning && t.SideEffectClass == task.SideEffectNeverAutoRetry {
+				return &rejection{fmt.Errorf("%w: task %s", ErrOutcomeUnknown, taskID)}
+			}
 		case TaskRunning:
 			if t.SideEffectClass == task.SideEffectNeverAutoRetry {
 				return &rejection{fmt.Errorf("%w: task %s", ErrOutcomeUnknown, taskID)}
@@ -1212,7 +1424,19 @@ func (s *Store) CancelTask(taskID, actor, reason string, now time.Time) (Task, e
 				ErrTaskTransition, taskID, t.State)}
 		}
 		from := t.State
+		if err := supersedePendingApprovalsTx(tx, t.ID, "task cancelled: "+reason, now); err != nil {
+			return err
+		}
+		if t.OwnerApprovalState == task.OwnerApprovalPending {
+			t.OwnerApprovalState = task.OwnerApprovalSuperseded
+		}
+		if err := closeOpenRoundTx(tx, t.ID, "cancelled", now); err != nil {
+			return err
+		}
 		t.State = TaskCancelled
+		t.PausedFrom = ""
+		t.PauseSource = ""
+		t.PauseReason = ""
 		t.StuckAt = nil
 		t.StuckReason = ""
 		t.StuckFrom = ""

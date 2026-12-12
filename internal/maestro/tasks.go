@@ -41,7 +41,10 @@ type AssignTaskParams struct {
 // task.assign envelope (named) or dispatches from the available
 // queue. The record precedes the envelope: a crash between them
 // leaves an assigned task whose envelope a retry re-sends
-// idempotently, never work nobody recorded.
+// idempotently, never work nobody recorded. Sensitive work (or a
+// listed sensitive action) parks at the owner gate instead: no
+// envelope and no dispatch until recorded owner approval, even
+// while the owner sleeps; the gate alerts immediately.
 func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (store.Task, error) {
 	mode := task.ModeAvailable
 	if params.Member != "" {
@@ -52,6 +55,22 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 			params.Assign.AssignmentMode, mode)
 	}
 	params.Assign.AssignmentMode = mode
+	actions, err := task.NormalizeSensitiveActions(params.Assign.SensitiveActions)
+	if err != nil {
+		return store.Task{}, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
+	}
+	params.Assign.SensitiveActions = actions
+	if len(actions) > 0 {
+		params.Assign.Sensitivity = task.SensitivitySensitive
+	}
+	if params.Assign.PlanRevision < 1 {
+		params.Assign.PlanRevision = 1
+	}
+	if params.Assign.Sensitivity == task.SensitivitySensitive {
+		params.Assign.OwnerApproval = task.OwnerApprovalPending
+	} else {
+		params.Assign.OwnerApproval = task.OwnerApprovalNotRequired
+	}
 	payload, err := json.Marshal(params.Assign)
 	if err != nil {
 		return store.Task{}, err
@@ -82,8 +101,11 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 			return store.Task{}, fmt.Errorf("maestro: task %s already exists with different work", taskID)
 		}
 		// Retry of the same assignment: re-offer the envelope
-		// idempotently (or dispatch if still queued).
-		if existing.State == store.TaskAssigned {
+		// idempotently (or dispatch if still queued). A gated
+		// task re-alerts the gate and sends nothing.
+		if existing.State == store.TaskAwaitingOwnerApproval {
+			s.alertApprovalNeeded(ctx, existing)
+		} else if existing.State == store.TaskAssigned {
 			if err := s.sendAssign(ctx, existing); err != nil {
 				return existing, err
 			}
@@ -101,12 +123,18 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 	created, err := s.store.CreateTask(store.CreateTaskParams{
 		ID: taskID, Title: params.Assign.Title, Mode: mode,
 		Assignee: params.Member, Candidates: params.Candidates,
-		Sensitivity:     params.Assign.Sensitivity,
-		SideEffectClass: params.Assign.SideEffectClass,
-		AssignPayload:   payload, Deadline: deadline, Actor: s.cfg.Name,
+		Sensitivity:          params.Assign.Sensitivity,
+		ClassificationReason: params.Assign.ClassificationReason,
+		SensitiveActions:     params.Assign.SensitiveActions,
+		SideEffectClass:      params.Assign.SideEffectClass,
+		AssignPayload:        payload, Deadline: deadline, Actor: s.cfg.Name,
 	}, s.now())
 	if err != nil {
 		return store.Task{}, err
+	}
+	if created.State == store.TaskAwaitingOwnerApproval {
+		s.alertApprovalNeeded(ctx, created)
+		return created, nil
 	}
 	if mode == task.ModeNamed {
 		if err := s.sendAssign(ctx, created); err != nil {
@@ -125,13 +153,53 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 }
 
 // sendAssign seals and routes the assign envelope for the task's
-// current attempt. The idempotency key binds task+attempt, so a
-// retry never queues a second copy and a reassignment (new
-// attempt) is a new envelope to the new assignee.
+// current attempt and plan revision. The payload is rebuilt from
+// the task record so gate state, classification, and revision on
+// the wire always match the record (approved sensitive work says
+// approved; a narrowing resume carries the new revision). The
+// idempotency key binds task+attempt+revision, so a retry never
+// queues a second copy and a reassignment or narrowing is a new
+// envelope.
 func (s *Service) sendAssign(ctx context.Context, t store.Task) error {
-	_, _, err := s.sendAsMaestro(ctx, t.Assignee, protocol.MessageTaskAssign,
+	return s.sendAssignScoped(ctx, t, "")
+}
+
+func (s *Service) sendAssignScoped(ctx context.Context, t store.Task, narrowedScope string) error {
+	assign, err := task.ParseAssign(t.AssignPayload)
+	if err != nil {
+		// Legacy/minimal stored payload: rebuild a valid brief
+		// from the record rather than sending an invalid one.
+		assign = task.Assign{
+			Title: t.Title, Goal: t.Title, ScopeOfWork: t.Title,
+			Deliverable: t.Title, AssignmentMode: t.Mode,
+			SideEffectClass: t.SideEffectClass,
+		}
+	}
+	assign.Sensitivity = t.Sensitivity
+	assign.ClassificationReason = t.ClassificationReason
+	if assign.ClassificationReason == "" {
+		assign.ClassificationReason = "classified by maestro"
+	}
+	assign.SensitiveActions = t.SensitiveActions
+	if assign.SensitiveActions == nil {
+		assign.SensitiveActions = []task.SensitiveAction{}
+	}
+	if t.Sensitivity == task.SensitivitySensitive {
+		assign.OwnerApproval = task.OwnerApprovalApproved
+	} else {
+		assign.OwnerApproval = task.OwnerApprovalNotRequired
+	}
+	assign.PlanRevision = t.PlanRevision
+	if narrowedScope != "" {
+		assign.ScopeOfWork = narrowedScope
+	}
+	payload, err := json.Marshal(assign)
+	if err != nil {
+		return err
+	}
+	_, _, err = s.sendAsMaestro(ctx, t.Assignee, protocol.MessageTaskAssign,
 		t.ID, protocol.ScopePairwise,
-		fmt.Sprintf("task-assign:%s:%d", t.ID, t.Attempt), t.AssignPayload, true)
+		fmt.Sprintf("task-assign:%s:%d:%d", t.ID, t.Attempt, t.PlanRevision), payload, true)
 	return err
 }
 
@@ -204,6 +272,9 @@ func (s *Service) CheckStuck(ctx context.Context) ([]store.Task, error) {
 				updated.ID, updated.Title, updated.Assignee, candidate.Reason)
 		}
 		s.raiseAlert(ctx, kind, updated.Assignee, detail)
+		if updated.State == store.TaskOutcomeUnknown {
+			s.alertApprovalNeeded(ctx, updated)
+		}
 	}
 	return escalated, nil
 }
@@ -247,15 +318,19 @@ func (s *Service) ResumeTask(taskID, reason string) (store.Task, error) {
 	return updated, nil
 }
 
-// ResolveOutcome settles a never-auto-retry unknown fate; only
-// then may the task be reassigned (did_not_happen) or closed
-// (happened).
+// ResolveOutcome settles a never-auto-retry unknown fate.
+// did_not_happen parks the task at the owner gate: fate
+// resolution is not retry authorization. happened closes it.
 func (s *Service) ResolveOutcome(taskID string, resolution store.OutcomeResolution, actor, reason string) (store.Task, error) {
+	before, _, _ := s.store.GetTask(taskID)
 	updated, err := s.store.ResolveOutcome(taskID, resolution, actor, reason, s.now())
 	if err != nil {
 		return store.Task{}, err
 	}
-	_, _ = s.store.ClearAlerts("task_outcome_unknown", updated.Assignee, s.now())
+	_, _ = s.store.ClearAlerts("task_outcome_unknown", before.Assignee, s.now())
+	if updated.State == store.TaskAwaitingOwnerApproval {
+		s.alertApprovalNeeded(context.Background(), updated)
+	}
 	return updated, nil
 }
 
@@ -330,6 +405,8 @@ func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, o
 		}
 	case "verdict":
 		s.afterReviewOutcome(ctx, env, outcome)
+	case "owner_direct", "owner_approval", "sensitivity_raise":
+		s.afterOwnerOutcome(ctx, env, outcome)
 	case "progress":
 		if outcome.Recorded && outcome.Task.State == store.TaskRunning {
 			_, _ = s.store.ClearAlerts("task_stuck", env.From, s.now())

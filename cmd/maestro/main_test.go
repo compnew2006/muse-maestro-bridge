@@ -50,6 +50,18 @@ func (c *cli) mustRun(args ...string) string {
 	return c.stdout.String()
 }
 
+func approvalIDFrom(t *testing.T, out string) string {
+	t.Helper()
+	for _, field := range strings.Fields(out) {
+		field = strings.Trim(field, ".,;")
+		if strings.HasPrefix(field, "appr-") {
+			return field
+		}
+	}
+	t.Fatalf("no approval id in output: %s", out)
+	return ""
+}
+
 func (c *cli) init() string {
 	return c.mustRun("init", "--db", c.db, "--identity", c.ident)
 }
@@ -68,7 +80,15 @@ func TestInitInviteMembersAnchorAuditVerify(t *testing.T) {
 	if code := c.run("init", "--db", c.db, "--identity", c.ident); code == 0 {
 		t.Fatal("second init overwrote identity")
 	}
-	out = c.mustRun("invite", "--db", c.db, "--member", "worker-a", "--role", "worker")
+	out = c.mustRun("invite", "--db", c.db, "--member", "worker-a", "--role", "worker",
+		"--reason", "new worker joins")
+	if !strings.Contains(out, "waits for owner approval") {
+		t.Fatalf("invite issued without owner gate: %s", out)
+	}
+	approvalID := approvalIDFrom(t, out)
+	c.mustRun("owner-approve", "--db", c.db, "--identity", c.ident,
+		"--approval", approvalID, "--reason", "owner approved invite")
+	out = c.mustRun("invite", "--db", c.db, "--approval", approvalID)
 	var secret string
 	for _, line := range strings.Split(out, "\n") {
 		if strings.HasPrefix(line, "invite: ") {
@@ -124,9 +144,20 @@ func TestRoleRevokeQueueAlertsRetention(t *testing.T) {
 	}
 	c.mustRun("confirm", "--db", c.db, "--member", "worker-a",
 		"--fingerprint", worker.Fingerprint())
-	c.mustRun("role", "--db", c.db, "--member", "worker-a",
+	out := c.mustRun("role", "--db", c.db, "--member", "worker-a",
 		"--role", "reviewer", "--reason", "review load")
-	out := c.mustRun("members", "--db", c.db)
+	if !strings.Contains(out, "waits for owner approval") {
+		t.Fatalf("role changed without owner gate: %s", out)
+	}
+	approvalID := approvalIDFrom(t, out)
+	out = c.mustRun("members", "--db", c.db)
+	if strings.Contains(out, "worker-a role=reviewer") {
+		t.Fatalf("role moved before approval: %s", out)
+	}
+	c.mustRun("owner-approve", "--db", c.db, "--identity", c.ident,
+		"--approval", approvalID, "--reason", "owner approved role")
+	c.mustRun("role", "--db", c.db, "--approval", approvalID)
+	out = c.mustRun("members", "--db", c.db)
 	if !strings.Contains(out, "worker-a") || !strings.Contains(out, "reviewer") {
 		t.Fatalf("members after role change: %s", out)
 	}
@@ -159,6 +190,13 @@ func TestRoleRevokeQueueAlertsRetention(t *testing.T) {
 		t.Fatalf("alerts output: %s", out)
 	}
 	out = c.mustRun("retention", "--db", c.db)
+	if !strings.Contains(out, "waits for owner approval") {
+		t.Fatalf("manual retention ran without owner gate: %s", out)
+	}
+	retentionApproval := approvalIDFrom(t, out)
+	c.mustRun("owner-approve", "--db", c.db, "--identity", c.ident,
+		"--approval", retentionApproval, "--reason", "owner approved retention")
+	out = c.mustRun("retention", "--db", c.db, "--approval", retentionApproval)
 	if !strings.Contains(out, "deleted 0") {
 		t.Fatalf("zero retention output: %s", out)
 	}
@@ -215,10 +253,12 @@ func TestInitAndInviteRejectMailboxIncompatibleNames(t *testing.T) {
 		t.Fatalf("database created for rejected init: %v", err)
 	}
 	c.init()
-	if code := c.run("invite", "--db", c.db, "--member", "Worker_A", "--role", "worker"); code == 0 {
+	if code := c.run("invite", "--db", c.db, "--member", "Worker_A", "--role", "worker",
+		"--reason", "join"); code == 0 {
 		t.Fatal("invite accepted a mailbox-incompatible member name")
 	}
-	c.mustRun("invite", "--db", c.db, "--member", "worker-a", "--role", "worker")
+	c.mustRun("invite", "--db", c.db, "--member", "worker-a", "--role", "worker",
+		"--reason", "join")
 }
 
 func TestPublicIdentityExportForClientInstall(t *testing.T) {

@@ -397,6 +397,30 @@ func (c *Client) Send(ctx context.Context, params SendParams) (SendResult, error
 	if params.Type == protocol.MessageReviewVerdict && params.To != c.maestroName {
 		return SendResult{}, fmt.Errorf("client: review.verdict goes to the maestro only, not %q", params.To)
 	}
+	// Owner intervention direction (Task 9): a member never sends
+	// owner.override (relayed claims are maestro-originated and
+	// recorded), never assigns, and owner-gate escalations go to
+	// the maestro alone, bound to the envelope task.
+	if params.Type == protocol.MessageOwnerOverride {
+		return SendResult{}, fmt.Errorf("client: owner.override comes only from the maestro; report direct intervention with owner-direct-report")
+	}
+	if params.Type == protocol.MessageTaskAssign {
+		return SendResult{}, fmt.Errorf("client: task.assign comes only from the maestro")
+	}
+	if params.Type == protocol.MessageEscalate &&
+		task.IsOwnerEscalateKind(task.EscalateKind(params.Payload)) {
+		if params.To != c.maestroName {
+			return SendResult{}, fmt.Errorf("client: owner-gate escalation goes to the maestro only, not %q", params.To)
+		}
+		esc, err := task.ParseEscalate(params.Payload)
+		if err != nil {
+			return SendResult{}, err
+		}
+		if params.TaskID != esc.TaskID {
+			return SendResult{}, fmt.Errorf("client: owner-gate escalation envelope task %q != payload task %q",
+				params.TaskID, esc.TaskID)
+		}
+	}
 	peer, ok, err := c.peer(params.To)
 	if err != nil {
 		return SendResult{}, err
@@ -683,6 +707,24 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 	if (env.Type == protocol.MessageTaskAssign || env.Type == protocol.MessageReviewRequest) &&
 		env.From != c.maestroName {
 		return reject("task_assign_not_maestro", true)
+	}
+	if env.Type == protocol.MessageOwnerOverride && env.From != c.maestroName {
+		return reject("owner_override_not_maestro", true)
+	}
+	if env.Type == protocol.MessageTaskAssign {
+		assign, err := task.ParseAssign(payload)
+		if err != nil {
+			return reject("invalid_task_payload", true)
+		}
+		if assign.OwnerApproval == task.OwnerApprovalPending ||
+			assign.OwnerApproval == task.OwnerApprovalRejected {
+			// Sensitive work reaches the member only approved.
+			return reject("owner_approval_pending", true)
+		}
+	}
+	if env.Type == protocol.MessageEscalate &&
+		task.IsOwnerEscalateKind(task.EscalateKind(payload)) {
+		return reject("owner_escalate_misdirected", true)
 	}
 	switch env.Type {
 	case protocol.MessageTaskAccept, protocol.MessageTaskProgress, protocol.MessageTaskResult,

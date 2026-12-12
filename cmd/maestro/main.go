@@ -39,10 +39,10 @@ func main() {
 const usage = `usage: maestro <command> [flags]
 
   init          create identity + database, register the maestro
-  invite        issue a one-time join invite (printed once)
+  invite        request owner approval to invite; with --approval, issue (printed once)
   members       list the roster
   confirm       confirm a member fingerprint (owner channel)
-  role          change a member role (reason required, audited)
+  role          request owner approval for a role change; with --approval, execute
   revoke        revoke a member identity (reason required, audited)
   send          seal and queue/route a maestro envelope
   queue         show unacknowledged queued mail
@@ -55,7 +55,13 @@ const usage = `usage: maestro <command> [flags]
   review-open   open/top-up review for a pending result (quorum by sensitivity)
   review-decide maestro tie-break, or owner decision on repair-cap escalation
   review-replace-seat  swap an unrecorded reviewer seat (reason recorded)
-  task-raise-sensitivity  raise a task to sensitive (any member may raise)
+  task-raise-sensitivity  raise a task to sensitive (any member may raise; parks at owner gate)
+  task-lower-sensitivity  owner lowers sensitivity (listed actions cannot be lowered away)
+  owner-approvals  list owner approval requests (default: pending)
+  owner-approve    record owner approval (sensitive work then proceeds)
+  owner-reject     record owner rejection (task cancelled)
+  owner-override   relay owner intervention: pause|narrow|escalate only
+  owner-resume     resume an owner pause (maestro: relayed only; owner: any)
   task-dispatch dispatch available-queue tasks to available members
   task-check-stuck  escalate stuck tasks to the maestro
   traces        show collaboration traces (memory/handoff/review, metadata only)
@@ -65,7 +71,7 @@ const usage = `usage: maestro <command> [flags]
   audit-verify  verify the audit hash chain (optionally vs an anchor)
   backup        write a verified backup + manifest
   restore       restore a backup into a clean directory
-  retention     delete expired records (zero days = keep forever)
+  retention     request owner approval for manual deletion; with --approval, delete expired
   public-identity  print the maestro public identity JSON + fingerprint
                 (for the client install prompt; public material only)
   join-mailbox  redeem a mailbox invite, token to a 0600 file
@@ -100,6 +106,10 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"task-cancel": c.cmdTaskCancel, "review-open": c.cmdReviewOpen,
 		"review-decide": c.cmdReviewDecide, "review-replace-seat": c.cmdReviewReplaceSeat, "task-raise-sensitivity": c.cmdTaskRaiseSensitivity,
 		"task-dispatch": c.cmdTaskDispatch, "task-check-stuck": c.cmdTaskCheckStuck,
+		"task-lower-sensitivity": c.cmdTaskLowerSensitivity,
+		"owner-approvals":        c.cmdOwnerApprovals,
+		"owner-approve":          c.cmdOwnerDecide(true), "owner-reject": c.cmdOwnerDecide(false),
+		"owner-override": c.cmdOwnerOverride, "owner-resume": c.cmdOwnerResume,
 		"traces": c.cmdTraces, "memory-stats": c.cmdMemoryStats,
 		"ack-alert": c.cmdAckAlert, "anchor": c.cmdAnchor,
 		"audit-verify": c.cmdAuditVerify, "backup": c.cmdBackup,
@@ -265,21 +275,36 @@ func (c *cliEnv) cmdInvite(args []string) error {
 	member := fs.String("member", "", "member name the invite is bound to")
 	role := fs.String("role", "worker", "role the invite grants")
 	ttl := fs.Duration("ttl", 4*time.Hour, "invite lifetime (max 24h)")
+	reason := fs.String("reason", "", "why invite (required for a request, recorded)")
+	approval := fs.String("approval", "", "approved approval id to execute (see owner-approvals)")
 	if err := fs.Parse(args); err != nil {
 		return err
-	}
-	if *member == "" {
-		return fmt.Errorf("--member is required")
 	}
 	st, err := c.openStore(*dbPath)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	issued, err := st.IssueInvite(*member, protocol.Role(*role), *ttl, time.Now().UTC())
+	now := time.Now().UTC()
+	if *approval == "" {
+		if *member == "" {
+			return fmt.Errorf("--member is required")
+		}
+		req, err := st.RequestInvite(*member, protocol.Role(*role), *ttl, "maestro", *reason, now)
+		if err != nil {
+			return err
+		}
+		alertApprovalRequest(st, req)
+		fmt.Fprintf(c.stdout, "invite for %s waits for owner approval %s; after owner-approve, run invite --approval %s\n",
+			*member, req.ID, req.ID)
+		printApproval(c, req)
+		return nil
+	}
+	issued, err := st.IssueApprovedInvite(*approval, "maestro", now)
 	if err != nil {
 		return err
 	}
+	_, _ = st.ClearAlerts("owner_approval_needed:"+*approval, issued.Member, now)
 	fmt.Fprintf(c.stderr, "warning: the invite secret below is shown once; hand it to the owner for the install prompt, never log or store it\n")
 	fmt.Fprintf(c.stdout, "member: %s\nrole: %s\nexpires: %s\ninvite: %s\n",
 		issued.Member, issued.Role, issued.ExpiresAt.Format(time.RFC3339), issued.Secret)
@@ -349,11 +374,9 @@ func (c *cliEnv) cmdRole(args []string) error {
 	role := fs.String("role", "", "new role")
 	reason := fs.String("reason", "", "reason (required, audited)")
 	isDefault := fs.Bool("default", false, "change the default role instead of current")
+	approval := fs.String("approval", "", "approved approval id to execute (see owner-approvals)")
 	if err := fs.Parse(args); err != nil {
 		return err
-	}
-	if *member == "" || *role == "" {
-		return fmt.Errorf("--member and --role are required")
 	}
 	st, err := c.openStore(*dbPath)
 	if err != nil {
@@ -361,15 +384,26 @@ func (c *cliEnv) cmdRole(args []string) error {
 	}
 	defer st.Close()
 	now := time.Now().UTC()
-	if *isDefault {
-		err = st.SetDefaultRole(*member, protocol.Role(*role), "owner", *reason, now)
-	} else {
-		err = st.ChangeRole(*member, protocol.Role(*role), "owner", *reason, now)
+	if *approval == "" {
+		if *member == "" || *role == "" {
+			return fmt.Errorf("--member and --role are required")
+		}
+		req, err := st.RequestRoleChange(*member, protocol.Role(*role), *isDefault, "maestro", *reason, now)
+		if err != nil {
+			return err
+		}
+		alertApprovalRequest(st, req)
+		fmt.Fprintf(c.stdout, "role change for %s waits for owner approval %s; after owner-approve, run role --approval %s\n",
+			*member, req.ID, req.ID)
+		printApproval(c, req)
+		return nil
 	}
+	updated, err := st.ExecuteRoleChange(*approval, "maestro", now)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "%s role set to %s\n", *member, *role)
+	_, _ = st.ClearAlerts("owner_approval_needed:"+*approval, updated.Name, now)
+	fmt.Fprintf(c.stdout, "%s role=%s default=%s\n", updated.Name, updated.CurrentRole, updated.DefaultRole)
 	return nil
 }
 
@@ -692,6 +726,7 @@ func (c *cliEnv) cmdRetention(args []string) error {
 	invitesDays := fs.Int("invites-days", 0, "delete dead invites older than N days (0=keep)")
 	auditDays := fs.Int("audit-days", 0, "delete audit prefix older than N days (0=keep)")
 	tracesDays := fs.Int("traces-days", 0, "delete collaboration traces older than N days (0=keep)")
+	approval := fs.String("approval", "", "approved approval id to execute (see owner-approvals)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -701,13 +736,26 @@ func (c *cliEnv) cmdRetention(args []string) error {
 	}
 	defer st.Close()
 	days := func(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }
-	result, err := st.ApplyRetention(store.RetentionPolicy{
-		AckedQueue: days(*ackedDays), Dedup: days(*dedupDays),
-		Invites: days(*invitesDays), Audit: days(*auditDays), Traces: days(*tracesDays),
-	}, "owner", time.Now().UTC())
+	now := time.Now().UTC()
+	if *approval == "" {
+		req, err := st.RequestRetention(store.RetentionPolicy{
+			AckedQueue: days(*ackedDays), Dedup: days(*dedupDays),
+			Invites: days(*invitesDays), Audit: days(*auditDays), Traces: days(*tracesDays),
+		}, "maestro", now)
+		if err != nil {
+			return err
+		}
+		alertApprovalRequest(st, req)
+		fmt.Fprintf(c.stdout, "manual retention deletion waits for owner approval %s; after owner-approve, run retention --approval %s\n",
+			req.ID, req.ID)
+		printApproval(c, req)
+		return nil
+	}
+	result, err := st.ExecuteRetentionApproval(*approval, "maestro", now)
 	if err != nil {
 		return err
 	}
+	_, _ = st.ClearAlerts("owner_approval_needed:"+*approval, "retention", now)
 	fmt.Fprintf(c.stdout, "deleted %d records (queue=%d dedup=%d invites=%d audit=%d traces=%d)\n",
 		result.QueueDeleted+result.DedupDeleted+result.InvitesDeleted+result.AuditDeleted+result.TracesDeleted,
 		result.QueueDeleted, result.DedupDeleted, result.InvitesDeleted, result.AuditDeleted, result.TracesDeleted)

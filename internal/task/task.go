@@ -1,9 +1,10 @@
-// Package task is the task-lifecycle payload contract (Tasks 7-8):
+// Package task is the task-lifecycle payload contract (Tasks 7-9):
 // the strict shapes for task.assign / task.accept / task.progress /
-// task.result and review.request / review.verdict, the sensitivity
-// and side-effect classes the maestro records at assignment, and
-// the assignment modes (named member by default, or the available
-// queue).
+// task.result, review.request / review.verdict, the relayed
+// owner.override and the owner-gate escalate shapes, the sensitivity
+// classification (reason + approved-list actions, Task 9) and
+// side-effect classes the maestro records at assignment, and the
+// assignment modes (named member by default, or the available queue).
 //
 // Payloads travel sealed to the recipient, so structure is
 // validated at the two ends that can read them — the sender before
@@ -36,23 +37,24 @@ var ErrInvalidPayload = errors.New("task: invalid payload")
 // documents, not dumps; anything larger belongs in files (Task 10),
 // and the mailbox envelope cap binds first anyway.
 const (
-	MaxTitleBytes       = 200
-	MaxGoalBytes        = 4000
-	MaxScopeBytes       = 4000
-	MaxDeliverableBytes = 2000
-	MaxReasonBytes      = 1000
-	MaxStateBytes       = 100
-	MaxProgressBytes    = 2000
-	MaxBlockerBytes     = 1000
-	MaxOutcomeBytes     = 8000
-	MaxEvidenceBytes    = 8000
-	MaxFiles            = 64
-	MaxFileBytes        = 512
-	MaxOpenRisks        = 32
-	MaxRiskBytes        = 1000
-	MaxCriteriaBytes    = 4000
-	MaxFindings         = 32
-	MaxFindingBytes     = 1000
+	MaxTitleBytes          = 200
+	MaxGoalBytes           = 4000
+	MaxScopeBytes          = 4000
+	MaxDeliverableBytes    = 2000
+	MaxReasonBytes         = 1000
+	MaxStateBytes          = 100
+	MaxProgressBytes       = 2000
+	MaxBlockerBytes        = 1000
+	MaxOutcomeBytes        = 8000
+	MaxEvidenceBytes       = 8000
+	MaxFiles               = 64
+	MaxFileBytes           = 512
+	MaxOpenRisks           = 32
+	MaxRiskBytes           = 1000
+	MaxClassificationBytes = 1000
+	MaxCriteriaBytes       = 4000
+	MaxFindings            = 32
+	MaxFindingBytes        = 1000
 )
 
 // Sensitivity is the maestro's classification at assignment
@@ -128,22 +130,34 @@ func (m AssignmentMode) Valid() bool {
 
 // Assign is a task.assign payload: what, why, bounds, classification,
 // and what counts as delivered. Deadline is optional RFC3339.
+// ClassificationReason and SensitiveActions are the maestro's
+// recorded classification (ADR-0006): a listed sensitive action is
+// sensitive by itself, and OwnerApproval carries the gate state —
+// the envelope is only sent to the member once sensitive work is
+// approved. PlanRevision binds lifecycle replies to the current
+// plan: after a narrowing resume the revision moves and replies
+// answering the old plan are refused as stale.
 type Assign struct {
-	Title           string          `json:"title"`
-	Goal            string          `json:"goal"`
-	ScopeOfWork     string          `json:"scope_of_work"`
-	Sensitivity     Sensitivity     `json:"sensitivity"`
-	SideEffectClass SideEffectClass `json:"side_effect_class"`
-	Deliverable     string          `json:"deliverable"`
-	Deadline        string          `json:"deadline,omitempty"`
-	AssignmentMode  AssignmentMode  `json:"assignment_mode"`
+	Title                string             `json:"title"`
+	Goal                 string             `json:"goal"`
+	ScopeOfWork          string             `json:"scope_of_work"`
+	Sensitivity          Sensitivity        `json:"sensitivity"`
+	ClassificationReason string             `json:"classification_reason"`
+	SensitiveActions     []SensitiveAction  `json:"sensitive_actions"`
+	OwnerApproval        OwnerApprovalState `json:"owner_approval"`
+	PlanRevision         int                `json:"plan_revision"`
+	SideEffectClass      SideEffectClass    `json:"side_effect_class"`
+	Deliverable          string             `json:"deliverable"`
+	Deadline             string             `json:"deadline,omitempty"`
+	AssignmentMode       AssignmentMode     `json:"assignment_mode"`
 }
 
 // Accept is a task.accept payload. Declining requires a reason: the
 // maestro reassigns on evidence, not silence.
 type Accept struct {
-	Accepted bool   `json:"accepted"`
-	Reason   string `json:"reason,omitempty"`
+	Accepted     bool   `json:"accepted"`
+	Reason       string `json:"reason,omitempty"`
+	PlanRevision int    `json:"plan_revision"`
 }
 
 // Progress is a task.progress payload: where the work stands, what
@@ -151,10 +165,11 @@ type Accept struct {
 // half of the stuck definition (with heartbeat), so silence is
 // itself a signal.
 type Progress struct {
-	State   string `json:"state"`
-	Done    string `json:"done"`
-	Next    string `json:"next"`
-	Blocker string `json:"blocker,omitempty"`
+	State        string `json:"state"`
+	Done         string `json:"done"`
+	Next         string `json:"next"`
+	Blocker      string `json:"blocker,omitempty"`
+	PlanRevision int    `json:"plan_revision"`
 }
 
 // Result is a task.result payload: outcome with evidence, not
@@ -167,6 +182,7 @@ type Result struct {
 	Files         []string `json:"files,omitempty"`
 	OpenRisks     []string `json:"open_risks"`
 	CitedInsights []string `json:"cited_insights,omitempty"`
+	PlanRevision  int      `json:"plan_revision"`
 }
 
 func decodeStrict(payload []byte, into any) error {
@@ -199,10 +215,34 @@ func optionalText(name, value string, max int) error {
 }
 
 // ParseAssign strictly decodes and validates a task.assign payload.
+// sensitive_actions must be present (empty is a claim the maestro
+// checked the approved list); a listed action forces the effective
+// sensitivity to sensitive whatever was declared, and the gate
+// state must agree with the effective classification.
 func ParseAssign(payload []byte) (Assign, error) {
-	var assign Assign
-	if err := decodeStrict(payload, &assign); err != nil {
+	var raw struct {
+		Title                string             `json:"title"`
+		Goal                 string             `json:"goal"`
+		ScopeOfWork          string             `json:"scope_of_work"`
+		Sensitivity          Sensitivity        `json:"sensitivity"`
+		ClassificationReason string             `json:"classification_reason"`
+		SensitiveActions     *[]SensitiveAction `json:"sensitive_actions"`
+		OwnerApproval        OwnerApprovalState `json:"owner_approval"`
+		PlanRevision         int                `json:"plan_revision"`
+		SideEffectClass      SideEffectClass    `json:"side_effect_class"`
+		Deliverable          string             `json:"deliverable"`
+		Deadline             string             `json:"deadline,omitempty"`
+		AssignmentMode       AssignmentMode     `json:"assignment_mode"`
+	}
+	if err := decodeStrict(payload, &raw); err != nil {
 		return Assign{}, err
+	}
+	assign := Assign{
+		Title: raw.Title, Goal: raw.Goal, ScopeOfWork: raw.ScopeOfWork,
+		Sensitivity: raw.Sensitivity, ClassificationReason: raw.ClassificationReason,
+		OwnerApproval: raw.OwnerApproval, PlanRevision: raw.PlanRevision,
+		SideEffectClass: raw.SideEffectClass, Deliverable: raw.Deliverable,
+		Deadline: raw.Deadline, AssignmentMode: raw.AssignmentMode,
 	}
 	for _, field := range []struct {
 		name  string
@@ -212,6 +252,7 @@ func ParseAssign(payload []byte) (Assign, error) {
 		{"title", assign.Title, MaxTitleBytes},
 		{"goal", assign.Goal, MaxGoalBytes},
 		{"scope_of_work", assign.ScopeOfWork, MaxScopeBytes},
+		{"classification_reason", assign.ClassificationReason, MaxClassificationBytes},
 		{"deliverable", assign.Deliverable, MaxDeliverableBytes},
 	} {
 		if err := requireText(field.name, field.value, field.max); err != nil {
@@ -220,6 +261,32 @@ func ParseAssign(payload []byte) (Assign, error) {
 	}
 	if !assign.Sensitivity.Valid() {
 		return Assign{}, fmt.Errorf("task: unknown sensitivity %q", assign.Sensitivity)
+	}
+	if raw.SensitiveActions == nil {
+		return Assign{}, fmt.Errorf("task: sensitive_actions is required (empty list is a claim the approved list was checked)")
+	}
+	actions, err := NormalizeSensitiveActions(*raw.SensitiveActions)
+	if err != nil {
+		return Assign{}, err
+	}
+	assign.SensitiveActions = actions
+	if len(actions) > 0 {
+		// Listed actions are sensitive by themselves (ADR-0006):
+		// classification cannot talk them down.
+		assign.Sensitivity = SensitivitySensitive
+	}
+	if !assign.OwnerApproval.Valid() {
+		return Assign{}, fmt.Errorf("task: unknown owner_approval %q", assign.OwnerApproval)
+	}
+	if assign.Sensitivity == SensitivitySensitive {
+		if assign.OwnerApproval != OwnerApprovalPending && assign.OwnerApproval != OwnerApprovalApproved {
+			return Assign{}, fmt.Errorf("task: sensitive assign owner_approval must be pending or approved, got %q", assign.OwnerApproval)
+		}
+	} else if assign.OwnerApproval != OwnerApprovalNotRequired {
+		return Assign{}, fmt.Errorf("task: %s assign owner_approval must be not_required, got %q", assign.Sensitivity, assign.OwnerApproval)
+	}
+	if assign.PlanRevision < 1 {
+		return Assign{}, fmt.Errorf("task: plan_revision must be >= 1")
 	}
 	if !assign.SideEffectClass.Valid() {
 		return Assign{}, fmt.Errorf("task: unknown side_effect_class %q", assign.SideEffectClass)
@@ -239,8 +306,9 @@ func ParseAssign(payload []byte) (Assign, error) {
 // field must be present — a missing field is not a decline.
 func ParseAccept(payload []byte) (Accept, error) {
 	var raw struct {
-		Accepted *bool  `json:"accepted"`
-		Reason   string `json:"reason,omitempty"`
+		Accepted     *bool  `json:"accepted"`
+		Reason       string `json:"reason,omitempty"`
+		PlanRevision int    `json:"plan_revision"`
 	}
 	if err := decodeStrict(payload, &raw); err != nil {
 		return Accept{}, err
@@ -254,7 +322,10 @@ func ParseAccept(payload []byte) (Accept, error) {
 	if !*raw.Accepted && strings.TrimSpace(raw.Reason) == "" {
 		return Accept{}, fmt.Errorf("task: declining requires a reason")
 	}
-	return Accept{Accepted: *raw.Accepted, Reason: raw.Reason}, nil
+	if raw.PlanRevision < 1 {
+		return Accept{}, fmt.Errorf("task: plan_revision must be >= 1")
+	}
+	return Accept{Accepted: *raw.Accepted, Reason: raw.Reason, PlanRevision: raw.PlanRevision}, nil
 }
 
 // ParseProgress strictly decodes a task.progress payload.
@@ -279,6 +350,9 @@ func ParseProgress(payload []byte) (Progress, error) {
 	if err := optionalText("blocker", progress.Blocker, MaxBlockerBytes); err != nil {
 		return Progress{}, err
 	}
+	if progress.PlanRevision < 1 {
+		return Progress{}, fmt.Errorf("task: plan_revision must be >= 1")
+	}
 	return progress, nil
 }
 
@@ -292,6 +366,7 @@ func ParseResult(payload []byte) (Result, error) {
 		Files         []string  `json:"files,omitempty"`
 		OpenRisks     *[]string `json:"open_risks"`
 		CitedInsights []string  `json:"cited_insights,omitempty"`
+		PlanRevision  int       `json:"plan_revision"`
 	}
 	if err := decodeStrict(payload, &raw); err != nil {
 		return Result{}, err
@@ -321,9 +396,13 @@ func ParseResult(payload []byte) (Result, error) {
 			return Result{}, err
 		}
 	}
+	if raw.PlanRevision < 1 {
+		return Result{}, fmt.Errorf("task: plan_revision must be >= 1")
+	}
 	return Result{
 		Outcome: raw.Outcome, Evidence: raw.Evidence, Files: raw.Files,
 		OpenRisks: *raw.OpenRisks, CitedInsights: raw.CitedInsights,
+		PlanRevision: raw.PlanRevision,
 	}, nil
 }
 
@@ -477,6 +556,14 @@ func ValidatePayload(typ protocol.MessageType, payload []byte) error {
 		_, err = ParseReviewRequest(payload)
 	case protocol.MessageReviewVerdict:
 		_, err = ParseReviewVerdict(payload)
+	case protocol.MessageOwnerOverride:
+		_, err = ParseOwnerOverride(payload)
+	case protocol.MessageEscalate:
+		// Owner-gate escalate kinds are strict; lifecycle notices
+		// keep their free-form shape.
+		if IsOwnerEscalateKind(EscalateKind(payload)) {
+			_, err = ParseEscalate(payload)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidPayload, err)

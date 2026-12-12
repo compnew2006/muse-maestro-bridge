@@ -24,11 +24,19 @@ func createTaskSens(t *testing.T, st *Store, id, member string, sens task.Sensit
 	t.Helper()
 	created, err := st.CreateTask(CreateTaskParams{
 		ID: id, Title: "Task " + id, Mode: task.ModeNamed, Assignee: member,
-		Sensitivity: sens, SideEffectClass: task.SideEffectRepeatable,
+		Sensitivity: sens, ClassificationReason: "classified by maestro", SideEffectClass: task.SideEffectRepeatable,
 		AssignPayload: []byte(`{"title":"Task ` + id + `"}`), Actor: "maestro",
 	}, t0)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if created.OwnerApprovalState == task.OwnerApprovalPending {
+		_, approved, err := st.DecideOwnerApproval(created.OwnerApprovalID, true,
+			"owner", "approved for review test", t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		created = approved
 	}
 	return created
 }
@@ -47,6 +55,25 @@ func runToResult(t *testing.T, st *Store, id, member, resultEnv string, at time.
 
 func verdictEvent(v task.Verdict, ref string, round int) TaskEvent {
 	return TaskEvent{Kind: "verdict", Verdict: v, ResultRef: ref, Round: round}
+}
+
+// approveGate approves a task's pending owner gate (Task 9) so
+// review behavior can proceed.
+func approveGate(t *testing.T, st *Store, id string, at time.Time) Task {
+	t.Helper()
+	got, _, err := st.GetTask(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OwnerApprovalState != task.OwnerApprovalPending {
+		return got
+	}
+	_, approved, err := st.DecideOwnerApproval(got.OwnerApprovalID, true,
+		"owner", "approved", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return approved
 }
 
 // Quorum by sensitivity: normal needs one reviewer, sensitive two;
@@ -115,9 +142,7 @@ func TestReviewSelfReviewRejectedAfterRoleChange(t *testing.T) {
 	seedTeam(t, st)
 	createTaskSens(t, st, "task-1", "worker-a", task.SensitivityNormal)
 	runToResult(t, st, "task-1", "worker-a", "env-r1", t0)
-	if err := st.ChangeRole("worker-a", protocol.RoleReviewer, "owner", "owner approved", t0); err != nil {
-		t.Fatal(err)
-	}
+	changeRoleApproved(t, st, "worker-a", protocol.RoleReviewer, "owner approved")
 	if _, err := st.OpenReview("task-1", []string{"worker-a"}, "maestro", t0); err == nil {
 		t.Fatal("executor-turned-reviewer assigned to own work")
 	}
@@ -244,9 +269,11 @@ func TestRaiseSensitivityWidensQuorum(t *testing.T) {
 		t.Fatal(err)
 	}
 	raised, err := st.RaiseSensitivity("task-1", "reviewer-a", "touches payments", t0.Add(time.Hour))
-	if err != nil || raised.Sensitivity != task.SensitivitySensitive {
-		t.Fatalf("raise = %+v err=%v", raised, err)
+	if err != nil || raised.Sensitivity != task.SensitivitySensitive ||
+		raised.State != TaskAwaitingOwnerApproval || raised.PausedFrom != TaskAwaitingReview {
+		t.Fatalf("raise = %+v err=%v, want gated awaiting_review", raised, err)
 	}
+	approveGate(t, st, "task-1", t0.Add(time.Hour))
 	detail, err := st.OpenReview("task-1", []string{"reviewer-b"}, "maestro", t0.Add(time.Hour))
 	if err != nil || detail.Round.Required != 2 || len(detail.Assignments) != 2 {
 		t.Fatalf("topped-up round = %+v err=%v", detail, err)
@@ -350,6 +377,7 @@ func TestRaiseSensitivityWidensOpenRoundWithoutSecondSeat(t *testing.T) {
 		len(rounds[0].Assignments) != 1 {
 		t.Fatalf("round after raise = %+v, want required=2 sensitive with 1 seat", rounds[0])
 	}
+	approveGate(t, st, "task-1", t0.Add(time.Hour))
 	// No second seat exists yet: top-up fails, and the seated
 	// reviewer's accept still cannot decide.
 	if _, err := st.OpenReview("task-1", nil, "maestro", t0.Add(time.Hour)); err == nil {
@@ -399,6 +427,7 @@ func TestRaiseSensitivityLargeUnconfirmedSeatRefusedAndReplaced(t *testing.T) {
 		rounds[0].Round.Required != 2 {
 		t.Fatalf("round after large->sensitive raise = %+v err=%v", rounds, err)
 	}
+	approveGate(t, st, "task-1", t0.Add(time.Hour))
 	// Re-dispatch/top-up refuses while the unconfirmed seat stands.
 	if _, err := st.OpenReview("task-1", nil, "maestro", t0.Add(time.Hour)); err == nil {
 		t.Fatal("open/top-up succeeded with unconfirmed seat on sensitive round")
@@ -460,6 +489,7 @@ func TestRaiseSensitivityInvalidatesUnconfirmedRecordedVerdict(t *testing.T) {
 			t.Fatalf("unconfirmed verdict survived raise: %+v", seat)
 		}
 	}
+	approveGate(t, st, "task-1", t0.Add(2*time.Hour))
 	// The confirmed seat alone still cannot decide.
 	out, err = st.recordTaskEvent("task-1", "reviewer-a", "env-v1",
 		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(3*time.Hour))
@@ -518,9 +548,11 @@ func TestRaiseSensitivityDuringTieBreakReopensRound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if raised.Sensitivity != task.SensitivitySensitive || raised.State != TaskAwaitingReview {
-		t.Fatalf("raised task = %+v, want sensitive awaiting_review (round reopened)", raised)
+	if raised.Sensitivity != task.SensitivitySensitive ||
+		raised.State != TaskAwaitingOwnerApproval || raised.PausedFrom != TaskAwaitingReview {
+		t.Fatalf("raised task = %+v, want sensitive gated from awaiting_review (round reopened)", raised)
 	}
+	approveGate(t, st, "task-1", t0.Add(3*time.Hour))
 	rounds, err := st.ReviewRounds("task-1")
 	if err != nil || len(rounds) != 1 {
 		t.Fatalf("rounds = %+v err=%v", rounds, err)
@@ -622,6 +654,7 @@ func TestDecideReviewRefusesSensitiveTieBreakWithUnconfirmedVerdict(t *testing.T
 		rounds[0].Round.Sensitivity != task.SensitivitySensitive {
 		t.Fatalf("round after re-raise = %+v err=%v, want open sensitive", rounds, err)
 	}
+	approveGate(t, st, "task-1", t0.Add(4*time.Hour))
 	if _, err := st.ReplaceReviewer("task-1", "reviewer-u", "reviewer-b", "maestro",
 		"unconfirmed fingerprint after sensitivity raise", t0.Add(5*time.Hour)); err != nil {
 		t.Fatal(err)
@@ -660,9 +693,11 @@ func TestRaiseSensitivityDuringTieBreakAllConfirmedStaysDecidable(t *testing.T) 
 		t.Fatalf("split verdict = %+v err=%v, want tie_break", out, err)
 	}
 	raised, err := st.RaiseSensitivity("task-1", "reviewer-a", "now sensitive", t0.Add(3*time.Hour))
-	if err != nil || raised.State != TaskAwaitingTieBreak {
-		t.Fatalf("raised task = %+v err=%v, want still awaiting tie-break", raised, err)
+	if err != nil || raised.State != TaskAwaitingOwnerApproval ||
+		raised.PausedFrom != TaskAwaitingTieBreak {
+		t.Fatalf("raised task = %+v err=%v, want gated from awaiting tie-break", raised, err)
 	}
+	approveGate(t, st, "task-1", t0.Add(3*time.Hour))
 	rounds, err := st.ReviewRounds("task-1")
 	if err != nil || len(rounds) != 1 || rounds[0].Round.State != ReviewTieBreak ||
 		rounds[0].Round.Sensitivity != task.SensitivitySensitive {
@@ -727,9 +762,11 @@ func TestRaiseSensitivityDuringOwnerEscalationReopensRound(t *testing.T) {
 		t.Fatalf("task = %+v, want escalated to owner", got)
 	}
 	raised, err := st.RaiseSensitivity("task-1", "reviewer-a", "now sensitive", at)
-	if err != nil || raised.State != TaskAwaitingReview {
-		t.Fatalf("raised task = %+v err=%v, want reopened awaiting_review", raised, err)
+	if err != nil || raised.State != TaskAwaitingOwnerApproval ||
+		raised.PausedFrom != TaskAwaitingReview {
+		t.Fatalf("raised task = %+v err=%v, want gated reopened awaiting_review", raised, err)
 	}
+	approveGate(t, st, "task-1", at)
 	if _, _, err := st.DecideReview("task-1", task.VerdictAccept, "owner",
 		"accept anyway", at.Add(time.Hour)); err == nil {
 		t.Fatal("owner decided a reopened sensitive round")

@@ -17,7 +17,7 @@ func assignParams(id, member string, class task.SideEffectClass) AssignTaskParam
 		TaskID: id, Member: member,
 		Assign: task.Assign{
 			Title: "Task " + id, Goal: "do it", ScopeOfWork: "bounded",
-			Sensitivity: task.SensitivityNormal, SideEffectClass: class,
+			Sensitivity: task.SensitivityNormal, ClassificationReason: "routine", SideEffectClass: class,
 			Deliverable: "result with evidence",
 		},
 	}
@@ -64,7 +64,7 @@ func TestAssignAcceptProgressResultLifecycle(t *testing.T) {
 
 	f.now = t0.Add(time.Minute)
 	acceptEnv := sealedEnv(t, f.worker, f.maestro.Public(), "env-accept-1",
-		protocol.MessageTaskAccept, "task-1", []byte(`{"accepted":true}`), f.now)
+		protocol.MessageTaskAccept, "task-1", []byte(`{"accepted":true,"plan_revision":1}`), f.now)
 	result, err := f.svc.Submit(ctx, acceptEnv)
 	if err != nil {
 		t.Fatal(err)
@@ -89,10 +89,10 @@ func TestAssignAcceptProgressResultLifecycle(t *testing.T) {
 
 	f.now = t0.Add(10 * time.Minute)
 	f.submitFrom(t, f.worker, "env-progress-1", protocol.MessageTaskProgress,
-		"task-1", []byte(`{"state":"running","done":"half","next":"rest"}`))
+		"task-1", []byte(`{"state":"running","done":"half","next":"rest","plan_revision":1}`))
 	f.now = t0.Add(20 * time.Minute)
 	result = f.submitFrom(t, f.worker, "env-result-1", protocol.MessageTaskResult,
-		"task-1", []byte(`{"outcome":"done","evidence":"tests green","open_risks":[]}`))
+		"task-1", []byte(`{"outcome":"done","evidence":"tests green","open_risks":[],"plan_revision":1}`))
 	if result.TaskOutcome == nil || result.TaskOutcome.Disposition != store.ResultPendingReview {
 		t.Fatalf("result outcome = %+v", result.TaskOutcome)
 	}
@@ -103,7 +103,7 @@ func TestAssignAcceptProgressResultLifecycle(t *testing.T) {
 	// Late second result: logged, alert raised, pending result kept.
 	f.now = t0.Add(21 * time.Minute)
 	result = f.submitFrom(t, f.worker, "env-result-2", protocol.MessageTaskResult,
-		"task-1", []byte(`{"outcome":"better","evidence":"more","open_risks":[]}`))
+		"task-1", []byte(`{"outcome":"better","evidence":"more","open_risks":[],"plan_revision":1}`))
 	if result.TaskOutcome == nil || result.TaskOutcome.Disposition != store.ResultLate {
 		t.Fatalf("late outcome = %+v", result.TaskOutcome)
 	}
@@ -161,7 +161,7 @@ func TestAvailableQueueDispatchesToAvailableMember(t *testing.T) {
 		identity = f.reviewer
 	}
 	f.submitFrom(t, identity, "env-acc-avail", protocol.MessageTaskAccept,
-		"task-avail", []byte(`{"accepted":true}`))
+		"task-avail", []byte(`{"accepted":true,"plan_revision":1}`))
 	f.now = t0.Add(time.Hour)
 	params2 := assignParams("task-avail-2", "", task.SideEffectRepeatable)
 	params2.Candidates = []string{"worker-a", "reviewer-a"}
@@ -174,7 +174,7 @@ func TestAvailableQueueDispatchesToAvailableMember(t *testing.T) {
 	}
 	// The busy member finishes; dispatch on result frees + assigns.
 	f.submitFrom(t, identity, "env-res-avail", protocol.MessageTaskResult,
-		"task-avail", []byte(`{"outcome":"done","evidence":"x","open_risks":[]}`))
+		"task-avail", []byte(`{"outcome":"done","evidence":"x","open_risks":[],"plan_revision":1}`))
 	// Heartbeat refreshes last-seen, then dispatch picks the free member.
 	if err := f.st.TouchMember(first, "", nil, f.now); err != nil {
 		t.Fatal(err)
@@ -200,7 +200,7 @@ func TestStuckEscalatesBeforeReassignAndNeverAutoRetryBlocks(t *testing.T) {
 	if _, err := f.svc.AssignTask(ctx, assignParams("task-1", "worker-a", task.SideEffectRepeatable)); err != nil {
 		t.Fatal(err)
 	}
-	f.submitFrom(t, f.worker, "env-a1", protocol.MessageTaskAccept, "task-1", []byte(`{"accepted":true}`))
+	f.submitFrom(t, f.worker, "env-a1", protocol.MessageTaskAccept, "task-1", []byte(`{"accepted":true,"plan_revision":1}`))
 	// Reassign while running is refused: escalation first.
 	if _, err := f.svc.ReassignTask(ctx, "task-1", "reviewer-a", "impatient"); err == nil {
 		t.Fatal("reassign of running task accepted without stuck escalation")
@@ -233,7 +233,7 @@ func TestStuckEscalatesBeforeReassignAndNeverAutoRetryBlocks(t *testing.T) {
 	}
 	// Late result from the old assignee: logged, not substituted.
 	result := f.submitFrom(t, f.worker, "env-late-1", protocol.MessageTaskResult,
-		"task-1", []byte(`{"outcome":"done anyway","evidence":"x","open_risks":[]}`))
+		"task-1", []byte(`{"outcome":"done anyway","evidence":"x","open_risks":[],"plan_revision":1}`))
 	if result.TaskOutcome == nil || result.TaskOutcome.Disposition != store.ResultLate {
 		t.Fatalf("late = %+v", result.TaskOutcome)
 	}
@@ -248,7 +248,7 @@ func TestStuckEscalatesBeforeReassignAndNeverAutoRetryBlocks(t *testing.T) {
 	if _, err := f.svc.AssignTask(ctx, assignParams("task-pay", "worker-a", task.SideEffectNeverAutoRetry)); err != nil {
 		t.Fatal(err)
 	}
-	f.submitFrom(t, f.worker, "env-a2", protocol.MessageTaskAccept, "task-pay", []byte(`{"accepted":true}`))
+	f.submitFrom(t, f.worker, "env-a2", protocol.MessageTaskAccept, "task-pay", []byte(`{"accepted":true,"plan_revision":1}`))
 	f.now = t0.Add(3 * time.Hour)
 	stuck, err = f.svc.CheckStuck(ctx)
 	if err != nil {
@@ -268,8 +268,18 @@ func TestStuckEscalatesBeforeReassignAndNeverAutoRetryBlocks(t *testing.T) {
 	if _, err := f.svc.ReassignTask(ctx, "task-pay", "reviewer-a", "retry it"); !errors.Is(err, store.ErrOutcomeUnknown) {
 		t.Fatalf("reassign blocked err = %v", err)
 	}
-	if _, err := f.svc.ResolveOutcome("task-pay", store.OutcomeDidNotHappen, "maestro",
-		"provider confirms no charge"); err != nil {
+	resolved, err := f.svc.ResolveOutcome("task-pay", store.OutcomeDidNotHappen, "maestro",
+		"provider confirms no charge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.State != store.TaskAwaitingOwnerApproval {
+		t.Fatalf("resolved = %+v, want owner gate before retry", resolved)
+	}
+	if _, err := f.svc.ReassignTask(ctx, "task-pay", "reviewer-a", "safe after resolution"); err == nil {
+		t.Fatal("reassigned before owner retry approval")
+	}
+	if _, _, err := f.svc.DecideOwnerApproval(ctx, resolved.OwnerApprovalID, true, "retry approved"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.ReassignTask(ctx, "task-pay", "reviewer-a", "safe after resolution"); err != nil {
@@ -293,14 +303,14 @@ func TestTaskPayloadAndDirectionGuards(t *testing.T) {
 	// A member cannot assign work (only the maestro assigns).
 	env = sealedEnv(t, f.worker, f.reviewer.Public(), "env-assign-peer",
 		protocol.MessageTaskAssign, "task-2",
-		[]byte(`{"title":"x","goal":"y","scope_of_work":"z","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`), f.now)
+		[]byte(`{"title":"x","goal":"y","scope_of_work":"z","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`), f.now)
 	if _, err := f.svc.Submit(ctx, env); !errors.Is(err, task.ErrInvalidPayload) {
 		t.Fatalf("peer assign err = %v", err)
 	}
 	// Lifecycle mail to a peer bypasses the maestro record: refused.
 	env = sealedEnv(t, f.worker, f.reviewer.Public(), "env-result-peer",
 		protocol.MessageTaskResult, "task-1",
-		[]byte(`{"outcome":"done","evidence":"x","open_risks":[]}`), f.now)
+		[]byte(`{"outcome":"done","evidence":"x","open_risks":[],"plan_revision":1}`), f.now)
 	if _, err := f.svc.Submit(ctx, env); !errors.Is(err, task.ErrInvalidPayload) {
 		t.Fatalf("peer result err = %v", err)
 	}

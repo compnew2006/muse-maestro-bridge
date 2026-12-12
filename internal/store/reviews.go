@@ -506,15 +506,31 @@ func (s *Store) RaiseSensitivity(taskID, actor, reason string, now time.Time) (T
 		}
 		from := t.Sensitivity
 		already := from == task.SensitivitySensitive
-		if !already {
-			t.Sensitivity = task.SensitivitySensitive
-			if err := updateTaskTx(tx, t, now); err != nil {
+		t.Sensitivity = task.SensitivitySensitive
+		// Raising sensitivity parks execution/review at the
+		// owner gate in the same transaction (Task 9): the
+		// widened review does not dispatch and no verdict
+		// applies until the owner approves the now-sensitive
+		// work. Already-approved sensitive work stays approved;
+		// a task already paused keeps its pause source.
+		if t.OwnerApprovalState != task.OwnerApprovalPending &&
+			t.OwnerApprovalState != task.OwnerApprovalApproved {
+			req, err := createApprovalTx(tx, ApprovalKindTaskSensitive, t.ID, t.ID, "",
+				t.SensitiveActions, "sensitivity raised: "+reason, actor, now)
+			if err != nil {
 				return err
 			}
-			updated = t
+			t.OwnerApprovalState = task.OwnerApprovalPending
+			t.OwnerApprovalID = req.ID
+			gateTaskTx(&t)
 		}
+		if err := updateTaskTx(tx, t, now); err != nil {
+			return err
+		}
+		updated = t
 		detail := map[string]any{"from": string(from),
-			"to": string(task.SensitivitySensitive), "reason": reason}
+			"to": string(task.SensitivitySensitive), "reason": reason,
+			"approval_id": t.OwnerApprovalID, "state": string(t.State)}
 		round, exists, err := latestRoundTx(tx, taskID)
 		if err != nil {
 			return err
@@ -578,7 +594,11 @@ func (s *Store) RaiseSensitivity(taskID, actor, reason string, now time.Time) (T
 					required, task.SensitivitySensitive, ReviewOpen, round.ID); err != nil {
 					return err
 				}
-				t.State = TaskAwaitingReview
+				if t.State == TaskAwaitingOwnerApproval || t.State == TaskPausedOwner {
+					t.PausedFrom = TaskAwaitingReview
+				} else {
+					t.State = TaskAwaitingReview
+				}
 				if err := updateTaskTx(tx, t, now); err != nil {
 					return err
 				}
@@ -602,12 +622,12 @@ func (s *Store) RaiseSensitivity(taskID, actor, reason string, now time.Time) (T
 				reconciled = true
 			}
 		}
-		if already {
+		if already && t.OwnerApprovalState != task.OwnerApprovalPending {
 			if reconciled {
 				_, err = appendAuditTx(tx, actor, "review.round_widened", taskID, detail, now)
 				return err
 			}
-			return nil // already sensitive, nothing to reconcile
+			return nil // already sensitive and approved, nothing to reconcile
 		}
 		_, err = appendAuditTx(tx, actor, "task.sensitivity_raised", taskID, detail, now)
 		return err
@@ -638,6 +658,9 @@ func applyVerdictTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event
 	}
 	if env.From == t.Assignee || containsName(t.PastAssignees, env.From) {
 		return refuse("self_review")
+	}
+	if code := gateRefusalCode(t); code != "" {
+		return refuse(code)
 	}
 	round, exists, err := latestRoundTx(tx, t.ID)
 	if err != nil {
