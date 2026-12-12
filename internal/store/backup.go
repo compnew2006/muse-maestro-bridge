@@ -28,9 +28,10 @@ type BackupManifest struct {
 	Members       int       `json:"members"`
 	QueuePending  int       `json:"queue_pending"`
 	AuditEntries  int       `json:"audit_entries"`
+	Traces        int       `json:"traces,omitempty"`
 }
 
-func (s *Store) countsLocked() (members, pending, auditEntries int, err error) {
+func (s *Store) countsLocked() (members, pending, auditEntries, traces int, err error) {
 	err = s.db.QueryRow(`SELECT COUNT(*) FROM members`).Scan(&members)
 	if err != nil {
 		return
@@ -40,6 +41,10 @@ func (s *Store) countsLocked() (members, pending, auditEntries int, err error) {
 		return
 	}
 	err = s.db.QueryRow(`SELECT COUNT(*) FROM audit`).Scan(&auditEntries)
+	if err != nil {
+		return
+	}
+	err = s.db.QueryRow(`SELECT COUNT(*) FROM traces`).Scan(&traces)
 	return
 }
 
@@ -86,7 +91,7 @@ func (s *Store) Backup(destPath string, now time.Time) (BackupManifest, error) {
 		s.mu.Unlock()
 		return BackupManifest{}, err
 	}
-	members, pending, auditEntries, err := s.countsLocked()
+	members, pending, auditEntries, traces, err := s.countsLocked()
 	if err != nil {
 		s.mu.Unlock()
 		return BackupManifest{}, err
@@ -128,7 +133,7 @@ func (s *Store) Backup(destPath string, now time.Time) (BackupManifest, error) {
 		CreatedAt: now.UTC(), SchemaVersion: schemaVersion,
 		DBFile: filepath.Base(destPath), SHA256: digest,
 		AuditAnchor: anchor, Members: members,
-		QueuePending: pending, AuditEntries: auditEntries,
+		QueuePending: pending, AuditEntries: auditEntries, Traces: traces,
 	}
 	raw, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -174,10 +179,12 @@ func RestoreBackup(backupPath, destDir string) (BackupManifest, error) {
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		return BackupManifest{}, fmt.Errorf("store: parse backup manifest: %w", err)
 	}
-	if manifest.SchemaVersion != schemaVersion {
+	if manifest.SchemaVersion < 1 || manifest.SchemaVersion > schemaVersion {
 		return BackupManifest{}, fmt.Errorf("store: backup schema %d, this build speaks %d",
 			manifest.SchemaVersion, schemaVersion)
 	}
+	// A v1 backup restores fine: Open migrates it to the current
+	// schema (traces table appears empty) before counts verify.
 	digest, err := hashFile(backupPath)
 	if err != nil {
 		return BackupManifest{}, err
@@ -242,17 +249,18 @@ func RestoreBackup(backupPath, destDir string) (BackupManifest, error) {
 		return fail(fmt.Errorf("store: restored audit anchor: %w", err))
 	}
 	restored.mu.Lock()
-	members, pending, auditEntries, err := restored.countsLocked()
+	members, pending, auditEntries, traces, err := restored.countsLocked()
 	restored.mu.Unlock()
 	if err != nil {
 		return fail(err)
 	}
 	if members != manifest.Members || pending != manifest.QueuePending ||
-		auditEntries != manifest.AuditEntries {
+		auditEntries != manifest.AuditEntries ||
+		(manifest.SchemaVersion >= 2 && traces != manifest.Traces) {
 		return fail(fmt.Errorf(
-			"store: restored counts members=%d pending=%d audit=%d, manifest says %d/%d/%d",
-			members, pending, auditEntries,
-			manifest.Members, manifest.QueuePending, manifest.AuditEntries))
+			"store: restored counts members=%d pending=%d audit=%d traces=%d, manifest says %d/%d/%d/%d",
+			members, pending, auditEntries, traces,
+			manifest.Members, manifest.QueuePending, manifest.AuditEntries, manifest.Traces))
 	}
 	if _, err := restored.AppendAudit("owner", "backup.restored", manifest.DBFile,
 		map[string]any{"sha256": manifest.SHA256, "anchor_seq": manifest.AuditAnchor.Seq},
@@ -271,6 +279,7 @@ type RetentionPolicy struct {
 	Dedup      time.Duration
 	Invites    time.Duration
 	Audit      time.Duration
+	Traces     time.Duration
 }
 
 // RetentionResult reports what one retention pass removed.
@@ -279,6 +288,7 @@ type RetentionResult struct {
 	DedupDeleted   int
 	InvitesDeleted int
 	AuditDeleted   int
+	TracesDeleted  int
 	Checkpoint     *Anchor
 }
 
@@ -330,6 +340,21 @@ func (s *Store) ApplyRetention(policy RetentionPolicy, actor string, now time.Ti
 				   AND COALESCE(consumed_at, expires_at) < ?`,
 				nanos(now), nanos(now.Add(-policy.Invites)))
 			if err != nil {
+				return err
+			}
+		}
+		if policy.Traces > 0 {
+			// Traces are append-only; deletion runs inside the
+			// retention guard, expired traces only.
+			if _, err := tx.Exec(`UPDATE retention_guard SET active = 1 WHERE id = 1`); err != nil {
+				return err
+			}
+			result.TracesDeleted, err = deleteCount(
+				`DELETE FROM traces WHERE at < ?`, nanos(now.Add(-policy.Traces)))
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE retention_guard SET active = 0 WHERE id = 1`); err != nil {
 				return err
 			}
 		}
@@ -393,12 +418,13 @@ func (s *Store) ApplyRetention(policy RetentionPolicy, actor string, now time.Ti
 				}
 			}
 		}
-		if result.QueueDeleted+result.DedupDeleted+result.InvitesDeleted+result.AuditDeleted == 0 {
+		if result.QueueDeleted+result.DedupDeleted+result.InvitesDeleted+result.AuditDeleted+result.TracesDeleted == 0 {
 			return nil
 		}
 		detail := map[string]any{
 			"queue_deleted": result.QueueDeleted, "dedup_deleted": result.DedupDeleted,
 			"invites_deleted": result.InvitesDeleted, "audit_deleted": result.AuditDeleted,
+			"traces_deleted": result.TracesDeleted,
 		}
 		if result.Checkpoint != nil {
 			detail["checkpoint_seq"] = result.Checkpoint.Seq

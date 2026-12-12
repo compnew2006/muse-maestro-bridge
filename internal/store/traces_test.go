@@ -1,0 +1,235 @@
+package store
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"muse-maestro-bridge/internal/protocol"
+)
+
+func sealedTyped(t *testing.T, from *protocol.Identity, to protocol.PublicIdentity,
+	id string, typ protocol.MessageType, task string, scope protocol.Scope, payload string, at time.Time) protocol.Envelope {
+	t.Helper()
+	env, err := protocol.NewEnvelope(protocol.EnvelopeParams{
+		ID: id, IdempotencyKey: id, From: from.Member(), To: to.Member,
+		Type: typ, TaskID: task, Scope: scope,
+		Payload: []byte(payload), SentAt: at,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Seal(from, to); err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+// Every memory ask/answer/refuse and handoff/review edge leaves a
+// metadata-only trace at the maestro; duplicates and non-trace
+// types do not add traces; no payload text rests in the trace log.
+func TestTracesRecordedForMemoryAndHandoff(t *testing.T) {
+	st, _ := openTemp(t)
+	maestro, worker, reviewer := seedTeam(t, st)
+
+	ask := sealedTyped(t, worker, reviewer.Public(), "ask-1", protocol.MessageMemoryAsk,
+		"task-1", protocol.ScopePairwise, `{"question":"secret-question-text","why_needed":"w"}`, t0)
+	accept(t, st, ask, true, true, t0)
+	// Identical redelivery: duplicate, no second trace.
+	if res := accept(t, st, ask, true, true, t0); !res.Duplicate {
+		t.Fatal("redelivery not duplicate")
+	}
+	answer := sealedTyped(t, reviewer, worker.Public(), "ans-1", protocol.MessageMemoryAnswer,
+		"task-1", protocol.ScopePairwise, `{"ask_id":"ask-1","answer":"secret-answer-text"}`, t0)
+	accept(t, st, answer, true, true, t0)
+	refuse := sealedTyped(t, reviewer, worker.Public(), "ref-1", protocol.MessageMemoryRefuse,
+		"task-1", protocol.ScopePairwise, `{"ask_id":"ask-2","reason":"sensitive"}`, t0)
+	accept(t, st, refuse, true, true, t0)
+	assign := sealedTyped(t, maestro, worker.Public(), "asg-1", protocol.MessageTaskAssign,
+		"task-1", protocol.ScopePairwise, `{"title":"x"}`, t0)
+	accept(t, st, assign, true, true, t0)
+	verdict := sealedTyped(t, reviewer, maestro.Public(), "vrd-1", protocol.MessageReviewVerdict,
+		"task-1", protocol.ScopePairwise, `{"verdict":"accept"}`, t0)
+	accept(t, st, verdict, true, false, t0)
+	progress := sealedTyped(t, worker, maestro.Public(), "prg-1", protocol.MessageTaskProgress,
+		"task-1", protocol.ScopePairwise, `{"state":"half"}`, t0)
+	accept(t, st, progress, true, false, t0)
+
+	traces, err := st.ListTraces(0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(traces) != 5 {
+		t.Fatalf("traces=%d, want 5 (ask/answer/refuse/assign/verdict): %+v", len(traces), traces)
+	}
+	byKind := map[string]Trace{}
+	for _, tr := range traces {
+		byKind[tr.Kind] = tr
+		blob := tr.Kind + tr.From + tr.To + tr.EnvelopeID + tr.TaskID + tr.RefEnvelopeID
+		if strings.Contains(blob, "secret-") {
+			t.Fatalf("payload text leaked into trace: %+v", tr)
+		}
+	}
+	askTr := byKind[string(protocol.MessageMemoryAsk)]
+	if askTr.From != "worker-a" || askTr.To != "reviewer-a" || askTr.EnvelopeID != "ask-1" ||
+		askTr.TaskID != "task-1" || askTr.Scope != protocol.ScopePairwise {
+		t.Fatalf("ask trace wrong: %+v", askTr)
+	}
+	if byKind[string(protocol.MessageReviewVerdict)].To != "maestro" {
+		t.Fatalf("verdict trace wrong: %+v", byKind[string(protocol.MessageReviewVerdict)])
+	}
+	// Paging by seq.
+	page, err := st.ListTraces(traces[2].Seq, 2)
+	if err != nil || len(page) != 2 || page[0].Seq != traces[3].Seq {
+		t.Fatalf("page=%+v err=%v", page, err)
+	}
+}
+
+// Reuse measurement: answers cited in later work vs ignored.
+// Citations of unknown or non-answer envelopes do not inflate the
+// reused count; a citation trace is recorded either way so the
+// report can show it.
+func TestMemoryReuseStats(t *testing.T) {
+	st, _ := openTemp(t)
+	_, worker, reviewer := seedTeam(t, st)
+
+	for _, id := range []string{"ans-1", "ans-2", "ans-3"} {
+		accept(t, st, sealedTyped(t, reviewer, worker.Public(), id, protocol.MessageMemoryAnswer,
+			"task-1", protocol.ScopePairwise, `{"ask_id":"ask-1"}`, t0), true, true, t0)
+	}
+	accept(t, st, sealedTyped(t, worker, reviewer.Public(), "ask-1", protocol.MessageMemoryAsk,
+		"task-1", protocol.ScopePairwise, `{"question":"q","why_needed":"w"}`, t0), true, true, t0)
+	accept(t, st, sealedTyped(t, reviewer, worker.Public(), "ref-1", protocol.MessageMemoryRefuse,
+		"task-1", protocol.ScopePairwise, `{"ask_id":"ask-9","reason":"unknown"}`, t0), true, true, t0)
+
+	// ans-1 cited twice (two later results), ans-2 cited once,
+	// ans-3 never; one citation names a non-answer, one unknown.
+	for _, cite := range []struct{ from, ref string }{
+		{"worker-a", "ans-1"}, {"worker-a", "ans-1"}, {"worker-a", "ans-2"},
+		{"worker-a", "ask-1"}, {"worker-a", "no-such-answer"},
+	} {
+		if err := st.RecordCitation(cite.from, "res-1", "task-2", cite.ref, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := st.MemoryReuseStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Asks != 1 || stats.Answers != 3 || stats.Refusals != 1 {
+		t.Fatalf("exchange counts wrong: %+v", stats)
+	}
+	if stats.Citations != 5 || stats.ReusedAnswers != 2 || stats.IgnoredAnswers != 1 {
+		t.Fatalf("reuse counts wrong: %+v", stats)
+	}
+	if stats.UnmatchedCitations != 2 {
+		t.Fatalf("unmatched citations wrong: %+v", stats)
+	}
+}
+
+// Traces are append-only like the audit log, and retention deletes
+// only expired traces (zero policy keeps everything).
+func TestTracesAppendOnlyAndRetention(t *testing.T) {
+	st, _ := openTemp(t)
+	_, worker, reviewer := seedTeam(t, st)
+	old := t0.AddDate(0, 0, -40)
+	accept(t, st, sealedTyped(t, worker, reviewer.Public(), "ask-old", protocol.MessageMemoryAsk,
+		"", protocol.ScopePairwise, `{"question":"q","why_needed":"w"}`, old), true, true, old)
+	accept(t, st, sealedTyped(t, worker, reviewer.Public(), "ask-new", protocol.MessageMemoryAsk,
+		"", protocol.ScopePairwise, `{"question":"q","why_needed":"w"}`, t0), true, true, t0)
+
+	if _, err := st.db.Exec(`UPDATE traces SET kind = 'x'`); err == nil {
+		t.Fatal("trace update allowed")
+	}
+	if _, err := st.db.Exec(`DELETE FROM traces`); err == nil {
+		t.Fatal("trace delete outside retention allowed")
+	}
+	// Zero policy: keep forever.
+	if _, err := st.ApplyRetention(RetentionPolicy{}, "owner", t0); err != nil {
+		t.Fatal(err)
+	}
+	if traces, _ := st.ListTraces(0, 10); len(traces) != 2 {
+		t.Fatalf("zero retention deleted traces: %d", len(traces))
+	}
+	res, err := st.ApplyRetention(RetentionPolicy{Traces: 30 * 24 * time.Hour}, "owner", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TracesDeleted != 1 {
+		t.Fatalf("retention traces=%d, want 1", res.TracesDeleted)
+	}
+	traces, err := st.ListTraces(0, 10)
+	if err != nil || len(traces) != 1 || traces[0].EnvelopeID != "ask-new" {
+		t.Fatalf("traces after retention: %+v err=%v", traces, err)
+	}
+}
+
+// A citation by a member outside the answer's scope is counted as a
+// scope breach, not quiet reuse: pairwise reaches the pair only,
+// private the asker only. (Subteam membership lives in the sealed
+// answer, so subteam citations cannot be judged at the maestro.)
+func TestMemoryReuseScopeBreach(t *testing.T) {
+	st, _ := openTemp(t)
+	maestro, worker, reviewer := seedTeam(t, st)
+	_ = maestro
+	accept(t, st, sealedTyped(t, reviewer, worker.Public(), "ans-pair", protocol.MessageMemoryAnswer,
+		"", protocol.ScopePairwise, `{"ask_id":"a"}`, t0), true, true, t0)
+	accept(t, st, sealedTyped(t, reviewer, worker.Public(), "ans-priv", protocol.MessageMemoryAnswer,
+		"", protocol.ScopePrivate, `{"ask_id":"a"}`, t0), true, true, t0)
+	// Asker cites both: fine. Answerer cites the private one: breach.
+	// A third member (maestro here) cites the pairwise one: breach.
+	for _, cite := range []struct{ from, ref string }{
+		{"worker-a", "ans-pair"}, {"worker-a", "ans-priv"},
+		{"reviewer-a", "ans-priv"}, {"maestro", "ans-pair"},
+	} {
+		if err := st.RecordCitation(cite.from, "res-x", "", cite.ref, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := st.MemoryReuseStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.ScopeBreachCitations != 2 {
+		t.Fatalf("scope breaches=%d, want 2: %+v", stats.ScopeBreachCitations, stats)
+	}
+}
+
+// Opening a v1 database migrates it: traces table appears, version
+// advances, existing data untouched.
+func TestSchemaV1MigratesToV2(t *testing.T) {
+	st, path := openTemp(t)
+	seedTeam(t, st)
+	// Roll the file back to a v1 shape.
+	for _, stmt := range []string{
+		`DROP TRIGGER traces_no_update`, `DROP TRIGGER traces_no_delete`,
+		`DROP TABLE traces`,
+		`UPDATE meta SET value = '1' WHERE key = 'schema_version'`,
+	} {
+		if _, err := st.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	var version string
+	if err := reopened.db.QueryRow(
+		`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != "2" {
+		t.Fatalf("schema_version=%q, want 2", version)
+	}
+	if _, err := reopened.ListTraces(0, 10); err != nil {
+		t.Fatalf("traces after migration: %v", err)
+	}
+	if members, err := reopened.ListMembers(); err != nil || len(members) != 3 {
+		t.Fatalf("members after migration: %d err=%v", len(members), err)
+	}
+}

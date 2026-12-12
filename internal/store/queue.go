@@ -305,6 +305,12 @@ func (s *Store) AcceptEnvelope(env protocol.Envelope, wire []byte, queue, relay 
 			messageDetail(env), now); err != nil {
 			return err
 		}
+		// RoMem-lite collaboration trace, same transaction:
+		// memory exchanges and handoff/review edges, metadata
+		// only (see traces.go).
+		if err := insertTraceTx(tx, env, now); err != nil {
+			return err
+		}
 		if queue {
 			status := QueueLocal
 			if relay {

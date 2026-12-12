@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"muse-maestro-bridge/internal/mailbox"
+	"muse-maestro-bridge/internal/memory"
 	"muse-maestro-bridge/internal/protocol"
 )
 
@@ -378,6 +379,11 @@ func (c *Client) Send(ctx context.Context, params SendParams) (SendResult, error
 	if params.Scope == "" {
 		params.Scope = protocol.ScopePairwise
 	}
+	// RoMem-lite payloads are validated before sealing: a malformed
+	// or raw-carrying memory payload never leaves this account.
+	if err := memory.ValidatePayload(params.Type, params.Scope, params.Payload, c.now().UTC()); err != nil {
+		return SendResult{}, err
+	}
 	peer, ok, err := c.peer(params.To)
 	if err != nil {
 		return SendResult{}, err
@@ -647,6 +653,12 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 	payload, err := env.OpenPayload(c.identity)
 	if err != nil {
 		return reject("undecryptable", true)
+	}
+	// The recipient is the other end that can read a sealed memory
+	// payload: a malformed or raw-carrying one is rejected visibly,
+	// never queued as work.
+	if err := memory.ValidatePayload(env.Type, env.Scope, payload, now); err != nil {
+		return reject("invalid_memory_payload", true)
 	}
 
 	var outcome processOutcome

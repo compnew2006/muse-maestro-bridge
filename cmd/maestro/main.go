@@ -46,6 +46,8 @@ const usage = `usage: maestro <command> [flags]
   revoke        revoke a member identity (reason required, audited)
   send          seal and queue/route a maestro envelope
   queue         show unacknowledged queued mail
+  traces        show collaboration traces (memory/handoff/review, metadata only)
+  memory-stats  RoMem-lite reuse report (answers cited vs ignored)
   alerts        show open alerts        ack-alert  acknowledge one
   anchor        print + record the audit chain head for the owner chat
   audit-verify  verify the audit hash chain (optionally vs an anchor)
@@ -80,6 +82,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"init": c.cmdInit, "invite": c.cmdInvite, "members": c.cmdMembers,
 		"confirm": c.cmdConfirm, "role": c.cmdRole, "revoke": c.cmdRevoke,
 		"send": c.cmdSend, "queue": c.cmdQueue, "alerts": c.cmdAlerts,
+		"traces": c.cmdTraces, "memory-stats": c.cmdMemoryStats,
 		"ack-alert": c.cmdAckAlert, "anchor": c.cmdAnchor,
 		"audit-verify": c.cmdAuditVerify, "backup": c.cmdBackup,
 		"restore": c.cmdRestore, "retention": c.cmdRetention,
@@ -607,6 +610,62 @@ func (c *cliEnv) cmdRestore(args []string) error {
 	return nil
 }
 
+// cmdTraces prints the collaboration-trace log (RoMem-lite):
+// memory exchanges and handoff/review edges, metadata only.
+func (c *cliEnv) cmdTraces(args []string) error {
+	fs := c.flags("traces")
+	dbPath := c.dbFlag(fs)
+	after := fs.Int64("after", 0, "only traces after this seq")
+	limit := fs.Int("limit", 100, "max traces to show")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	traces, err := st.ListTraces(*after, *limit)
+	if err != nil {
+		return err
+	}
+	for _, tr := range traces {
+		fmt.Fprintf(c.stdout, "#%d %s %s %s->%s envelope=%s task=%s scope=%s",
+			tr.Seq, tr.At.Format(time.RFC3339), tr.Kind, tr.From, tr.To,
+			tr.EnvelopeID, tr.TaskID, tr.Scope)
+		if tr.RefEnvelopeID != "" {
+			fmt.Fprintf(c.stdout, " cites=%s", tr.RefEnvelopeID)
+		}
+		fmt.Fprintln(c.stdout)
+	}
+	return nil
+}
+
+// cmdMemoryStats prints the RoMem-lite reuse report: scoped
+// answers cited in later work vs ignored (ADR-0002: measure before
+// building insight distillation).
+func (c *cliEnv) cmdMemoryStats(args []string) error {
+	fs := c.flags("memory-stats")
+	dbPath := c.dbFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	stats, err := st.MemoryReuseStats()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout,
+		"asks=%d answers=%d refusals=%d citations=%d reused_answers=%d ignored_answers=%d unmatched_citations=%d scope_breach_citations=%d\n",
+		stats.Asks, stats.Answers, stats.Refusals, stats.Citations,
+		stats.ReusedAnswers, stats.IgnoredAnswers, stats.UnmatchedCitations, stats.ScopeBreachCitations)
+	return nil
+}
+
 func (c *cliEnv) cmdRetention(args []string) error {
 	fs := c.flags("retention")
 	dbPath := c.dbFlag(fs)
@@ -614,6 +673,7 @@ func (c *cliEnv) cmdRetention(args []string) error {
 	dedupDays := fs.Int("dedup-days", 0, "delete dedup keys older than N days (0=keep)")
 	invitesDays := fs.Int("invites-days", 0, "delete dead invites older than N days (0=keep)")
 	auditDays := fs.Int("audit-days", 0, "delete audit prefix older than N days (0=keep)")
+	tracesDays := fs.Int("traces-days", 0, "delete collaboration traces older than N days (0=keep)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -625,14 +685,14 @@ func (c *cliEnv) cmdRetention(args []string) error {
 	days := func(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }
 	result, err := st.ApplyRetention(store.RetentionPolicy{
 		AckedQueue: days(*ackedDays), Dedup: days(*dedupDays),
-		Invites: days(*invitesDays), Audit: days(*auditDays),
+		Invites: days(*invitesDays), Audit: days(*auditDays), Traces: days(*tracesDays),
 	}, "owner", time.Now().UTC())
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "deleted %d records (queue=%d dedup=%d invites=%d audit=%d)\n",
-		result.QueueDeleted+result.DedupDeleted+result.InvitesDeleted+result.AuditDeleted,
-		result.QueueDeleted, result.DedupDeleted, result.InvitesDeleted, result.AuditDeleted)
+	fmt.Fprintf(c.stdout, "deleted %d records (queue=%d dedup=%d invites=%d audit=%d traces=%d)\n",
+		result.QueueDeleted+result.DedupDeleted+result.InvitesDeleted+result.AuditDeleted+result.TracesDeleted,
+		result.QueueDeleted, result.DedupDeleted, result.InvitesDeleted, result.AuditDeleted, result.TracesDeleted)
 	if result.Checkpoint != nil {
 		fmt.Fprintf(c.stdout, "audit checkpoint seq=%d hash=%s\n",
 			result.Checkpoint.Seq, result.Checkpoint.Hash)
@@ -769,6 +829,7 @@ func (c *cliEnv) cmdServe(args []string) error {
 	anchorInterval := fs.Duration("anchor-interval", 24*time.Hour, "audit anchor export cadence")
 	auditRetentionDays := fs.Int("audit-retention-days", 0, "audit retention days (0=keep forever, owner decision)")
 	ackedRetentionDays := fs.Int("acked-retention-days", 0, "acked queue retention days (0=keep)")
+	tracesRetentionDays := fs.Int("traces-retention-days", 0, "trace retention days (0=keep forever, owner decision)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -779,6 +840,7 @@ func (c *cliEnv) cmdServe(args []string) error {
 		Retention: store.RetentionPolicy{
 			Audit:      time.Duration(*auditRetentionDays) * 24 * time.Hour,
 			AckedQueue: time.Duration(*ackedRetentionDays) * 24 * time.Hour,
+			Traces:     time.Duration(*tracesRetentionDays) * 24 * time.Hour,
 		},
 	}
 	if *backupDir != "" {

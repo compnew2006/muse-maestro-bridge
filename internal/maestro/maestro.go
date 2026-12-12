@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"muse-maestro-bridge/internal/memory"
 	"muse-maestro-bridge/internal/protocol"
 	"muse-maestro-bridge/internal/store"
 )
@@ -203,6 +204,18 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 	case env.Type == protocol.MessageHeartbeat && env.To == s.cfg.Name:
 		return s.submitHeartbeat(env, now)
 	default:
+		// Mail addressed to the maestro itself is mail the maestro
+		// can open: memory payloads are validated here (the relay
+		// path for peer mail stays sealed and metadata-only), and
+		// cited_insights are extracted for the reuse measurement.
+		var cited []string
+		if env.To == s.cfg.Name {
+			ids, err := s.inspectLocalPayload(env, now)
+			if err != nil {
+				return SubmitResult{}, err
+			}
+			cited = ids
+		}
 		wire, err := protocol.Encode(env)
 		if err != nil {
 			return SubmitResult{}, err
@@ -211,6 +224,13 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 		accepted, err := s.store.AcceptEnvelope(env, wire, true, relay, now)
 		if err != nil {
 			return SubmitResult{}, err
+		}
+		if !accepted.Duplicate {
+			for _, ref := range cited {
+				if err := s.store.RecordCitation(env.From, env.ID, env.TaskID, ref, now); err != nil {
+					return SubmitResult{}, err
+				}
+			}
 		}
 		result := SubmitResult{Duplicate: accepted.Duplicate, QueueSeq: accepted.QueueSeq}
 		if relay && !accepted.Duplicate && s.mailbox != nil {
@@ -284,6 +304,44 @@ func (s *Service) submitHeartbeat(env protocol.Envelope, now time.Time) (SubmitR
 	return SubmitResult{Duplicate: accepted.Duplicate}, nil
 }
 
+// inspectLocalPayload opens an envelope addressed to the maestro
+// and applies the RoMem-lite checks only a reader can: memory
+// payloads must match the strict scoped-insight shape (a raw or
+// malformed one is refused and audited, never queued), and a
+// result/verdict's cited_insights are returned for the reuse
+// measurement. A malformed citation list does not reject the
+// result — Task 7/8 own those schemas — but it is audited and
+// records no citation, so reuse is never silently inflated or lost.
+func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) ([]string, error) {
+	switch env.Type {
+	case protocol.MessageMemoryAsk, protocol.MessageMemoryAnswer, protocol.MessageMemoryRefuse:
+		payload, err := env.OpenPayload(s.identity)
+		if err != nil {
+			_ = s.store.RejectUndecodable(env.From, "memory_undecryptable", now)
+			return nil, fmt.Errorf("%w: memory payload from %q does not open", memory.ErrInvalidPayload, env.From)
+		}
+		if err := memory.ValidatePayload(env.Type, env.Scope, payload, now); err != nil {
+			_ = s.store.RejectUndecodable(env.From, "invalid_memory_payload", now)
+			return nil, err
+		}
+	case protocol.MessageTaskResult, protocol.MessageReviewVerdict:
+		payload, err := env.OpenPayload(s.identity)
+		if err != nil {
+			// Unopenable local mail still queues for the maestro
+			// agent to see; only the citation reading is skipped.
+			return nil, nil
+		}
+		ids, _, err := memory.CitedInsights(payload)
+		if err != nil {
+			_, _ = s.store.AppendAudit(env.From, "memory.citation_invalid", env.ID,
+				map[string]any{"type": string(env.Type), "task_id": env.TaskID}, now)
+			return nil, nil
+		}
+		return ids, nil
+	}
+	return nil, nil
+}
+
 // SendAsMaestro seals and routes a maestro-originated envelope.
 // The payload is encrypted to the recipient; the mailbox relay and
 // the audit log see metadata only.
@@ -309,6 +367,9 @@ func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 	}
 	if scope == "" {
 		scope = protocol.ScopePairwise
+	}
+	if err := memory.ValidatePayload(typ, scope, payload, s.now()); err != nil {
+		return protocol.Envelope{}, false, err
 	}
 	recipient, ok, err := s.store.GetMember(to)
 	if err != nil {
@@ -537,7 +598,7 @@ func isRejection(err error) bool {
 		protocol.ErrUnsigned, protocol.ErrBadSignature,
 		protocol.ErrIdempotencyConflict, protocol.ErrInviteInvalid,
 		protocol.ErrInviteExpired, protocol.ErrInviteUsed,
-		protocol.ErrInviteRevoked, store.ErrJoinRejected,
+		protocol.ErrInviteRevoked, store.ErrJoinRejected, memory.ErrInvalidPayload,
 	} {
 		if errors.Is(err, sentinel) {
 			return true
