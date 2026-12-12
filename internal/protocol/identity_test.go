@@ -231,6 +231,89 @@ func TestRotationSignedByOldKeyAndRegistryApplies(t *testing.T) {
 	}
 }
 
+// Regression (PR #6 review): a worker holding its own old signing key
+// must not rotate itself into the maestro role. The statement below is
+// validly signed by the old key; only the role differs, so rejection
+// must come from the role-preservation rule, not the signature.
+func TestRotationCannotChangeRole(t *testing.T) {
+	alice := mustIdentity(t, "alice", RoleWorker)
+	reg := NewRegistry()
+	if err := reg.Register(alice.Public()); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.ConfirmFingerprint("alice", alice.Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, role := range []Role{RoleMaestro, RoleReviewer} {
+		escalated := mustIdentity(t, "alice", role)
+		stmt := RotationStatement{
+			Member:              "alice",
+			PreviousFingerprint: alice.Fingerprint(),
+			Identity:            escalated.Public(),
+			Fingerprint:         escalated.Fingerprint(),
+			IssuedAt:            testTime,
+		}
+		stmt.Signature = ed25519.Sign(alice.signingKey, stmt.canonical())
+		if err := VerifyRotation(alice.Public(), stmt); err == nil {
+			t.Fatalf("VerifyRotation accepted worker -> %s rotation", role)
+		}
+		if err := reg.ApplyRotation(stmt); err == nil {
+			t.Fatalf("ApplyRotation accepted worker -> %s rotation", role)
+		}
+		got, ok := reg.Lookup("alice")
+		if !ok || got.Role != RoleWorker {
+			t.Fatalf("registry role after rejected rotation = %q, %v; want worker", got.Role, ok)
+		}
+		// The escalated keys must not gain owner.override authority.
+		recv := NewReceiver(reg)
+		override := mustEnvelope(t, "alice", "bob", MessageOwnerOverride, `{"stop":true}`)
+		if err := override.Sign(escalated); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := recv.Accept(override); err == nil {
+			t.Fatalf("owner.override accepted from worker rotated to %s", role)
+		}
+	}
+}
+
+// Regression (PR #6 review): the identity fingerprint deliberately
+// excludes the role, so export/import integrity must cover it some
+// other way; editing only the role in an exported identity must fail.
+func TestImportIdentityRejectsRoleTamper(t *testing.T) {
+	alice := mustIdentity(t, "alice", RoleReviewer)
+	exported, err := alice.ExportPrivate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := bytes.Replace(exported, []byte(`"role":"reviewer"`), []byte(`"role":"maestro"`), 1)
+	if bytes.Equal(tampered, exported) {
+		t.Fatal("role field not found in export; test is not exercising tamper")
+	}
+	if _, err := ImportIdentity(tampered); err == nil {
+		t.Fatal("ImportIdentity accepted role tampered reviewer -> maestro")
+	}
+}
+
+func TestParseAnnounceRejectsTrailingData(t *testing.T) {
+	alice := mustIdentity(t, "alice", RoleWorker)
+	for _, trailing := range []string{` {}`, `}`, ` garbage`} {
+		env, err := NewAnnounceEnvelope(alice, "maestro", "env-announce", "idem-announce", "skill-1", testTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.Payload = append(env.Payload, trailing...)
+		// Re-sign so rejection must come from the parser, not the
+		// signature check.
+		if err := env.Sign(alice); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ParseAnnounce(env); err == nil {
+			t.Fatalf("ParseAnnounce accepted trailing data %q after JSON payload", trailing)
+		}
+	}
+}
+
 func TestJoinClaimMustMatchAnnouncement(t *testing.T) {
 	alice := mustIdentity(t, "alice", RoleWorker)
 	env, err := NewAnnounceEnvelope(alice, "maestro", "env-join", "idem-join", "skill-1", testTime)

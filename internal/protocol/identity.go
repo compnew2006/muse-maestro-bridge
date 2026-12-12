@@ -185,25 +185,60 @@ type privateIdentityWire struct {
 	SigningKey    []byte `json:"signing_private_key"`
 	EncryptionKey []byte `json:"encryption_private_key"`
 	Fingerprint   string `json:"fingerprint"`
+	// Signature is the signing key's signature over the version,
+	// member, role, fingerprint, and both public keys. The
+	// fingerprint deliberately excludes the role (roster
+	// reassignment must not invalidate a confirmed identity), so
+	// this signature is what covers the role at import time.
+	Signature []byte `json:"signature"`
+}
+
+// canonical is the signed form of an exported private identity.
+// Public keys are passed in because the wire carries private keys;
+// both sides derive the public halves from them.
+func (w privateIdentityWire) canonical(signingPublicKey, encryptionPublicKey []byte) []byte {
+	var buf bytes.Buffer
+	buf.WriteString("muse-maestro-bridge/private-identity/v1\n")
+	for _, field := range [][]byte{
+		[]byte(fmt.Sprint(w.Version)), []byte(w.Member), []byte(w.Role),
+		[]byte(w.Fingerprint), signingPublicKey, encryptionPublicKey,
+	} {
+		fmt.Fprintf(&buf, "%d:", len(field))
+		buf.Write(field)
+		buf.WriteByte('\n')
+	}
+	return buf.Bytes()
 }
 
 // ExportPrivate serializes the private identity for local persistence
-// by the member client. The result is secret material: store it
+// by the member client, signed by the identity's own signing key so
+// ImportIdentity can reject tampering with any recorded field,
+// including the role. The result is secret material: store it
 // outside the repo with 0600 permissions, never log or transmit it.
 func (id *Identity) ExportPrivate() ([]byte, error) {
-	return json.Marshal(privateIdentityWire{
+	w := privateIdentityWire{
 		Version:       ProtocolVersion,
 		Member:        id.member,
 		Role:          id.role,
 		SigningKey:    append([]byte(nil), id.signingKey...),
 		EncryptionKey: id.encryptionKey.Bytes(),
 		Fingerprint:   id.Fingerprint(),
-	})
+	}
+	pub := id.Public()
+	w.Signature = ed25519.Sign(id.signingKey,
+		w.canonical(pub.SigningPublicKey, pub.EncryptionPublicKey))
+	return json.Marshal(w)
 }
 
 // ImportIdentity restores an identity exported by ExportPrivate,
 // rejecting anything whose keys do not match the recorded member,
-// role, and fingerprint.
+// role, and fingerprint. The export signature covers the role,
+// which the fingerprint deliberately excludes. Note the limit: the
+// export contains the private keys, so whoever holds the file can
+// re-sign a changed role; the signature catches tampering or
+// corruption of the recorded fields, while authority over a
+// member's role rests with the invite and the maestro's registry,
+// never with this local file.
 func ImportIdentity(wire []byte) (*Identity, error) {
 	dec := json.NewDecoder(bytes.NewReader(wire))
 	dec.DisallowUnknownFields()
@@ -211,7 +246,7 @@ func ImportIdentity(wire []byte) (*Identity, error) {
 	if err := dec.Decode(&w); err != nil {
 		return nil, fmt.Errorf("protocol: decode private identity: %w", err)
 	}
-	if dec.More() {
+	if err := rejectTrailingData(dec); err != nil {
 		return nil, errors.New("protocol: trailing data after private identity")
 	}
 	if w.Version != ProtocolVersion {
@@ -236,11 +271,31 @@ func ImportIdentity(wire []byte) (*Identity, error) {
 	if !bytes.Equal(ed25519.NewKeyFromSeed(w.SigningKey[:ed25519.SeedSize]), w.SigningKey) {
 		return nil, errors.New("protocol: private identity signing key halves do not match")
 	}
-	// A tampered member/role/fingerprint no longer matches the keys.
+	// A tampered member or fingerprint no longer matches the keys.
 	if id.Fingerprint() != w.Fingerprint {
 		return nil, errors.New("protocol: private identity fingerprint does not match its keys")
 	}
+	// The fingerprint excludes the role by design; the export
+	// signature is what binds the recorded role to these keys.
+	pub := id.Public()
+	if len(w.Signature) != ed25519.SignatureSize ||
+		!ed25519.Verify(ed25519.PublicKey(pub.SigningPublicKey),
+			w.canonical(pub.SigningPublicKey, pub.EncryptionPublicKey), w.Signature) {
+		return nil, errors.New("protocol: private identity signature does not verify: member, role, or keys were tampered with")
+	}
 	return id, nil
+}
+
+// rejectTrailingData reports an error unless the decoder is at EOF
+// (modulo whitespace) after the value already decoded. A second
+// Decode is used instead of Decoder.More, which reports false for a
+// trailing '}' or ']' and would let that data through.
+func rejectTrailingData(dec *json.Decoder) error {
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("trailing data after JSON value")
+	}
+	return nil
 }
 
 // AnnouncePayload is the member.announce body: the public identity,
@@ -306,6 +361,9 @@ func ParseAnnounce(env Envelope) (AnnouncePayload, error) {
 	var payload AnnouncePayload
 	if err := dec.Decode(&payload); err != nil {
 		return AnnouncePayload{}, fmt.Errorf("protocol: decode announce payload: %w", err)
+	}
+	if err := rejectTrailingData(dec); err != nil {
+		return AnnouncePayload{}, errors.New("protocol: trailing data after announce payload")
 	}
 	fp, err := payload.Identity.Fingerprint()
 	if err != nil {
@@ -377,13 +435,21 @@ func RotateIdentity(old *Identity, issuedAt time.Time) (*Identity, RotationState
 }
 
 // VerifyRotation checks a rotation statement against the member's
-// currently trusted public identity.
+// currently trusted public identity. The role must be preserved
+// exactly: rotation is self-signed with the old key, so letting it
+// change the role would let any worker rotate itself into the
+// maestro role and gain owner.override authority. A role change is
+// a roster decision by the maestro/owner, never a rotation.
 func VerifyRotation(old PublicIdentity, stmt RotationStatement) error {
 	if err := old.Validate(); err != nil {
 		return err
 	}
 	if stmt.Member != old.Member || stmt.Identity.Member != old.Member {
 		return errors.New("protocol: rotation member does not match trusted identity")
+	}
+	if stmt.Identity.Role != old.Role {
+		return fmt.Errorf("protocol: rotation role %q does not match trusted role %q: role changes are not rotations",
+			stmt.Identity.Role, old.Role)
 	}
 	oldFP, err := old.Fingerprint()
 	if err != nil {
@@ -538,9 +604,10 @@ func (r *Registry) Members() []PublicIdentity {
 }
 
 // ApplyRotation replaces a member's keys after verifying the
-// statement against the currently trusted identity. Confirmation
-// resets: the owner re-confirms the new fingerprint before sensitive
-// work, and the maestro notifies the owner of the change.
+// statement against the currently trusted identity, role included:
+// a rotation that changes the role is refused (see VerifyRotation).
+// Confirmation resets: the owner re-confirms the new fingerprint
+// before sensitive work, and the maestro notifies the owner.
 func (r *Registry) ApplyRotation(stmt RotationStatement) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
