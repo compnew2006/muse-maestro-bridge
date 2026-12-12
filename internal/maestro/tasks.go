@@ -1,0 +1,352 @@
+package maestro
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"muse-maestro-bridge/internal/protocol"
+	"muse-maestro-bridge/internal/store"
+	"muse-maestro-bridge/internal/task"
+)
+
+func randomHex(bytes int) string {
+	raw := make([]byte, bytes)
+	if _, err := rand.Read(raw); err != nil {
+		// crypto/rand failure is fatal for ID generation; a
+		// timestamp fallback would silently weaken uniqueness.
+		panic(err)
+	}
+	return hex.EncodeToString(raw)
+}
+
+// AssignTaskParams is one maestro assignment. Member set means a
+// named assignment (the default); Member empty puts the task in
+// the available queue for dispatch to the first eligible available
+// candidate. TaskID may be empty (generated) or caller-chosen for
+// retry safety: the same ID with the same brief returns the
+// existing task, the same ID with different work is a conflict.
+type AssignTaskParams struct {
+	TaskID     string
+	Member     string
+	Candidates []string
+	Assign     task.Assign
+}
+
+// AssignTask records the assignment durably, then sends the sealed
+// task.assign envelope (named) or dispatches from the available
+// queue. The record precedes the envelope: a crash between them
+// leaves an assigned task whose envelope a retry re-sends
+// idempotently, never work nobody recorded.
+func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (store.Task, error) {
+	mode := task.ModeAvailable
+	if params.Member != "" {
+		mode = task.ModeNamed
+	}
+	if params.Assign.AssignmentMode != "" && params.Assign.AssignmentMode != mode {
+		return store.Task{}, fmt.Errorf("maestro: assignment_mode %q does not match %s assignment",
+			params.Assign.AssignmentMode, mode)
+	}
+	params.Assign.AssignmentMode = mode
+	payload, err := json.Marshal(params.Assign)
+	if err != nil {
+		return store.Task{}, err
+	}
+	if _, err := task.ParseAssign(payload); err != nil {
+		return store.Task{}, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
+	}
+	var deadline *time.Time
+	if params.Assign.Deadline != "" {
+		parsed, err := time.Parse(time.RFC3339, params.Assign.Deadline)
+		if err != nil {
+			return store.Task{}, err
+		}
+		deadline = &parsed
+	}
+	taskID := params.TaskID
+	if taskID == "" {
+		taskID = "task-" + randomHex(8)
+	}
+	if existing, found, err := s.store.GetTask(taskID); err != nil {
+		return store.Task{}, err
+	} else if found {
+		if existing.Title != params.Assign.Title || existing.Mode != mode ||
+			existing.Sensitivity != params.Assign.Sensitivity ||
+			existing.SideEffectClass != params.Assign.SideEffectClass ||
+			!bytes.Equal(existing.AssignPayload, payload) ||
+			(mode == task.ModeNamed && existing.Attempt == 1 && existing.Assignee != params.Member) {
+			return store.Task{}, fmt.Errorf("maestro: task %s already exists with different work", taskID)
+		}
+		// Retry of the same assignment: re-offer the envelope
+		// idempotently (or dispatch if still queued).
+		if existing.State == store.TaskAssigned {
+			if err := s.sendAssign(ctx, existing); err != nil {
+				return existing, err
+			}
+		} else if existing.State == store.TaskAvailable {
+			if _, err := s.DispatchAvailable(ctx); err != nil {
+				return existing, err
+			}
+			existing, _, err = s.store.GetTask(taskID)
+			if err != nil {
+				return store.Task{}, err
+			}
+		}
+		return existing, nil
+	}
+	created, err := s.store.CreateTask(store.CreateTaskParams{
+		ID: taskID, Title: params.Assign.Title, Mode: mode,
+		Assignee: params.Member, Candidates: params.Candidates,
+		Sensitivity:     params.Assign.Sensitivity,
+		SideEffectClass: params.Assign.SideEffectClass,
+		AssignPayload:   payload, Deadline: deadline, Actor: s.cfg.Name,
+	}, s.now())
+	if err != nil {
+		return store.Task{}, err
+	}
+	if mode == task.ModeNamed {
+		if err := s.sendAssign(ctx, created); err != nil {
+			return created, err
+		}
+		return created, nil
+	}
+	if _, err := s.DispatchAvailable(ctx); err != nil {
+		return created, err
+	}
+	dispatched, _, err := s.store.GetTask(taskID)
+	if err != nil {
+		return store.Task{}, err
+	}
+	return dispatched, nil
+}
+
+// sendAssign seals and routes the assign envelope for the task's
+// current attempt. The idempotency key binds task+attempt, so a
+// retry never queues a second copy and a reassignment (new
+// attempt) is a new envelope to the new assignee.
+func (s *Service) sendAssign(ctx context.Context, t store.Task) error {
+	_, _, err := s.SendAsMaestro(ctx, t.Assignee, protocol.MessageTaskAssign,
+		t.ID, protocol.ScopePairwise,
+		fmt.Sprintf("task-assign:%s:%d", t.ID, t.Attempt), t.AssignPayload)
+	return err
+}
+
+// DispatchAvailable assigns queued available-queue tasks to the
+// first eligible available member each, oldest first. A task with
+// nobody available stays queued and raises a persisted alert
+// (renotify-deduped) — waiting work is visible, never silent.
+// Called on assignment, on heartbeat/announce, and when a result
+// or decline frees a member.
+func (s *Service) DispatchAvailable(ctx context.Context) (int, error) {
+	queued, err := s.store.ListTasks(store.TaskAvailable)
+	if err != nil {
+		return 0, err
+	}
+	dispatched := 0
+	for _, t := range queued {
+		members, err := s.store.AvailableMembers(t, s.now(), s.cfg.TaskAvailableSeenWithin)
+		if err != nil {
+			return dispatched, err
+		}
+		if len(members) == 0 {
+			s.raiseAlert(ctx, "task_unassigned", "",
+				fmt.Sprintf("task %s (%s) waits in the available queue: no eligible member available",
+					t.ID, t.Title))
+			continue
+		}
+		assigned, changed, err := s.store.DispatchTask(t.ID, members[0], s.now())
+		if err != nil {
+			return dispatched, err
+		}
+		if !changed {
+			continue
+		}
+		if err := s.sendAssign(ctx, assigned); err != nil {
+			return dispatched, err
+		}
+		dispatched++
+	}
+	return dispatched, nil
+}
+
+// CheckStuck escalates every task meeting the stuck definition
+// (heartbeat + progress timeouts; see store.StuckCandidates) to
+// the maestro with a persisted alert. Escalation precedes any
+// reassignment — ReassignTask refuses a running task — and a
+// running never-auto-retry task escalates to outcome_unknown,
+// blocking reassignment until ResolveOutcome.
+func (s *Service) CheckStuck(ctx context.Context) ([]store.Task, error) {
+	candidates, err := s.store.StuckCandidates(s.now(),
+		s.cfg.TaskAcceptTimeout, s.cfg.TaskProgressTimeout, s.cfg.TaskHeartbeatTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var escalated []store.Task
+	for _, candidate := range candidates {
+		updated, changed, err := s.store.MarkStuck(candidate.Task.ID, candidate.Reason, s.now())
+		if err != nil {
+			return escalated, err
+		}
+		if !changed {
+			continue
+		}
+		escalated = append(escalated, updated)
+		kind := "task_stuck"
+		detail := fmt.Sprintf("task %s (%s) assigned to %s is stuck (%s); escalated before any reassignment",
+			updated.ID, updated.Title, updated.Assignee, candidate.Reason)
+		if updated.State == store.TaskOutcomeUnknown {
+			kind = "task_outcome_unknown"
+			detail = fmt.Sprintf("task %s (%s) is never-auto-retry and %s vanished mid-flight (%s); reassignment blocked until the outcome is resolved",
+				updated.ID, updated.Title, updated.Assignee, candidate.Reason)
+		}
+		s.raiseAlert(ctx, kind, updated.Assignee, detail)
+	}
+	return escalated, nil
+}
+
+// ReassignTask moves a task to another member after decline or
+// stuck escalation, sends the new assign envelope, and tells the
+// previous assignee to stop (their later result is late: logged,
+// never substituted).
+func (s *Service) ReassignTask(ctx context.Context, taskID, member, reason string) (store.Task, error) {
+	before, found, err := s.store.GetTask(taskID)
+	if err != nil {
+		return store.Task{}, err
+	}
+	if !found {
+		return store.Task{}, fmt.Errorf("%w: %s", store.ErrTaskNotFound, taskID)
+	}
+	updated, err := s.store.ReassignTask(taskID, member, s.cfg.Name, reason, s.now())
+	if err != nil {
+		return store.Task{}, err
+	}
+	if err := s.sendAssign(ctx, updated); err != nil {
+		return updated, err
+	}
+	if before.Assignee != "" && before.Assignee != member {
+		s.notifyMember(ctx, before.Assignee, "task_reassigned", taskID,
+			fmt.Sprintf("task %s was reassigned to %s (%s); stop work on it — a late result will be logged, not substituted",
+				taskID, member, reason),
+			fmt.Sprintf("task-notice:reassign:%s:%d", taskID, updated.Attempt))
+	}
+	_, _ = s.store.ClearAlerts("task_stuck", before.Assignee, s.now())
+	return updated, nil
+}
+
+// ResumeTask returns a stuck task to work after the maestro checks.
+func (s *Service) ResumeTask(taskID, reason string) (store.Task, error) {
+	updated, err := s.store.ResumeTask(taskID, s.cfg.Name, reason, s.now())
+	if err != nil {
+		return store.Task{}, err
+	}
+	_, _ = s.store.ClearAlerts("task_stuck", updated.Assignee, s.now())
+	return updated, nil
+}
+
+// ResolveOutcome settles a never-auto-retry unknown fate; only
+// then may the task be reassigned (did_not_happen) or closed
+// (happened).
+func (s *Service) ResolveOutcome(taskID string, resolution store.OutcomeResolution, actor, reason string) (store.Task, error) {
+	updated, err := s.store.ResolveOutcome(taskID, resolution, actor, reason, s.now())
+	if err != nil {
+		return store.Task{}, err
+	}
+	_, _ = s.store.ClearAlerts("task_outcome_unknown", updated.Assignee, s.now())
+	return updated, nil
+}
+
+// CancelTask cancels a task and tells the assignee to stop.
+func (s *Service) CancelTask(ctx context.Context, taskID, reason string) (store.Task, error) {
+	updated, err := s.store.CancelTask(taskID, s.cfg.Name, reason, s.now())
+	if err != nil {
+		return store.Task{}, err
+	}
+	if updated.Assignee != "" {
+		s.notifyMember(ctx, updated.Assignee, "task_cancelled", taskID,
+			fmt.Sprintf("task %s was cancelled (%s); stop work on it", taskID, reason),
+			fmt.Sprintf("task-notice:cancel:%s:%d", taskID, updated.Attempt))
+	}
+	return updated, nil
+}
+
+// RecordAcceptedResult records the review-accepted result (Task 8
+// drives the review; the first-wins gate lives in the store).
+func (s *Service) RecordAcceptedResult(taskID, envelopeID, actor string) (store.Task, error) {
+	return s.store.RecordAcceptedResult(taskID, envelopeID, actor, s.now())
+}
+
+// notifyMember sends a lifecycle notice as a sealed escalate
+// envelope. Notices are best-effort on top of the durable record:
+// the transition already committed, and the idempotency key makes
+// a re-notice (duplicate redelivery) queue no second copy.
+func (s *Service) notifyMember(ctx context.Context, member, kind, taskID, detail, idempotencyKey string) {
+	payload, err := json.Marshal(map[string]any{
+		"kind": kind, "detail": detail, "task_id": taskID,
+	})
+	if err != nil {
+		return
+	}
+	if _, _, err := s.SendAsMaestro(ctx, member, protocol.MessageEscalate,
+		"", protocol.ScopePrivate, idempotencyKey, payload); err != nil {
+		s.cfg.Logger.Warn("task lifecycle notice failed",
+			"member", member, "kind", kind, "task", taskID, "error", err)
+	}
+}
+
+// afterTaskOutcome runs the visible side effects of one applied
+// lifecycle envelope: accept confirmation/refusal to the member,
+// late/rejected result alerts, stuck-alert clearing on progress,
+// and available-queue dispatch when a member frees up.
+func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, outcome *store.TaskOutcome) {
+	if outcome == nil {
+		return
+	}
+	switch outcome.Kind {
+	case "accept":
+		switch {
+		case outcome.Accepted:
+			s.notifyMember(ctx, env.From, "task_accept_confirmed", env.TaskID,
+				fmt.Sprintf("task %s is yours and running; you are the recorded assignee", env.TaskID),
+				"task-notice:"+env.ID+":task_accept_confirmed")
+		case outcome.Refusal == "declined":
+			if outcome.Task.Mode == task.ModeAvailable {
+				if _, err := s.DispatchAvailable(ctx); err != nil {
+					s.cfg.Logger.Warn("dispatch after decline", "error", err)
+				}
+			} else {
+				s.raiseAlert(ctx, "task_declined", env.From,
+					fmt.Sprintf("task %s (%s) declined by %s; awaiting reassignment",
+						env.TaskID, outcome.Task.Title, env.From))
+			}
+		default:
+			s.notifyMember(ctx, env.From, "task_accept_refused", env.TaskID,
+				fmt.Sprintf("your accept of task %s was refused (%s); do not start it", env.TaskID, outcome.Refusal),
+				"task-notice:"+env.ID+":task_accept_refused")
+		}
+	case "progress":
+		if outcome.Recorded && outcome.Task.State == store.TaskRunning {
+			_, _ = s.store.ClearAlerts("task_stuck", env.From, s.now())
+		}
+	case "result":
+		switch outcome.Disposition {
+		case store.ResultPendingReview:
+			_, _ = s.store.ClearAlerts("task_stuck", env.From, s.now())
+			_, _ = s.store.ClearAlerts("task_outcome_unknown", env.From, s.now())
+			if _, err := s.DispatchAvailable(ctx); err != nil {
+				s.cfg.Logger.Warn("dispatch after result", "error", err)
+			}
+		case store.ResultLate:
+			s.raiseAlert(ctx, "task_result_late", env.From,
+				fmt.Sprintf("late result %s for task %s from %s logged, not substituted (state %s, assignee %s)",
+					env.ID, env.TaskID, env.From, outcome.Task.State, outcome.Task.Assignee))
+		case store.ResultRejected:
+			s.raiseAlert(ctx, "task_result_rejected", env.From,
+				fmt.Sprintf("result %s for task %s from %s rejected by the lifecycle record (state %s, assignee %s)",
+					env.ID, env.TaskID, env.From, outcome.Task.State, outcome.Task.Assignee))
+		}
+	}
+}

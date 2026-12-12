@@ -28,6 +28,7 @@ import (
 	"muse-maestro-bridge/internal/memory"
 	"muse-maestro-bridge/internal/protocol"
 	"muse-maestro-bridge/internal/store"
+	"muse-maestro-bridge/internal/task"
 )
 
 // AlertSink receives newly raised alerts for immediate surfacing in
@@ -60,8 +61,15 @@ type Config struct {
 	BackupKeep          int
 	Retention           store.RetentionPolicy
 	RetentionInterval   time.Duration
-	Now                 func() time.Time
-	Logger              *slog.Logger
+	// Task lifecycle timeouts (Task 7): assigned-unaccepted,
+	// progress silence, heartbeat silence, and how recently a
+	// member must have been seen to receive available-queue work.
+	TaskAcceptTimeout       time.Duration
+	TaskProgressTimeout     time.Duration
+	TaskHeartbeatTimeout    time.Duration
+	TaskAvailableSeenWithin time.Duration
+	Now                     func() time.Time
+	Logger                  *slog.Logger
 }
 
 func (c *Config) defaults() {
@@ -91,6 +99,18 @@ func (c *Config) defaults() {
 	}
 	if c.RetentionInterval <= 0 {
 		c.RetentionInterval = 24 * time.Hour
+	}
+	if c.TaskAcceptTimeout <= 0 {
+		c.TaskAcceptTimeout = 15 * time.Minute
+	}
+	if c.TaskProgressTimeout <= 0 {
+		c.TaskProgressTimeout = 30 * time.Minute
+	}
+	if c.TaskHeartbeatTimeout <= 0 {
+		c.TaskHeartbeatTimeout = 10 * time.Minute
+	}
+	if c.TaskAvailableSeenWithin <= 0 {
+		c.TaskAvailableSeenWithin = 15 * time.Minute
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -172,8 +192,12 @@ func (s *Service) Join(env protocol.Envelope) (store.Member, error) {
 
 // SubmitResult reports one routed envelope.
 type SubmitResult struct {
-	Duplicate   bool
-	QueueSeq    int64
+	Duplicate bool
+	QueueSeq  int64
+	// TaskOutcome is set when a task accept/progress/result
+	// envelope applied its lifecycle transition in the accept
+	// transaction.
+	TaskOutcome *store.TaskOutcome
 	Forwarded   int   // items relayed to the mailbox by this submit
 	Redelivered int   // unacked items re-offered on announce
 	ForwardErr  error // relay failed; mail stays durably queued
@@ -202,24 +226,38 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 	case env.Type == protocol.MessageMemberAnnounce:
 		return s.submitAnnounce(ctx, env, now)
 	case env.Type == protocol.MessageHeartbeat && env.To == s.cfg.Name:
-		return s.submitHeartbeat(env, now)
+		return s.submitHeartbeat(ctx, env, now)
 	default:
+		// Task lifecycle direction is part of the record: only the
+		// maestro assigns, and accept/progress/result come back to
+		// the maestro. Lifecycle mail in any other direction would
+		// move work off-record, so it is refused visibly.
+		if env.Type == protocol.MessageTaskAssign && env.From != s.cfg.Name {
+			_ = s.store.RejectUndecodable(env.From, "task_assign_not_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: task.assign from %q, only the maestro assigns",
+				task.ErrInvalidPayload, env.From)
+		}
+		if isTaskLifecycleReply(env.Type) && (env.To != s.cfg.Name || env.From == s.cfg.Name) {
+			_ = s.store.RejectUndecodable(env.From, "task_lifecycle_not_to_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: %s from %q to %q; lifecycle replies go to the maestro",
+				task.ErrInvalidPayload, env.Type, env.From, env.To)
+		}
 		// Mail addressed to the maestro itself is mail the maestro
-		// can open: memory payloads are validated here (the relay
-		// path for peer mail stays sealed and metadata-only), and
-		// cited_insights are extracted for the reuse measurement.
-		// Extraction only reads: the citation traces (or the
-		// citation_invalid audit) are recorded by the store inside
-		// the accept transaction, after authentication and dedup,
-		// so they land exactly once and never under a forged name.
+		// can open: memory and task payloads are validated here
+		// (the relay path for peer mail stays sealed and
+		// metadata-only), and cited_insights are extracted for the
+		// reuse measurement. Extraction only reads: citation
+		// traces and the task lifecycle transition are recorded by
+		// the store inside the accept transaction, after
+		// authentication and dedup, so they land exactly once and
+		// never under a forged name.
 		var opts store.AcceptOptions
 		if env.To == s.cfg.Name {
-			ids, citationInvalid, err := s.inspectLocalPayload(env, now)
+			inspected, err := s.inspectLocalPayload(env, now)
 			if err != nil {
 				return SubmitResult{}, err
 			}
-			opts.Citations = ids
-			opts.CitationInvalid = citationInvalid
+			opts = inspected
 		}
 		wire, err := protocol.Encode(env)
 		if err != nil {
@@ -230,7 +268,21 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 		if err != nil {
 			return SubmitResult{}, err
 		}
-		result := SubmitResult{Duplicate: accepted.Duplicate, QueueSeq: accepted.QueueSeq}
+		result := SubmitResult{Duplicate: accepted.Duplicate, QueueSeq: accepted.QueueSeq,
+			TaskOutcome: accepted.TaskOutcome}
+		if !accepted.Duplicate {
+			s.afterTaskOutcome(ctx, env, accepted.TaskOutcome)
+		} else if env.Type == protocol.MessageTaskAccept {
+			// A redelivered accept re-offers the confirmation
+			// (idempotency-keyed, so no second copy queues): the
+			// member may have missed the first notice.
+			if t, found, err := s.store.GetTask(env.TaskID); err == nil && found &&
+				t.State == store.TaskRunning && t.Assignee == env.From {
+				s.notifyMember(ctx, env.From, "task_accept_confirmed", env.TaskID,
+					fmt.Sprintf("task %s is yours and running; you are the recorded assignee", env.TaskID),
+					"task-notice:"+env.ID+":task_accept_confirmed")
+			}
+		}
 		if relay && !accepted.Duplicate && s.mailbox != nil {
 			forwarded, err := s.ForwardPending(ctx)
 			result.Forwarded = forwarded
@@ -269,6 +321,9 @@ func (s *Service) submitAnnounce(ctx context.Context, env protocol.Envelope, now
 		return SubmitResult{}, err
 	}
 	_, _ = s.store.ClearAlerts("member_absent", env.From, now)
+	if _, err := s.DispatchAvailable(ctx); err != nil {
+		s.cfg.Logger.Warn("dispatch on announce", "member", env.From, "error", err)
+	}
 	result := SubmitResult{Duplicate: accepted.Duplicate}
 	if s.mailbox != nil && env.From != s.cfg.Name {
 		redelivered, err := s.Redeliver(ctx, env.From)
@@ -278,7 +333,7 @@ func (s *Service) submitAnnounce(ctx context.Context, env protocol.Envelope, now
 	return result, nil
 }
 
-func (s *Service) submitHeartbeat(env protocol.Envelope, now time.Time) (SubmitResult, error) {
+func (s *Service) submitHeartbeat(ctx context.Context, env protocol.Envelope, now time.Time) (SubmitResult, error) {
 	payload, err := protocol.OpenHeartbeat(env, s.identity)
 	if err != nil {
 		_ = s.store.RejectUndecodable(env.From, "heartbeat_invalid", now)
@@ -299,47 +354,95 @@ func (s *Service) submitHeartbeat(env protocol.Envelope, now time.Time) (SubmitR
 		return SubmitResult{}, err
 	}
 	_, _ = s.store.ClearAlerts("member_absent", env.From, now)
+	if _, err := s.DispatchAvailable(ctx); err != nil {
+		s.cfg.Logger.Warn("dispatch on heartbeat", "member", env.From, "error", err)
+	}
 	return SubmitResult{Duplicate: accepted.Duplicate}, nil
 }
 
+// isTaskLifecycleReply reports whether a type is a member's
+// lifecycle reply to the maestro (accept/progress/result).
+func isTaskLifecycleReply(typ protocol.MessageType) bool {
+	switch typ {
+	case protocol.MessageTaskAccept, protocol.MessageTaskProgress, protocol.MessageTaskResult:
+		return true
+	}
+	return false
+}
+
 // inspectLocalPayload opens an envelope addressed to the maestro
-// and applies the RoMem-lite checks only a reader can: memory
-// payloads must match the strict scoped-insight shape (a raw or
-// malformed one is refused and audited, never queued), and a
-// result/verdict's cited_insights are returned for the reuse
-// measurement. A malformed citation list does not reject the
-// result — Task 7/8 own those schemas — but reports
-// citationInvalid so the store audits it inside the accept
+// and applies the checks only a reader can: memory payloads must
+// match the strict scoped-insight shape and task lifecycle
+// payloads their strict shapes (a malformed one is refused and
+// audited, never queued and never a transition), a result/verdict's
+// cited_insights are extracted for the reuse measurement, and a
+// lifecycle reply's parsed content becomes the TaskEvent the store
+// applies inside the accept transaction. A malformed citation list
+// does not reject the result — Task 8 owns review schemas — but
+// reports CitationInvalid so the store audits it inside the accept
 // transaction (authenticated, non-duplicate only) and records no
-// citation, so reuse is never silently inflated or lost. This
-// runs before authentication, so it must not write anything
-// attributed to env.From itself.
-func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (cited []string, citationInvalid bool, err error) {
+// citation. This runs before authentication, so it must not write
+// anything attributed to env.From itself.
+func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (store.AcceptOptions, error) {
+	var opts store.AcceptOptions
 	switch env.Type {
 	case protocol.MessageMemoryAsk, protocol.MessageMemoryAnswer, protocol.MessageMemoryRefuse:
 		payload, err := env.OpenPayload(s.identity)
 		if err != nil {
 			_ = s.store.RejectUndecodable(env.From, "memory_undecryptable", now)
-			return nil, false, fmt.Errorf("%w: memory payload from %q does not open", memory.ErrInvalidPayload, env.From)
+			return opts, fmt.Errorf("%w: memory payload from %q does not open", memory.ErrInvalidPayload, env.From)
 		}
 		if err := memory.ValidatePayload(env.Type, env.Scope, payload, now); err != nil {
 			_ = s.store.RejectUndecodable(env.From, "invalid_memory_payload", now)
-			return nil, false, err
+			return opts, err
 		}
-	case protocol.MessageTaskResult, protocol.MessageReviewVerdict:
+	case protocol.MessageTaskAccept, protocol.MessageTaskProgress, protocol.MessageTaskResult:
+		payload, err := env.OpenPayload(s.identity)
+		if err != nil {
+			_ = s.store.RejectUndecodable(env.From, "task_undecryptable", now)
+			return opts, fmt.Errorf("%w: task payload from %q does not open", task.ErrInvalidPayload, env.From)
+		}
+		if err := task.ValidatePayload(env.Type, payload); err != nil {
+			_ = s.store.RejectUndecodable(env.From, "invalid_task_payload", now)
+			return opts, err
+		}
+		event := store.TaskEvent{}
+		switch env.Type {
+		case protocol.MessageTaskAccept:
+			accept, err := task.ParseAccept(payload)
+			if err != nil {
+				return opts, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
+			}
+			event.Kind = "accept"
+			event.Accepted = accept.Accepted
+			event.Reason = accept.Reason
+		case protocol.MessageTaskProgress:
+			event.Kind = "progress"
+		case protocol.MessageTaskResult:
+			event.Kind = "result"
+			ids, _, err := memory.CitedInsights(payload)
+			if err != nil {
+				opts.CitationInvalid = true
+			} else {
+				opts.Citations = ids
+			}
+		}
+		opts.TaskEvent = &event
+	case protocol.MessageReviewVerdict:
 		payload, err := env.OpenPayload(s.identity)
 		if err != nil {
 			// Unopenable local mail still queues for the maestro
 			// agent to see; only the citation reading is skipped.
-			return nil, false, nil
+			return opts, nil
 		}
 		ids, _, err := memory.CitedInsights(payload)
 		if err != nil {
-			return nil, true, nil
+			opts.CitationInvalid = true
+			return opts, nil
 		}
-		return ids, false, nil
+		opts.Citations = ids
 	}
-	return nil, false, nil
+	return opts, nil
 }
 
 // SendAsMaestro seals and routes a maestro-originated envelope.
@@ -369,6 +472,9 @@ func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 		scope = protocol.ScopePairwise
 	}
 	if err := memory.ValidatePayload(typ, scope, payload, s.now()); err != nil {
+		return protocol.Envelope{}, false, err
+	}
+	if err := task.ValidatePayload(typ, payload); err != nil {
 		return protocol.Envelope{}, false, err
 	}
 	recipient, ok, err := s.store.GetMember(to)
@@ -598,7 +704,7 @@ func isRejection(err error) bool {
 		protocol.ErrUnsigned, protocol.ErrBadSignature,
 		protocol.ErrIdempotencyConflict, protocol.ErrInviteInvalid,
 		protocol.ErrInviteExpired, protocol.ErrInviteUsed,
-		protocol.ErrInviteRevoked, store.ErrJoinRejected, memory.ErrInvalidPayload,
+		protocol.ErrInviteRevoked, store.ErrJoinRejected, memory.ErrInvalidPayload, task.ErrInvalidPayload,
 	} {
 		if errors.Is(err, sentinel) {
 			return true
@@ -708,6 +814,9 @@ func (s *Service) raiseAlert(ctx context.Context, kind, member, detail string) {
 // raised alerts.
 func (s *Service) CheckAlerts(ctx context.Context) ([]store.Alert, error) {
 	now := s.now()
+	if _, err := s.CheckStuck(ctx); err != nil {
+		s.cfg.Logger.Warn("check stuck tasks", "error", err)
+	}
 	var raised []store.Alert
 	raise := func(kind, member, detail string) {
 		alert, isNew, err := s.store.RaiseAlert(kind, member, detail, now, s.cfg.RenotifyInterval)

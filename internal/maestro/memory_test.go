@@ -48,7 +48,7 @@ func TestMemoryExchangeTracedAndReuseMeasured(t *testing.T) {
 
 // A malformed memory payload addressed to the maestro is refused
 // and audited, never queued; a malformed citation list does not
-// reject the result itself (Task 7 owns that schema) but is audited
+// reject the result itself but is audited
 // and records no citation.
 func TestMemoryPayloadToMaestroValidated(t *testing.T) {
 	f := newFixture(t, Config{})
@@ -64,7 +64,7 @@ func TestMemoryPayloadToMaestroValidated(t *testing.T) {
 		t.Fatalf("rejected answer queued: %v err=%v", pending, err)
 	}
 	badCite := sealedEnv(t, f.worker, f.maestro.Public(), "res-bad", protocol.MessageTaskResult, "task-1",
-		[]byte(`{"outcome":"done","cited_insights":"ans-1"}`), t0)
+		[]byte(`{"outcome":"done","evidence":"e","open_risks":[],"cited_insights":[""]}`), t0)
 	if _, err := f.svc.Submit(ctx, badCite); err != nil {
 		t.Fatalf("result with malformed citations rejected: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestCitationInvalidAuditOnlyAfterAuthenticatedAccept(t *testing.T) {
 	ctx := context.Background()
 
 	badCite := sealedEnv(t, f.worker, f.maestro.Public(), "res-bad", protocol.MessageTaskResult, "task-1",
-		[]byte(`{"outcome":"done","cited_insights":"ans-1"}`), t0)
+		[]byte(`{"outcome":"done","evidence":"e","open_risks":[],"cited_insights":[""]}`), t0)
 	forged := badCite
 	forged.Signature = append([]byte(nil), badCite.Signature...)
 	forged.Signature[0] ^= 0xff

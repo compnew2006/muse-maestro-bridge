@@ -46,6 +46,15 @@ const usage = `usage: maestro <command> [flags]
   revoke        revoke a member identity (reason required, audited)
   send          seal and queue/route a maestro envelope
   queue         show unacknowledged queued mail
+  task-assign   assign a task to a named member, or --available queue
+  tasks         list task lifecycle records   task-show  one task + results
+  task-reassign reassign after decline/stuck (reason recorded)
+  task-resume   return a stuck task to work
+  task-resolve  settle a never-auto-retry unknown outcome
+  task-cancel   cancel a task (reason recorded)
+  task-accept-result  record the review-accepted result (first wins)
+  task-dispatch dispatch available-queue tasks to available members
+  task-check-stuck  escalate stuck tasks to the maestro
   traces        show collaboration traces (memory/handoff/review, metadata only)
   memory-stats  RoMem-lite reuse report (answers cited vs ignored)
   alerts        show open alerts        ack-alert  acknowledge one
@@ -82,6 +91,11 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"init": c.cmdInit, "invite": c.cmdInvite, "members": c.cmdMembers,
 		"confirm": c.cmdConfirm, "role": c.cmdRole, "revoke": c.cmdRevoke,
 		"send": c.cmdSend, "queue": c.cmdQueue, "alerts": c.cmdAlerts,
+		"task-assign": c.cmdTaskAssign, "tasks": c.cmdTasks,
+		"task-show": c.cmdTaskShow, "task-reassign": c.cmdTaskReassign,
+		"task-resume": c.cmdTaskResume, "task-resolve": c.cmdTaskResolve,
+		"task-cancel": c.cmdTaskCancel, "task-accept-result": c.cmdTaskAcceptResult,
+		"task-dispatch": c.cmdTaskDispatch, "task-check-stuck": c.cmdTaskCheckStuck,
 		"traces": c.cmdTraces, "memory-stats": c.cmdMemoryStats,
 		"ack-alert": c.cmdAckAlert, "anchor": c.cmdAnchor,
 		"audit-verify": c.cmdAuditVerify, "backup": c.cmdBackup,

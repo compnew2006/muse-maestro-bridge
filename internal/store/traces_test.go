@@ -324,15 +324,17 @@ func TestMemoryReuseScopeBreach(t *testing.T) {
 	}
 }
 
-// Opening a v1 database migrates it: traces table appears, version
-// advances, existing data untouched.
-func TestSchemaV1MigratesToV2(t *testing.T) {
+// Opening a v1 database migrates it to the current schema: newer
+// tables appear, version advances, existing data untouched.
+func TestSchemaV1MigratesToCurrent(t *testing.T) {
 	st, path := openTemp(t)
 	seedTeam(t, st)
 	// Roll the file back to a v1 shape.
 	for _, stmt := range []string{
 		`DROP TRIGGER traces_no_update`, `DROP TRIGGER traces_no_delete`,
 		`DROP TABLE traces`,
+		`DROP TRIGGER task_results_no_delete`, `DROP TABLE task_results`,
+		`DROP TABLE tasks`,
 		`UPDATE meta SET value = '1' WHERE key = 'schema_version'`,
 	} {
 		if _, err := st.db.Exec(stmt); err != nil {
@@ -352,8 +354,11 @@ func TestSchemaV1MigratesToV2(t *testing.T) {
 		`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != "2" {
-		t.Fatalf("schema_version=%q, want 2", version)
+	if version != "3" {
+		t.Fatalf("schema_version=%q, want 3", version)
+	}
+	if _, err := reopened.ListTasks(""); err != nil {
+		t.Fatalf("tasks after migration: %v", err)
 	}
 	if _, err := reopened.ListTraces(0, 10); err != nil {
 		t.Fatalf("traces after migration: %v", err)

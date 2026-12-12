@@ -35,11 +35,12 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Schema v2 adds the collaboration-trace log (Task 6, RoMem-lite).
-// Opening a v1 database migrates it in place: the DDL below is
-// idempotent, so the new table and triggers appear and the version
-// stamp advances; no v1 data is touched.
-const schemaVersion = 2
+// Schema v2 adds the collaboration-trace log (Task 6, RoMem-lite);
+// v3 adds the task lifecycle record (Task 7). Opening an older
+// database migrates it in place: the DDL below is idempotent, so
+// the new tables and triggers appear and the version stamp
+// advances; no older data is touched.
+const schemaVersion = 3
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -217,6 +218,55 @@ func (s *Store) migrate() error {
 			BEFORE DELETE ON traces
 			WHEN NOT EXISTS (SELECT 1 FROM retention_guard WHERE id = 1 AND active = 1)
 			BEGIN SELECT RAISE(ABORT, 'trace log is append-only'); END`,
+		// Task lifecycle (Task 7): the maestro's record of every
+		// assignment and transition. assign_payload is the
+		// maestro-originated brief (needed verbatim for
+		// reassignment; sealed on the wire, never audited).
+		// task_results is append-only: every result envelope ever
+		// submitted, with its disposition — late results are logged
+		// there and never substitute the accepted one. Tasks are
+		// never retention-deleted; their history is the record.
+		`CREATE TABLE IF NOT EXISTS tasks (
+			task_id TEXT PRIMARY KEY,
+			title TEXT NOT NULL,
+			mode TEXT NOT NULL,
+			sensitivity TEXT NOT NULL,
+			side_effect_class TEXT NOT NULL,
+			state TEXT NOT NULL,
+			assignee TEXT NOT NULL DEFAULT '',
+			candidates TEXT NOT NULL DEFAULT '[]',
+			excluded TEXT NOT NULL DEFAULT '[]',
+			past_assignees TEXT NOT NULL DEFAULT '[]',
+			attempt INTEGER NOT NULL DEFAULT 0,
+			assign_payload BLOB NOT NULL,
+			deadline INTEGER,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			assigned_at INTEGER,
+			accepted_at INTEGER,
+			last_progress_at INTEGER,
+			stuck_at INTEGER,
+			stuck_reason TEXT NOT NULL DEFAULT '',
+			stuck_from TEXT NOT NULL DEFAULT '',
+			result_envelope_id TEXT NOT NULL DEFAULT '',
+			accepted_result_envelope_id TEXT NOT NULL DEFAULT '',
+			outcome_resolution TEXT NOT NULL DEFAULT '')`,
+		`CREATE INDEX IF NOT EXISTS tasks_state
+			ON tasks (state, created_at)`,
+		`CREATE INDEX IF NOT EXISTS tasks_assignee
+			ON tasks (assignee, state)`,
+		`CREATE TABLE IF NOT EXISTS task_results (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			task_id TEXT NOT NULL,
+			envelope_id TEXT NOT NULL UNIQUE,
+			from_member TEXT NOT NULL,
+			disposition TEXT NOT NULL,
+			at INTEGER NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS task_results_task
+			ON task_results (task_id, seq)`,
+		`CREATE TRIGGER IF NOT EXISTS task_results_no_delete
+			BEFORE DELETE ON task_results
+			BEGIN SELECT RAISE(ABORT, 'task result log is append-only'); END`,
 	}
 	for _, stmt := range statements {
 		if _, err := s.db.Exec(stmt); err != nil {
