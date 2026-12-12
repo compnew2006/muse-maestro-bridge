@@ -132,9 +132,11 @@ small interface, behaviour hidden behind it, tested through that interface.
 **Files:** Create `internal/store/`, `internal/maestro/`, `cmd/maestro/` (+ tests)
 **Interfaces:** Consumes protocol envelopes. Produces roster (members, default/current roles, skill version, last seen), durable task queue (survives restart, redelivers missed messages on reconnect), append-only audit log of every message/decision/role change/override.
 
-- [ ] Failing tests: queue survives restart, missed messages redelivered in order, role change logged with reason, audit is append-only, backup restores roster+queue+audit to a clean directory, retention deletion removes only expired records
-- [ ] Implement SQLite store + maestro routing, scheduled backup with restore drill, queue-depth/member-absence alerting to the owner via maestro chat; tests green
-- [ ] Commit
+- [x] Failing tests: queue survives restart, missed messages redelivered in order, role change logged with reason, audit is append-only, backup restores roster+queue+audit to a clean directory, retention deletion removes only expired records
+  - Done 2026-12-12 (TDD, tests written first and observed red): `internal/store/store_test.go`, `internal/maestro/maestro_test.go` (fake mailbox mirroring Worker semantics), `cmd/maestro/main_test.go`.
+- [x] Implement SQLite store + maestro routing, scheduled backup with restore drill, queue-depth/member-absence alerting to the owner via maestro chat; tests green
+  - Done 2026-12-12: `internal/store/` (modernc.org/sqlite, WAL, synchronous=FULL — roster with identity/default/current roles + owner fingerprint confirmation, hash-only invites, durable queue + dedup, append-only hash-chained audit with retention checkpoints and external anchors, VACUUM INTO backup + manifest + verified restore, retention deleting only expired records, persisted alerts), `internal/maestro/` (routing through the live mailbox relay: sealed join/heartbeat payloads, sender-mismatch and poison rejection audited and acked away, redelivery on announce, absence/queue-depth/anchor-due/forward-failed/backup-failed alerts persisted + sink for the owner chat, scheduled backup with pruning, serve loop), `cmd/maestro/` CLI (init/invite/members/confirm/role/revoke/send/queue/alerts/anchor/audit-verify/backup/restore/retention/join-mailbox/health/poll/serve). Live mailbox healthz verified 200; live member end-to-end is Task 4. Worker-side rate-limit/claimed_member hardening remains a deploy decision (Task 3/13 note in HANDOFF). Evidence in HANDOFF.md.
+- [x] Commit
 
 ### Task 4: Member client — persistent connection and wake
 

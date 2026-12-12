@@ -1,0 +1,149 @@
+package store
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"muse-maestro-bridge/internal/protocol"
+)
+
+// ErrJoinRejected marks a join refused for a claim/roster reason
+// (as opposed to a storage failure): the caller acks the transport
+// message away instead of retrying it forever.
+var ErrJoinRejected = errors.New("store: join rejected")
+
+// JoinMember redeems an invite and registers the joining member in
+// one transaction. The invite claim must match the announced member
+// and role before anything is consumed, so presenting someone
+// else's invite (or joining with different keys under a taken name)
+// does not burn it. The member registers pending owner fingerprint
+// confirmation (ADR-0006). Rejection reasons are audited by class;
+// the invite secret never reaches the log.
+func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, error) {
+	if err := requireNow(now); err != nil {
+		return Member{}, err
+	}
+	if len(join.SkillVersion) > 128 {
+		return Member{}, fmt.Errorf("%w: skill version too long", ErrJoinRejected)
+	}
+	if err := join.Identity.Validate(); err != nil {
+		return Member{}, err
+	}
+	fingerprint, err := join.Identity.Fingerprint()
+	if err != nil {
+		return Member{}, err
+	}
+	if join.Fingerprint != fingerprint {
+		return Member{}, fmt.Errorf("%w: fingerprint does not match announced keys", ErrJoinRejected)
+	}
+	capsJSON, err := json.Marshal(join.Capabilities)
+	if err != nil {
+		return Member{}, err
+	}
+	if join.Capabilities == nil {
+		capsJSON = []byte("[]")
+	}
+	var member Member
+	err = s.withTxAudited(func(tx *sql.Tx) error {
+		reject := func(reason string, sentinel error) error {
+			if _, err := appendAuditTx(tx, "maestro", "member.join_rejected",
+				join.Identity.Member, map[string]any{"reason": reason}, now); err != nil {
+				return err
+			}
+			return &rejection{sentinel}
+		}
+		hash := protocol.HashInviteSecret(join.InviteSecret)
+		var claimMember string
+		var claimRole protocol.Role
+		var expiresAt int64
+		var consumedAt sql.NullInt64
+		var revoked int
+		err := tx.QueryRow(
+			`SELECT member, role, expires_at, consumed_at, revoked
+			 FROM invites WHERE hash = ?`, hash).
+			Scan(&claimMember, &claimRole, &expiresAt, &consumedAt, &revoked)
+		if errors.Is(err, sql.ErrNoRows) {
+			return reject("invite_invalid", protocol.ErrInviteInvalid)
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case revoked != 0:
+			return reject("invite_revoked", protocol.ErrInviteRevoked)
+		case consumedAt.Valid:
+			return reject("invite_used", protocol.ErrInviteUsed)
+		case !now.UTC().Before(fromNanos(expiresAt)):
+			return reject("invite_expired", protocol.ErrInviteExpired)
+		}
+		claim := protocol.InviteClaim{
+			Member: claimMember, Role: claimRole, ExpiresAt: fromNanos(expiresAt),
+		}
+		announce := protocol.AnnouncePayload{
+			Identity: join.Identity, Fingerprint: join.Fingerprint,
+			SkillVersion: join.SkillVersion, Capabilities: join.Capabilities,
+		}
+		if claimRole == protocol.RoleMaestro {
+			return reject("maestro_invite", fmt.Errorf("%w: invites cannot grant the maestro role", ErrJoinRejected))
+		}
+		if err := protocol.ValidateJoinClaim(claim, announce); err != nil {
+			return reject("claim_mismatch", fmt.Errorf("%w: %v", ErrJoinRejected, err))
+		}
+		existing, ok, err := getMemberTx(tx, join.Identity.Member)
+		if err != nil {
+			return err
+		}
+		if ok && existing.Revoked {
+			return reject("revoked", fmt.Errorf("%w: %s", protocol.ErrRevokedMember, join.Identity.Member))
+		}
+		if ok && (!bytes.Equal(existing.SigningPublicKey, join.Identity.SigningPublicKey) ||
+			!bytes.Equal(existing.EncryptionPublicKey, join.Identity.EncryptionPublicKey)) {
+			return reject("different_keys",
+				fmt.Errorf("%w: member %q already registered with different keys",
+					ErrJoinRejected, join.Identity.Member))
+		}
+		// All checks passed: consume the invite exactly once.
+		res, err := tx.Exec(
+			`UPDATE invites SET consumed_at = ?
+			 WHERE hash = ? AND consumed_at IS NULL AND revoked = 0`,
+			nanos(now), hash)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return reject("invite_used", protocol.ErrInviteUsed)
+		}
+		if ok {
+			if _, err := tx.Exec(
+				`UPDATE members SET skill_version = ?, capabilities = ?,
+					last_seen_at = ?, updated_at = ? WHERE name = ?`,
+				join.SkillVersion, string(capsJSON), nanos(now), nanos(now),
+				join.Identity.Member); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(
+				`INSERT INTO members (`+memberColumns+`)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`,
+				join.Identity.Member, join.Identity.Role, join.Identity.Role, join.Identity.Role,
+				join.Identity.SigningPublicKey, join.Identity.EncryptionPublicKey,
+				fingerprint, join.SkillVersion, string(capsJSON),
+				nanos(now), nanos(now), nanos(now)); err != nil {
+				return err
+			}
+		}
+		if _, err := appendAuditTx(tx, "maestro", "member.joined", join.Identity.Member,
+			map[string]any{"role": string(join.Identity.Role),
+				"fingerprint": fingerprint, "skill_version": join.SkillVersion,
+				"rejoin": ok}, now); err != nil {
+			return err
+		}
+		member, _, err = getMemberTx(tx, join.Identity.Member)
+		return err
+	})
+	return member, err
+}

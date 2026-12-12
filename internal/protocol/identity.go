@@ -49,7 +49,7 @@ type PublicIdentity struct {
 
 // Validate checks the public identity's shape.
 func (p PublicIdentity) Validate() error {
-	if !validName(p.Member) {
+	if !ValidMemberName(p.Member) {
 		return fmt.Errorf("protocol: invalid member name %q", p.Member)
 	}
 	if !p.Role.Valid() {
@@ -130,7 +130,7 @@ func GenerateIdentity(member string, role Role) (*Identity, error) {
 // GenerateIdentityFrom creates a fresh identity from the given random
 // source (tests inject failures here).
 func GenerateIdentityFrom(random io.Reader, member string, role Role) (*Identity, error) {
-	if !validName(member) {
+	if !ValidMemberName(member) {
 		return nil, fmt.Errorf("protocol: invalid member name %q", member)
 	}
 	if !role.Valid() {
@@ -252,7 +252,7 @@ func ImportIdentity(wire []byte) (*Identity, error) {
 	if w.Version != ProtocolVersion {
 		return nil, fmt.Errorf("%w: private identity version %d", ErrUnsupportedVersion, w.Version)
 	}
-	if !validName(w.Member) || !w.Role.Valid() {
+	if !ValidMemberName(w.Member) || !w.Role.Valid() {
 		return nil, errors.New("protocol: private identity has invalid member or role")
 	}
 	if len(w.SigningKey) != ed25519.PrivateKeySize {
@@ -307,21 +307,26 @@ type AnnouncePayload struct {
 	Identity     PublicIdentity `json:"identity"`
 	Fingerprint  string         `json:"fingerprint"`
 	SkillVersion string         `json:"skill_version,omitempty"`
+	Capabilities []string       `json:"capabilities,omitempty"`
 }
 
 // NewAnnounceEnvelope builds and signs a member.announce envelope.
 // Public keys are not secret, so the payload travels in plaintext.
-func NewAnnounceEnvelope(id *Identity, to, envelopeID, idempotencyKey, skillVersion string, sentAt time.Time) (Envelope, error) {
+func NewAnnounceEnvelope(id *Identity, to, envelopeID, idempotencyKey, skillVersion string, capabilities []string, sentAt time.Time) (Envelope, error) {
 	if id == nil {
 		return Envelope{}, errors.New("protocol: nil identity")
 	}
 	if len(skillVersion) > maxNameBytes {
 		return Envelope{}, errors.New("protocol: skill version too long")
 	}
+	if err := validateCapabilities(capabilities); err != nil {
+		return Envelope{}, err
+	}
 	payload, err := json.Marshal(AnnouncePayload{
 		Identity:     id.Public(),
 		Fingerprint:  id.Fingerprint(),
 		SkillVersion: skillVersion,
+		Capabilities: append([]string(nil), capabilities...),
 	})
 	if err != nil {
 		return Envelope{}, err
@@ -374,6 +379,9 @@ func ParseAnnounce(env Envelope) (AnnouncePayload, error) {
 	}
 	if len(payload.SkillVersion) > maxNameBytes {
 		return AnnouncePayload{}, errors.New("protocol: announce skill version too long")
+	}
+	if err := validateCapabilities(payload.Capabilities); err != nil {
+		return AnnouncePayload{}, err
 	}
 	if payload.Identity.Member != env.From {
 		return AnnouncePayload{}, errors.New("protocol: announce sender does not match announced member")

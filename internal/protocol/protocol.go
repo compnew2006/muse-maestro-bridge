@@ -202,6 +202,31 @@ func validName(s string) bool {
 	return true
 }
 
+// ValidMemberName reports whether name can be a bridge member name.
+// Member names double as mailbox member names (ADR-0005), so they
+// must fit the mailbox shape: 1..64 bytes of lowercase letters,
+// digits, and hyphens, starting with a letter or digit. A name
+// outside that shape could register but could never receive relayed
+// mail, so identity generation, invites, registration, and envelope
+// sender/recipient all enforce it up front. Envelope and task IDs
+// keep the wider validName shape (task:1 is a valid ID); only member
+// names are constrained.
+func ValidMemberName(name string) bool {
+	if name == "" || len(name) > 64 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case c == '-' && i > 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // Validate checks the envelope's shape: version, required fields,
 // known type/scope, size bounds, and encryption-field consistency.
 // It does not check the signature; use Verify or a Receiver.
@@ -210,10 +235,15 @@ func (e Envelope) Validate() error {
 		return fmt.Errorf("%w: %d", ErrUnsupportedVersion, e.Version)
 	}
 	for field, value := range map[string]string{
-		"id": e.ID, "idempotency_key": e.IdempotencyKey, "from": e.From, "to": e.To,
+		"id": e.ID, "idempotency_key": e.IdempotencyKey,
 	} {
 		if !validName(value) {
 			return fmt.Errorf("protocol: invalid %s %q", field, value)
+		}
+	}
+	for field, value := range map[string]string{"from": e.From, "to": e.To} {
+		if !ValidMemberName(value) {
+			return fmt.Errorf("protocol: invalid %s member name %q", field, value)
 		}
 	}
 	if e.TaskID != "" && !validName(e.TaskID) {

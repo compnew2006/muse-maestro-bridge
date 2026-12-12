@@ -39,3 +39,9 @@ queue.jsonl
 receipts/
 *.receipt.json
 token*.txt
+
+# Maestro runtime secrets/backups — never commit (Task 3)
+*identity*.json
+*.token
+*.db.manifest.json
+/backups/

@@ -54,6 +54,14 @@ func hashInviteSecret(secret string) [32]byte {
 	return sha256.Sum256([]byte("muse-maestro-bridge/invite/v1:" + secret))
 }
 
+// HashInviteSecret returns the stored hash form of an invite secret.
+// The persistent maestro store (Task 3) keeps only this hash; the
+// secret itself is shown once at issue and never stored or logged.
+func HashInviteSecret(secret string) []byte {
+	hash := hashInviteSecret(secret)
+	return append([]byte(nil), hash[:]...)
+}
+
 // InviteStore issues and redeems one-time invites. Redemption is
 // atomic: concurrent attempts with the same secret succeed exactly
 // once. Each member has at most one live invite; issuing a new one
@@ -75,7 +83,7 @@ func (s *InviteStore) Issue(member string, role Role, ttl time.Duration, now tim
 }
 
 func (s *InviteStore) issueFrom(random io.Reader, member string, role Role, ttl time.Duration, now time.Time) (IssuedInvite, error) {
-	if !validName(member) {
+	if !ValidMemberName(member) {
 		return IssuedInvite{}, fmt.Errorf("protocol: invalid member name %q", member)
 	}
 	if !role.Valid() {
@@ -179,7 +187,7 @@ func RestoreInviteStore(records []InviteRecord) (*InviteStore, error) {
 		if len(record.Hash) != sha256.Size {
 			return nil, errors.New("protocol: invite record hash has wrong length")
 		}
-		if !validName(record.Member) || !record.Role.Valid() {
+		if !ValidMemberName(record.Member) || !record.Role.Valid() {
 			return nil, errors.New("protocol: invite record has invalid member or role")
 		}
 		var key [32]byte

@@ -107,7 +107,7 @@ func TestGenerateIdentityRejectsBadMemberAndRole(t *testing.T) {
 
 func TestAnnounceIsSelfSignedWithFingerprint(t *testing.T) {
 	alice := mustIdentity(t, "alice", RoleWorker)
-	env, err := NewAnnounceEnvelope(alice, "maestro", "env-announce", "idem-announce", "skill-1.0.0", testTime)
+	env, err := NewAnnounceEnvelope(alice, "maestro", "env-announce", "idem-announce", "skill-1.0.0", nil, testTime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestImportIdentityRejectsRoleTamper(t *testing.T) {
 func TestParseAnnounceRejectsTrailingData(t *testing.T) {
 	alice := mustIdentity(t, "alice", RoleWorker)
 	for _, trailing := range []string{` {}`, `}`, ` garbage`} {
-		env, err := NewAnnounceEnvelope(alice, "maestro", "env-announce", "idem-announce", "skill-1", testTime)
+		env, err := NewAnnounceEnvelope(alice, "maestro", "env-announce", "idem-announce", "skill-1", nil, testTime)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -316,7 +316,7 @@ func TestParseAnnounceRejectsTrailingData(t *testing.T) {
 
 func TestJoinClaimMustMatchAnnouncement(t *testing.T) {
 	alice := mustIdentity(t, "alice", RoleWorker)
-	env, err := NewAnnounceEnvelope(alice, "maestro", "env-join", "idem-join", "skill-1", testTime)
+	env, err := NewAnnounceEnvelope(alice, "maestro", "env-join", "idem-join", "skill-1", nil, testTime)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,826 @@
+// Package store is the maestro's durable state in SQLite
+// (modernc.org/sqlite, pure Go, WAL, synchronous=FULL): the roster,
+// the durable message queue, hash-only invites, idempotency dedup,
+// the append-only hash-chained audit log with external anchors,
+// alerts, backup/restore, and retention.
+//
+// The audit log is append-only in two layers: SQLite triggers abort
+// UPDATE and (outside a retention transaction) DELETE, and every
+// entry hashes the previous entry's hash, so an attacker who edits
+// the file directly is caught by VerifyAudit — provided the owner
+// periodically anchors the chain head outside the maestro (ADR-0006:
+// the chain alone cannot catch a compromised maestro that recomputes
+// it; the external anchor is what makes tampering detectable).
+//
+// No secrets rest here: invite secrets and mailbox tokens are never
+// stored (hashes only), private keys never enter this package, and
+// audit details are refused if they carry secret-looking keys.
+package store
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+const schemaVersion = 1
+
+// Store is the maestro's SQLite state. All operations are serialized
+// through one connection and one mutex: the audit hash chain and
+// invite redemption need a single writer, and team scale makes that
+// free.
+type Store struct {
+	mu   sync.Mutex
+	db   *sql.DB
+	path string
+}
+
+// Open creates or opens the store at path (parent directory created
+// 0700, database file 0600), applies the schema, and returns it.
+// The file carries roster, queue ciphertext, and the audit log, so
+// it is owner-only like the backup copies of it.
+func Open(path string) (*Store, error) {
+	if path != ":memory:" {
+		dir := filepath.Dir(path)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("store: create directory: %w", err)
+		}
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("store: open: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db, path: path}
+	for _, pragma := range []string{
+		`PRAGMA journal_mode=WAL`,
+		`PRAGMA synchronous=FULL`,
+		`PRAGMA busy_timeout=5000`,
+		`PRAGMA foreign_keys=ON`,
+	} {
+		if _, err := db.Exec(pragma); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("store: %s: %w", pragma, err)
+		}
+	}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if path != ":memory:" {
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			// Best effort: -wal/-shm may not exist yet.
+			_ = os.Chmod(path+suffix, 0o600)
+		}
+	}
+	return s, nil
+}
+
+// Close closes the store. Queued mail and audit survive in the file.
+func (s *Store) Close() error { return s.db.Close() }
+
+// Path returns the database file path.
+func (s *Store) Path() string { return s.path }
+
+func (s *Store) migrate() error {
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS meta (
+			key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS members (
+			name TEXT PRIMARY KEY,
+			identity_role TEXT NOT NULL,
+			default_role TEXT NOT NULL,
+			current_role TEXT NOT NULL,
+			signing_public_key BLOB NOT NULL,
+			encryption_public_key BLOB NOT NULL,
+			fingerprint TEXT NOT NULL,
+			confirmed INTEGER NOT NULL DEFAULT 0,
+			revoked INTEGER NOT NULL DEFAULT 0,
+			skill_version TEXT NOT NULL DEFAULT '',
+			capabilities TEXT NOT NULL DEFAULT '[]',
+			joined_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			last_seen_at INTEGER)`,
+		`CREATE TABLE IF NOT EXISTS invites (
+			hash BLOB PRIMARY KEY,
+			member TEXT NOT NULL,
+			role TEXT NOT NULL,
+			expires_at INTEGER NOT NULL,
+			consumed_at INTEGER,
+			revoked INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE IF NOT EXISTS dedup (
+			from_member TEXT NOT NULL,
+			idempotency_key TEXT NOT NULL,
+			envelope_id TEXT NOT NULL,
+			wire_hash BLOB NOT NULL,
+			seen_at INTEGER NOT NULL,
+			PRIMARY KEY (from_member, idempotency_key))`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS dedup_envelope
+			ON dedup (from_member, envelope_id)`,
+		`CREATE TABLE IF NOT EXISTS queue (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			envelope_id TEXT NOT NULL,
+			from_member TEXT NOT NULL,
+			to_member TEXT NOT NULL,
+			type TEXT NOT NULL,
+			task_id TEXT NOT NULL DEFAULT '',
+			wire BLOB NOT NULL,
+			status TEXT NOT NULL,
+			enqueued_at INTEGER NOT NULL,
+			forwarded_at INTEGER,
+			acked_at INTEGER,
+			attempts INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT '')`,
+		`CREATE INDEX IF NOT EXISTS queue_pending
+			ON queue (to_member, acked_at, seq)`,
+		`CREATE TABLE IF NOT EXISTS audit (
+			seq INTEGER PRIMARY KEY,
+			at INTEGER NOT NULL,
+			actor TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			subject TEXT NOT NULL,
+			detail TEXT NOT NULL,
+			prev_hash BLOB NOT NULL,
+			hash BLOB NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS audit_checkpoints (
+			seq INTEGER PRIMARY KEY,
+			hash BLOB NOT NULL,
+			prev_checkpoint_seq INTEGER NOT NULL,
+			prev_checkpoint_hash BLOB NOT NULL,
+			created_at INTEGER NOT NULL,
+			reason TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS retention_guard (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			active INTEGER NOT NULL DEFAULT 0)`,
+		`INSERT OR IGNORE INTO retention_guard (id, active) VALUES (1, 0)`,
+		// Append-only, enforced in the database itself: updates
+		// never, deletes only inside a retention transaction that
+		// first records a checkpoint (see ApplyRetention).
+		`CREATE TRIGGER IF NOT EXISTS audit_no_update
+			BEFORE UPDATE ON audit
+			BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS audit_no_delete
+			BEFORE DELETE ON audit
+			WHEN NOT EXISTS (SELECT 1 FROM retention_guard WHERE id = 1 AND active = 1)
+			BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS checkpoint_no_update
+			BEFORE UPDATE ON audit_checkpoints
+			BEGIN SELECT RAISE(ABORT, 'audit checkpoints are append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS checkpoint_no_delete
+			BEFORE DELETE ON audit_checkpoints
+			BEGIN SELECT RAISE(ABORT, 'audit checkpoints are append-only'); END`,
+		`CREATE TABLE IF NOT EXISTS alerts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			kind TEXT NOT NULL,
+			member TEXT NOT NULL DEFAULT '',
+			detail TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			acknowledged_at INTEGER)`,
+		`CREATE INDEX IF NOT EXISTS alerts_open
+			ON alerts (kind, member, acknowledged_at)`,
+	}
+	for _, stmt := range statements {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("store: migrate: %w", err)
+		}
+	}
+	var version int
+	err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err := s.db.Exec(`INSERT INTO meta (key, value) VALUES ('schema_version', ?)`,
+			fmt.Sprint(schemaVersion)); err != nil {
+			return fmt.Errorf("store: migrate: %w", err)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("store: migrate: %w", err)
+	}
+	if version != schemaVersion {
+		return fmt.Errorf("store: schema version %d, this build speaks %d", version, schemaVersion)
+	}
+	return nil
+}
+
+// withTx runs fn in one immediate transaction under the store mutex.
+// fn may return a sentinel-wrapped error after writing an audit
+// entry for a rejection: callers that need the audit committed
+// despite the error use commitThenError below.
+func (s *Store) withTx(fn func(tx *sql.Tx) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.withTxLocked(fn)
+}
+
+func (s *Store) withTxLocked(fn func(tx *sql.Tx) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+// rejection carries an error whose audit entry must still commit:
+// a refused message/invite/fingerprint is itself an auditable event,
+// so the transaction commits and only then is the error returned.
+type rejection struct{ err error }
+
+func (r *rejection) Error() string { return r.err.Error() }
+func (r *rejection) Unwrap() error { return r.err }
+
+// withTxAudited is withTx for operations that audit their own
+// rejection: fn returns *rejection to commit-then-fail, any other
+// error rolls back.
+func (s *Store) withTxAudited(fn func(tx *sql.Tx) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		var rej *rejection
+		if errors.As(err, &rej) {
+			if commitErr := tx.Commit(); commitErr != nil {
+				return commitErr
+			}
+			return rej.err
+		}
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+func requireNow(now time.Time) error {
+	if now.IsZero() {
+		return errors.New("store: timestamp is required")
+	}
+	return nil
+}
+
+func nanos(t time.Time) int64 { return t.UTC().UnixNano() }
+
+func fromNanos(n int64) time.Time { return time.Unix(0, n).UTC() }
+
+func nullNanos(n sql.NullInt64) *time.Time {
+	if !n.Valid {
+		return nil
+	}
+	t := fromNanos(n.Int64)
+	return &t
+}
+
+// --- Audit log ---
+
+// AuditEntry is one append-only audit record. Detail is JSON with
+// event metadata only — never payloads, secrets, or private keys.
+type AuditEntry struct {
+	Seq      int64
+	At       time.Time
+	Actor    string
+	Kind     string
+	Subject  string
+	Detail   string
+	PrevHash []byte
+	Hash     []byte
+}
+
+// Anchor is the audit chain head at a point in time, meant to be
+// copied outside the maestro (owner chat) so later tampering with
+// the whole chain is detectable against it (ADR-0006).
+type Anchor struct {
+	Seq  int64     `json:"seq"`
+	Hash string    `json:"hash"` // hex SHA-256
+	At   time.Time `json:"at"`
+}
+
+var genesisHash = make([]byte, sha256.Size)
+
+func auditHash(seq, at int64, actor, kind, subject, detail string, prevHash []byte) []byte {
+	h := sha256.New()
+	h.Write([]byte("muse-maestro-bridge/audit/v1\n"))
+	writeField := func(b []byte) {
+		var lenBuf [8]byte
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(b)))
+		h.Write(lenBuf[:])
+		h.Write(b)
+	}
+	var numBuf [8]byte
+	binary.BigEndian.PutUint64(numBuf[:], uint64(seq))
+	writeField(numBuf[:])
+	binary.BigEndian.PutUint64(numBuf[:], uint64(at))
+	writeField(numBuf[:])
+	writeField([]byte(actor))
+	writeField([]byte(kind))
+	writeField([]byte(subject))
+	writeField([]byte(detail))
+	writeField(prevHash)
+	return h.Sum(nil)
+}
+
+// secretDetailKey matches JSON keys that look like secret material
+// ("invite_secret", "auth_token", "private_key", ...). Audit
+// details are metadata; a secret-looking key means a caller bug.
+var secretDetailKey = regexp.MustCompile(`(?i)"[^"]*(secret|token|password|private)[^"]*"\s*:`)
+
+func encodeDetail(detail any) (string, error) {
+	if detail == nil {
+		return "{}", nil
+	}
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		return "", fmt.Errorf("store: encode audit detail: %w", err)
+	}
+	if len(raw) > 4096 {
+		return "", fmt.Errorf("store: audit detail %d bytes exceeds 4096", len(raw))
+	}
+	if key := secretDetailKey.Find(raw); key != nil {
+		return "", fmt.Errorf("store: audit detail carries secret-looking key %s; secrets never enter the audit log", key)
+	}
+	return string(raw), nil
+}
+
+func validAuditField(name, value string, max int) error {
+	if value == "" || len(value) > max {
+		return fmt.Errorf("store: audit %s must be 1..%d bytes", name, max)
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("store: audit %s carries control characters", name)
+		}
+	}
+	return nil
+}
+
+// appendAuditTx appends one entry inside tx and returns it. The
+// caller holds the store mutex (via withTx), so seq allocation and
+// the hash chain are race-free.
+func appendAuditTx(tx *sql.Tx, actor, kind, subject string, detail any, now time.Time) (AuditEntry, error) {
+	if err := validAuditField("actor", actor, 128); err != nil {
+		return AuditEntry{}, err
+	}
+	if err := validAuditField("kind", kind, 64); err != nil {
+		return AuditEntry{}, err
+	}
+	if err := validAuditField("subject", subject, 256); err != nil {
+		return AuditEntry{}, err
+	}
+	if err := requireNow(now); err != nil {
+		return AuditEntry{}, err
+	}
+	detailJSON, err := encodeDetail(detail)
+	if err != nil {
+		return AuditEntry{}, err
+	}
+	var lastSeq int64
+	var lastHash []byte
+	err = tx.QueryRow(`SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1`).Scan(&lastSeq, &lastHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Empty log: continue from the latest retention checkpoint,
+		// or genesis when nothing was ever deleted.
+		err = tx.QueryRow(`SELECT seq, hash FROM audit_checkpoints ORDER BY seq DESC LIMIT 1`).Scan(&lastSeq, &lastHash)
+		if errors.Is(err, sql.ErrNoRows) {
+			lastSeq, lastHash = 0, genesisHash
+		} else if err != nil {
+			return AuditEntry{}, err
+		}
+	} else if err != nil {
+		return AuditEntry{}, err
+	}
+	entry := AuditEntry{
+		Seq: lastSeq + 1, At: now.UTC(), Actor: actor, Kind: kind,
+		Subject: subject, Detail: detailJSON, PrevHash: lastHash,
+	}
+	entry.Hash = auditHash(entry.Seq, nanos(entry.At), actor, kind, subject, detailJSON, lastHash)
+	if _, err := tx.Exec(
+		`INSERT INTO audit (seq, at, actor, kind, subject, detail, prev_hash, hash)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.Seq, nanos(entry.At), actor, kind, subject, detailJSON, entry.PrevHash, entry.Hash,
+	); err != nil {
+		return AuditEntry{}, err
+	}
+	return entry, nil
+}
+
+// AppendAudit appends one audit entry. Every message, decision, role
+// change, and override goes through here or the audited operations
+// below; detail must be metadata, never secret material.
+func (s *Store) AppendAudit(actor, kind, subject string, detail any, now time.Time) (AuditEntry, error) {
+	var entry AuditEntry
+	err := s.withTx(func(tx *sql.Tx) error {
+		var err error
+		entry, err = appendAuditTx(tx, actor, kind, subject, detail, now)
+		return err
+	})
+	return entry, err
+}
+
+// AuditEntries returns entries after afterSeq, oldest first.
+func (s *Store) AuditEntries(afterSeq int64, limit int) ([]AuditEntry, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(
+		`SELECT seq, at, actor, kind, subject, detail, prev_hash, hash
+		 FROM audit WHERE seq > ? ORDER BY seq LIMIT ?`, afterSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []AuditEntry
+	for rows.Next() {
+		var e AuditEntry
+		var at int64
+		if err := rows.Scan(&e.Seq, &at, &e.Actor, &e.Kind, &e.Subject, &e.Detail, &e.PrevHash, &e.Hash); err != nil {
+			return nil, err
+		}
+		e.At = fromNanos(at)
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
+
+// AuditHead returns the current chain head as an Anchor (genesis
+// seq 0 when the log is empty and nothing was retained away).
+func (s *Store) AuditHead() (Anchor, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.auditHeadLocked()
+}
+
+func (s *Store) auditHeadLocked() (Anchor, error) {
+	var seq, at int64
+	var hash []byte
+	err := s.db.QueryRow(`SELECT seq, at, hash FROM audit ORDER BY seq DESC LIMIT 1`).Scan(&seq, &at, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = s.db.QueryRow(`SELECT seq, created_at, hash FROM audit_checkpoints ORDER BY seq DESC LIMIT 1`).Scan(&seq, &at, &hash)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Anchor{Seq: 0, Hash: hex.EncodeToString(genesisHash)}, nil
+		}
+	}
+	if err != nil {
+		return Anchor{}, err
+	}
+	return Anchor{Seq: seq, Hash: hex.EncodeToString(hash), At: fromNanos(at)}, nil
+}
+
+// chainStart returns the (seq, hash) verification starts from: the
+// latest retention checkpoint, or genesis.
+func (s *Store) chainStartLocked() (int64, []byte, error) {
+	var seq int64
+	var hash []byte
+	err := s.db.QueryRow(`SELECT seq, hash FROM audit_checkpoints ORDER BY seq DESC LIMIT 1`).Scan(&seq, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, genesisHash, nil
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	return seq, hash, nil
+}
+
+// verifyChainLocked recomputes the chain from the latest checkpoint
+// (or genesis) through uptoSeq (0 = head), returning the hash at
+// uptoSeq. Any gap, broken link, or edited row is an error.
+func (s *Store) verifyChainLocked(uptoSeq int64) ([]byte, error) {
+	// Checkpoint linkage: each checkpoint names the previous one.
+	rows, err := s.db.Query(
+		`SELECT seq, hash, prev_checkpoint_seq, prev_checkpoint_hash
+		 FROM audit_checkpoints ORDER BY seq`)
+	if err != nil {
+		return nil, err
+	}
+	prevSeq, prevHash := int64(0), genesisHash
+	for rows.Next() {
+		var seq, prevCpSeq int64
+		var hash, prevCpHash []byte
+		if err := rows.Scan(&seq, &hash, &prevCpSeq, &prevCpHash); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if prevCpSeq != prevSeq || hex.EncodeToString(prevCpHash) != hex.EncodeToString(prevHash) {
+			rows.Close()
+			return nil, fmt.Errorf("store: audit checkpoint at seq %d does not link to previous checkpoint %d", seq, prevSeq)
+		}
+		if len(hash) != sha256.Size {
+			rows.Close()
+			return nil, fmt.Errorf("store: audit checkpoint at seq %d has malformed hash", seq)
+		}
+		prevSeq, prevHash = seq, hash
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	startSeq, startHash, err := s.chainStartLocked()
+	if err != nil {
+		return nil, err
+	}
+	if uptoSeq != 0 && uptoSeq < startSeq {
+		return nil, fmt.Errorf("store: seq %d predates retention checkpoint %d and can no longer be verified", uptoSeq, startSeq)
+	}
+	if uptoSeq == startSeq && uptoSeq != 0 {
+		return startHash, nil
+	}
+	query := `SELECT seq, at, actor, kind, subject, detail, prev_hash, hash
+		FROM audit WHERE seq > ?`
+	args := []any{startSeq}
+	if uptoSeq != 0 {
+		query += ` AND seq <= ?`
+		args = append(args, uptoSeq)
+	}
+	query += ` ORDER BY seq`
+	rows, err = s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	expectSeq, expectPrev := startSeq+1, startHash
+	var lastHash []byte
+	for rows.Next() {
+		var seq, at int64
+		var actor, kind, subject, detail string
+		var prevHash, hash []byte
+		if err := rows.Scan(&seq, &at, &actor, &kind, &subject, &detail, &prevHash, &hash); err != nil {
+			return nil, err
+		}
+		if seq != expectSeq {
+			return nil, fmt.Errorf("store: audit gap: want seq %d, found %d", expectSeq, seq)
+		}
+		if hex.EncodeToString(prevHash) != hex.EncodeToString(expectPrev) {
+			return nil, fmt.Errorf("store: audit chain broken at seq %d", seq)
+		}
+		if hex.EncodeToString(auditHash(seq, at, actor, kind, subject, detail, prevHash)) != hex.EncodeToString(hash) {
+			return nil, fmt.Errorf("store: audit entry %d hash mismatch: entry was edited", seq)
+		}
+		expectSeq++
+		expectPrev = hash
+		lastHash = hash
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if uptoSeq != 0 && expectSeq != uptoSeq+1 {
+		return nil, fmt.Errorf("store: audit head is before seq %d", uptoSeq)
+	}
+	if lastHash == nil {
+		return startHash, nil
+	}
+	return lastHash, nil
+}
+
+// VerifyAudit recomputes the whole surviving hash chain.
+func (s *Store) VerifyAudit() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.verifyChainLocked(0)
+	return err
+}
+
+// VerifyAnchor checks an externally held anchor against the chain:
+// the entry at anchor.Seq must hash to anchor.Hash, with every link
+// from the last checkpoint to it intact. An anchor older than the
+// retention checkpoint verifies only if a checkpoint sits exactly
+// at its seq.
+func (s *Store) VerifyAnchor(anchor Anchor) error {
+	want, err := hex.DecodeString(anchor.Hash)
+	if err != nil || len(want) != sha256.Size {
+		return fmt.Errorf("store: malformed anchor hash %q", anchor.Hash)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if anchor.Seq == 0 {
+		if hex.EncodeToString(want) != hex.EncodeToString(genesisHash) {
+			return errors.New("store: genesis anchor hash mismatch")
+		}
+		return nil
+	}
+	// Exact checkpoint match verifies even after retention.
+	var cpHash []byte
+	err = s.db.QueryRow(`SELECT hash FROM audit_checkpoints WHERE seq = ?`, anchor.Seq).Scan(&cpHash)
+	if err == nil {
+		if hex.EncodeToString(cpHash) != hex.EncodeToString(want) {
+			return fmt.Errorf("store: anchor at seq %d does not match retention checkpoint", anchor.Seq)
+		}
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	got, err := s.verifyChainLocked(anchor.Seq)
+	if err != nil {
+		return err
+	}
+	if hex.EncodeToString(got) != hex.EncodeToString(want) {
+		return fmt.Errorf("store: anchor mismatch at seq %d: chain was rewritten or anchor is foreign", anchor.Seq)
+	}
+	return nil
+}
+
+// RecordAnchorExport records that the current head was exported
+// outside the maestro (owner chat) and audits the export. The
+// anchor itself is not secret; its value is being held elsewhere.
+func (s *Store) RecordAnchorExport(anchor Anchor, actor string, now time.Time) error {
+	return s.withTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(
+			`INSERT INTO meta (key, value) VALUES ('last_anchor', ?)
+			 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+			fmt.Sprintf("%d:%s:%d", anchor.Seq, anchor.Hash, nanos(now))); err != nil {
+			return err
+		}
+		_, err := appendAuditTx(tx, actor, "audit.anchored", "audit",
+			map[string]any{"seq": anchor.Seq, "hash": anchor.Hash}, now)
+		return err
+	})
+}
+
+// LastAnchorExport returns the last exported anchor and when, if any.
+func (s *Store) LastAnchorExport() (Anchor, time.Time, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var value string
+	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'last_anchor'`).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Anchor{}, time.Time{}, false, nil
+	}
+	if err != nil {
+		return Anchor{}, time.Time{}, false, err
+	}
+	parts := strings.Split(value, ":")
+	if len(parts) != 3 {
+		return Anchor{}, time.Time{}, false, fmt.Errorf("store: malformed last_anchor %q", value)
+	}
+	var seq, at int64
+	if _, err := fmt.Sscan(parts[0], &seq); err != nil {
+		return Anchor{}, time.Time{}, false, err
+	}
+	if _, err := fmt.Sscan(parts[2], &at); err != nil {
+		return Anchor{}, time.Time{}, false, err
+	}
+	return Anchor{Seq: seq, Hash: parts[1]}, fromNanos(at), true, nil
+}
+
+// --- Alerts ---
+
+// Alert is a persisted owner-facing alert (member absence, queue
+// depth, backup failure, anchor due). The maestro agent surfaces
+// unacknowledged alerts in the owner chat; the store keeps them so
+// an alert raised while nobody watched is not lost.
+type Alert struct {
+	ID             int64
+	Kind           string
+	Member         string
+	Detail         string
+	CreatedAt      time.Time
+	AcknowledgedAt *time.Time
+}
+
+// RaiseAlert persists an alert unless an unacknowledged alert of the
+// same kind+member was raised within renotify (renotify 0 = any
+// unacknowledged alert suppresses). Returns the alert and whether
+// it was newly raised (callers notify the owner only then).
+func (s *Store) RaiseAlert(kind, member, detail string, now time.Time, renotify time.Duration) (Alert, bool, error) {
+	if err := requireNow(now); err != nil {
+		return Alert{}, false, err
+	}
+	if len(detail) > 1024 {
+		detail = detail[:1024]
+	}
+	var alert Alert
+	raised := false
+	err := s.withTx(func(tx *sql.Tx) error {
+		var id, created int64
+		var existingDetail string
+		query := `SELECT id, detail, created_at FROM alerts
+			WHERE kind = ? AND member = ? AND acknowledged_at IS NULL`
+		args := []any{kind, member}
+		if renotify > 0 {
+			query += ` AND created_at > ?`
+			args = append(args, nanos(now.Add(-renotify)))
+		}
+		query += ` ORDER BY id DESC LIMIT 1`
+		err := tx.QueryRow(query, args...).Scan(&id, &existingDetail, &created)
+		if err == nil {
+			alert = Alert{ID: id, Kind: kind, Member: member, Detail: existingDetail, CreatedAt: fromNanos(created)}
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		res, err := tx.Exec(
+			`INSERT INTO alerts (kind, member, detail, created_at) VALUES (?, ?, ?, ?)`,
+			kind, member, detail, nanos(now))
+		if err != nil {
+			return err
+		}
+		id, err = res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		alert = Alert{ID: id, Kind: kind, Member: member, Detail: detail, CreatedAt: now.UTC()}
+		raised = true
+		subject := member
+		if subject == "" {
+			subject = kind
+		}
+		_, err = appendAuditTx(tx, "maestro", "alert.raised", subject,
+			map[string]any{"alert_kind": kind, "detail": detail}, now)
+		return err
+	})
+	return alert, raised, err
+}
+
+// ListAlerts returns alerts oldest first, optionally only
+// unacknowledged ones.
+func (s *Store) ListAlerts(unackedOnly bool) ([]Alert, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	query := `SELECT id, kind, member, detail, created_at, acknowledged_at FROM alerts`
+	if unackedOnly {
+		query += ` WHERE acknowledged_at IS NULL`
+	}
+	query += ` ORDER BY id`
+	rows, err := s.db.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var alerts []Alert
+	for rows.Next() {
+		var a Alert
+		var created int64
+		var acked sql.NullInt64
+		if err := rows.Scan(&a.ID, &a.Kind, &a.Member, &a.Detail, &created, &acked); err != nil {
+			return nil, err
+		}
+		a.CreatedAt = fromNanos(created)
+		a.AcknowledgedAt = nullNanos(acked)
+		alerts = append(alerts, a)
+	}
+	return alerts, rows.Err()
+}
+
+// AckAlert acknowledges one alert (owner/maestro saw it).
+func (s *Store) AckAlert(id int64, actor string, now time.Time) error {
+	return s.withTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(
+			`UPDATE alerts SET acknowledged_at = ? WHERE id = ? AND acknowledged_at IS NULL`,
+			nanos(now), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("store: alert %d not found or already acknowledged", id)
+		}
+		_, err = appendAuditTx(tx, actor, "alert.acknowledged", fmt.Sprint(id), nil, now)
+		return err
+	})
+}
+
+// ClearAlerts auto-acknowledges open alerts of a kind+member when
+// the condition resolved (member seen again, queue drained).
+func (s *Store) ClearAlerts(kind, member string, now time.Time) (int, error) {
+	cleared := 0
+	err := s.withTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(
+			`UPDATE alerts SET acknowledged_at = ?
+			 WHERE kind = ? AND member = ? AND acknowledged_at IS NULL`,
+			nanos(now), kind, member)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		cleared = int(n)
+		if cleared == 0 {
+			return nil
+		}
+		subject := member
+		if subject == "" {
+			subject = kind
+		}
+		_, err = appendAuditTx(tx, "maestro", "alert.cleared", subject,
+			map[string]any{"alert_kind": kind, "count": cleared}, now)
+		return err
+	})
+	return cleared, err
+}
