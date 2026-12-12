@@ -306,11 +306,25 @@ func eligibleMemberTx(tx *sql.Tx, name string, sensitivity task.Sensitivity, req
 	return member, nil
 }
 
-func runningTaskForTx(tx *sql.Tx, member, excludeTaskID string) (string, bool, error) {
+// occupyingPredicate matches the tasks that occupy a member: the
+// one running task, a task stuck from running (it may still revive
+// to running on progress), and a never-auto-retry task whose
+// outcome is unknown (its attempt may still be live). Assigned and
+// stuck-from-assigned tasks do not occupy: the member never
+// accepted them. Args: running, outcome_unknown, stuck, running.
+const occupyingPredicate = `(state = ? OR state = ? OR (state = ? AND stuck_from = ?))`
+
+func occupyingArgs() []any {
+	return []any{string(TaskRunning), string(TaskOutcomeUnknown),
+		string(TaskStuck), string(TaskRunning)}
+}
+
+func occupyingTaskForTx(tx *sql.Tx, member, excludeTaskID string) (string, bool, error) {
 	var id string
 	err := tx.QueryRow(
-		`SELECT task_id FROM tasks WHERE assignee = ? AND state = ? AND task_id != ? LIMIT 1`,
-		member, string(TaskRunning), excludeTaskID).Scan(&id)
+		`SELECT task_id FROM tasks WHERE assignee = ? AND task_id != ? AND `+
+			occupyingPredicate+` LIMIT 1`,
+		append([]any{member, excludeTaskID}, occupyingArgs()...)...).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -485,10 +499,10 @@ func applyAcceptTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 				"next_state": string(t.State)}, now)
 		return outcome, err
 	}
-	// One running task per member in v1, enforced here at the
-	// record — dispatch and skill agreement are conveniences, this
-	// is the gate.
-	if busyID, busy, err := runningTaskForTx(tx, env.From, t.ID); err != nil {
+	// One occupying task per member in v1 (running, stuck from
+	// running, or outcome_unknown), enforced here at the record —
+	// dispatch and skill agreement are conveniences, this is the gate.
+	if busyID, busy, err := occupyingTaskForTx(tx, env.From, t.ID); err != nil {
 		return outcome, err
 	} else if busy {
 		_ = busyID
@@ -528,6 +542,15 @@ func applyProgressTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now 
 	case TaskStuck:
 		if t.StuckFrom != TaskRunning {
 			return refuse("wrong_state")
+		}
+		// Revival must not produce a second occupying task: if
+		// another task already occupies the member (e.g. a record
+		// written before stuck-from-running counted as occupying),
+		// the progress is refused and recorded, task stays stuck.
+		if _, busy, err := occupyingTaskForTx(tx, env.From, t.ID); err != nil {
+			return outcome, err
+		} else if busy {
+			return refuse("member_busy")
 		}
 		// Progress proves life: the stuck escalation clears.
 		t.State = TaskRunning
@@ -569,7 +592,11 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now ti
 	auditKind := "task.result_rejected"
 	if found {
 		switch {
-		case env.From == t.Assignee && (t.State == TaskRunning || t.State == TaskStuck):
+		case env.From == t.Assignee && (t.State == TaskRunning ||
+			(t.State == TaskStuck && t.StuckFrom == TaskRunning)):
+			// Only work the member actually accepted and ran (or
+			// was running when it went stuck) yields the pending
+			// result.
 			disposition = ResultPendingReview
 			auditKind = "task.result"
 			t.State = TaskAwaitingReview
@@ -577,6 +604,10 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now ti
 			t.StuckAt = nil
 			t.StuckReason = ""
 			t.StuckFrom = ""
+		case env.From == t.Assignee && (t.State == TaskAssigned || t.State == TaskStuck):
+			// Result before accept (assigned, or stuck from
+			// assigned): rejected and recorded below, never the
+			// pending result and never merely late.
 		case env.From == t.Assignee && t.State == TaskOutcomeUnknown:
 			// The result itself is evidence the attempt happened:
 			// the unknown outcome resolves and the result goes to
@@ -842,8 +873,9 @@ func (s *Store) MarkStuck(taskID, reason string, now time.Time) (Task, bool, err
 // AvailableMembers lists who an available-queue task may dispatch
 // to right now: candidate (or any member), unrevoked, not the
 // maestro, not excluded by an earlier decline, confirmed for
-// sensitive work, seen within seenWithin, and not already running
-// a task. Most recently seen first, then name — deterministic.
+// sensitive work, seen within seenWithin, and not already occupied
+// by a task (running, stuck from running, or outcome_unknown).
+// Most recently seen first, then name — deterministic.
 func (s *Store) AvailableMembers(t Task, now time.Time, seenWithin time.Duration) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -885,13 +917,13 @@ func (s *Store) AvailableMembers(t Task, now time.Time, seenWithin time.Duration
 		if member.LastSeenAt == nil || now.Sub(*member.LastSeenAt) > seenWithin {
 			continue
 		}
-		var running int
+		var occupying int
 		if err := s.db.QueryRow(
-			`SELECT COUNT(*) FROM tasks WHERE assignee = ? AND state = ?`,
-			member.Name, string(TaskRunning)).Scan(&running); err != nil {
+			`SELECT COUNT(*) FROM tasks WHERE assignee = ? AND `+occupyingPredicate,
+			append([]any{member.Name}, occupyingArgs()...)...).Scan(&occupying); err != nil {
 			return nil, err
 		}
-		if running > 0 {
+		if occupying > 0 {
 			continue
 		}
 		eligible = append(eligible, candidate{member.Name, *member.LastSeenAt})
@@ -1016,6 +1048,8 @@ func (s *Store) DispatchTask(taskID, member string, now time.Time) (Task, bool, 
 
 // ResumeTask returns a stuck task to its pre-stuck state with the
 // relevant clock reset — the maestro checked, the member is on it.
+// Resuming into running refuses while another task occupies the
+// member, so resume can never create a second occupying task.
 func (s *Store) ResumeTask(taskID, actor, reason string, now time.Time) (Task, error) {
 	if err := requireNow(now); err != nil {
 		return Task{}, err
@@ -1039,6 +1073,15 @@ func (s *Store) ResumeTask(taskID, actor, reason string, now time.Time) (Task, e
 		if t.State != TaskStuck {
 			return &rejection{fmt.Errorf("%w: task %s is %s, not stuck",
 				ErrTaskTransition, taskID, t.State)}
+		}
+		if t.StuckFrom == TaskRunning {
+			if busyID, busy, err := occupyingTaskForTx(tx, t.Assignee, t.ID); err != nil {
+				return err
+			} else if busy {
+				return &rejection{fmt.Errorf(
+					"%w: task %s cannot resume to running; member %s already occupied by task %s",
+					ErrTaskTransition, taskID, t.Assignee, busyID)}
+			}
 		}
 		nowUTC := now.UTC()
 		t.State = t.StuckFrom

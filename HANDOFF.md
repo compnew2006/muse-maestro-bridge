@@ -1193,3 +1193,14 @@ ok  (الخمسة)
 task-assign لعضو مجهول مرفوض مرئيًا → task-check-stuck لا عالق
 → audit-verify سليم
 ```
+
+إصلاح مراجعة PR #11 (2026-12-13): إشغال العضو صار running +
+عالقة من الجريان + outcome_unknown في قبول مهمة وفي
+`AvailableMembers` (مسندة/عالقة من الإسناد لا تُشغل)، مع حارس
+`member_busy` في إحياء التقدم وحارس انتقال في `ResumeTask` نحو
+running فلا ينتج أيٌّ منهما مهمة مُشغلة ثانية ولو وُجد سجل قديم.
+النتيجة المعلقة فقط من running/عالقة من الجريان (وoutcome_unknown
+بالدليل كما هي)؛ من assigned/عالقة من الإسناد `rejected` مسجلة.
+4 اختبارات انحدار جديدة شوهدت حمراء أولًا ثم خضراء (127 اختبارًا):
+build/vet ناجحان، `go test ./... -count=1` الحزم العشر ok،
+و`-race` على task/store/maestro/client/cmd-maestro الخمسة ok.
