@@ -307,6 +307,7 @@ type AnnouncePayload struct {
 	Identity     PublicIdentity `json:"identity"`
 	Fingerprint  string         `json:"fingerprint"`
 	SkillVersion string         `json:"skill_version,omitempty"`
+	Capabilities []string       `json:"capabilities,omitempty"`
 }
 
 // NewAnnounceEnvelope builds and signs a member.announce envelope.
@@ -374,6 +375,9 @@ func ParseAnnounce(env Envelope) (AnnouncePayload, error) {
 	}
 	if len(payload.SkillVersion) > maxNameBytes {
 		return AnnouncePayload{}, errors.New("protocol: announce skill version too long")
+	}
+	if err := validateCapabilities(payload.Capabilities); err != nil {
+		return AnnouncePayload{}, err
 	}
 	if payload.Identity.Member != env.From {
 		return AnnouncePayload{}, errors.New("protocol: announce sender does not match announced member")
