@@ -110,8 +110,8 @@ small interface, behaviour hidden behind it, tested through that interface.
 
 - [x] Write threat model: assets, attackers (foreign message, compromised member, prompt injection via task/file/memory answer, stolen invite), and mitigations mapped to tasks
   - Done 2026-12-12: `docs/threat-model.md` (also covers the owner-owned mailbox seeing plaintext today, compromised maestro, duplicate execution, audit-log leakage; explicit skill-agreement vs technical-guarantee list).
-- [ ] Decide and record trust root + owner-override authentication in ADR-0006; owner confirms the sensitive-action list here, not later
-  - Trust root + owner-override authentication decided and recorded in `docs/adr/0006-trust-root.md` 2026-12-12. Sensitive-action list and who classifies: written there as a proposal marked «مقترح بانتظار قرار المالك» — this box stays open until the owner confirms.
+- [x] Decide and record trust root + owner-override authentication in ADR-0006; owner confirms the sensitive-action list here, not later
+  - Trust root + owner-override authentication decided and recorded in `docs/adr/0006-trust-root.md` 2026-12-12. Sensitive-action list and who classifies: **approved by the owner as written, 2026-12-12 23:39** — decision gate closed, list unchanged.
 - [x] Commit
 
 ### Task 2: Protocol envelope, identity, and invites
@@ -120,9 +120,11 @@ small interface, behaviour hidden behind it, tested through that interface.
 **Files:** Create `internal/protocol/` (+ tests)
 **Interfaces:** Produces `Envelope{ID, IdempotencyKey, From, To, Type, TaskID, Scope, Payload, SentAt}`, message types from the spec (`task.assign`, `task.accept`, `task.progress`, `task.result`, `review.request`, `review.verdict`, `memory.ask`, `memory.answer`, `memory.refuse`, `escalate`, `owner.override`, `member.announce`, `heartbeat`), member identity, one-time short-lived invites, message signing/verification.
 
-- [ ] Failing tests: envelope round-trip, duplicate idempotency key detected, expired/reused invite rejected, unsigned/foreign message rejected
-- [ ] Implement to green; `go test ./internal/protocol/...`
-- [ ] Commit
+- [x] Failing tests: envelope round-trip, duplicate idempotency key detected, expired/reused invite rejected, unsigned/foreign message rejected
+  - Done 2026-12-12 (TDD, tests written first and observed red): `internal/protocol/{protocol,identity,invite}_test.go` — round-trip/version, all 13 message types, shape validation, strict decode, unsigned/tampered/foreign/revoked rejection, sealed-payload encryption, idempotency duplicate/conflict/per-sender, concurrent exactly-once accept and invite redemption, fingerprint covering both keys, announce, rotation, registry confirmation/revocation, invite expiry/revoke/reissue/hash-only snapshot.
+- [x] Implement to green; `go test ./internal/protocol/...`
+  - Done 2026-12-12: `internal/protocol/` stdlib-only — `Envelope` with `Version` (protocol v1, other versions rejected), Ed25519 signing over a canonical length-prefixed form, X25519 + HKDF-SHA256 + AES-256-GCM payload sealing to the recipient (metadata as associated data), member identity with separate signing/encryption keys and owner-confirmable fingerprint, self-signed `member.announce`, old-key-signed rotation, registry with pending-confirmation and revocation, one-time hash-only invites (TTL ≤ 24h, atomic redemption), and a `Receiver` gate that verifies before recording idempotency keys. Evidence in HANDOFF.md.
+- [x] Commit
 
 ### Task 3: Maestro service — roster, durable queue, audit
 
@@ -192,7 +194,7 @@ small interface, behaviour hidden behind it, tested through that interface.
 
 **Blocked by:** Tasks 7, 8
 **Files:** Modify `internal/maestro/`, `internal/client/`, skill (+ tests)
-**Interfaces:** Produces `owner.override` handling (pause on conflict, logged, maestro notified immediately, resume only on owner/maestro decision) and approval gates: money, passwords, deletion, external send/publish, settings changes wait for owner even while he sleeps; everything else the maestro approves alone. **Decision gate:** owner confirms the sensitive list and who classifies sensitivity before this task starts.
+**Interfaces:** Produces `owner.override` handling (pause on conflict, logged, maestro notified immediately, resume only on owner/maestro decision) and approval gates: money, passwords, deletion, external send/publish, settings changes wait for owner even while he sleeps; everything else the maestro approves alone. **Decision gate:** ~~owner confirms the sensitive list and who classifies sensitivity before this task starts~~ — closed: owner approved the ADR-0006 list as written, 2026-12-12 23:39.
 
 - [ ] Failing tests: override pauses in-flight task, stale-plan continuation rejected, sensitive task blocks awaiting owner, normal task proceeds unattended
 - [ ] Implement; tests green
@@ -245,7 +247,7 @@ Before Tasks 10–12 deepen anything, the Task 0–9 slice (assign → execute �
 
 ## Owner decision gates inside the plan (not blockers to starting)
 
-1. Sensitive-action list + who classifies sensitivity (at Task 1B, before protocol work).
+1. ~~Sensitive-action list + who classifies sensitivity (at Task 1B, before protocol work)~~ — decided: owner approved the ADR-0006 list as written, 2026-12-12 23:39.
 2. Memory exclusions and audit retention (before Task 6 hardens).
 3. Files: transfer vs reference, max size, canonical copy home (before Task 10).
 4. Which account is maestro / workers / reviewers, and member names (before Task 13; two accounts suffice until then).
