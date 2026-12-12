@@ -27,7 +27,7 @@
 - دعوة صندوق البريد (لمرة واحدة): `{{MAILBOX_INVITE: أو «مستهلكة»}}`
 - دعوة بروتوكول الجسر (لمرة واحدة): `{{PROTOCOL_INVITE: أو «مستهلكة»}}`
 - ساعات الهدوء وحدود الحمل: `{{QUIET_AND_CAPS: مثال quiet 23:00-07:00 Africa/Cairo, max-pending 10 — أو «الافتراضي»}}`
-- نسخة المهارة المطلوبة: `muse-bridge/1.0.0` (ما لم يكتب المالك غيرها: `{{SKILL_VERSION}}`)
+- نسخة المهارة المطلوبة: `muse-bridge/1.1.0` (ما لم يكتب المالك غيرها: `{{SKILL_VERSION}}`)
 
 ## دورك وحدودك أولًا
 
@@ -107,13 +107,13 @@
      --mailbox-url {{MAILBOX_URL}} \
      --member {{MEMBER_NAME}} \
      --role {{ROLE}} \
-     --skill muse-bridge/1.0.0 \
+     --skill muse-bridge/1.1.0 \
      --capabilities "{{CAPABILITIES}}" \
      --maestro-identity-file ~/.muse-bridge/maestro-public-identity.json \
      --maestro-fingerprint {{MAESTRO_FINGERPRINT}}
    ```
 
-   إن كتب المالك نسخة مهارة غير `muse-bridge/1.0.0` ضعها في
+   إن كتب المالك نسخة مهارة غير `muse-bridge/1.1.0` ضعها في
    `--skill` بدلها، وإن ترك القدرات فارغة اترك `--capabilities ""`
    كما هي. ساعات الهدوء وحدود الحمل من بيانات التثبيت: إن حدّدها
    المالك أضف `--quiet-start <HH:MM>` و`--quiet-end <HH:MM>`
@@ -127,7 +127,7 @@
    توقف وبلّغ المالك، لا «تصلّح» البصمة من عندك. إن وجدت هوية
    وقاعدة قائمتان فلا تعيد init ولا تحذفهما ولا تولّد هوية
    جديدة؛ حدّث النسخة/الإعداد فقط عند الحاجة بـ`client config`
-   (مثل `--skill muse-bridge/1.0.0`). تحقق أن الاسم والدور
+   (مثل `--skill muse-bridge/1.1.0`). تحقق أن الاسم والدور
    والبصمة المثبّتة تطابق بيانات التثبيت؛ عدم التطابق عائق
    يُبلَّغ لا يُصلَح بالحذف.
 6. **بصمتك أنت:** يطبعها `client init` و`client status`. سلّمها

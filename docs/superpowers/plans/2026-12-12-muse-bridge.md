@@ -174,11 +174,11 @@ small interface, behaviour hidden behind it, tested through that interface.
 **Files:** Create `internal/memory/` (+ tests)
 **Interfaces:** Consumes protocol `memory.*`. Produces the minimal RoMem-lite first: ask/answer/refuse with sourced, dated, confidence-labelled scoped answers and a handoff/review trace log at the maestro. The full trace graph + insight distillation is built only after measuring that scoped answers are actually reused and improve results in live work; the paper's benchmark setting differs from one owner's accounts, so transfer is measured, not assumed.
 
-- [ ] Failing tests: answer never contains raw record payload, scope enforced (pairwise insight invisible to third member), refusal path, every ask/answer logged as a trace
-- [ ] Implement; tests green
-- [ ] First proof test (owner's chosen): memory question between two accounts, structured answer back, logged at maestro
-- [ ] Instrument reuse: count scoped answers cited in later tasks vs ignored; report before building insight distillation
-- [ ] Commit
+- [x] Failing tests: answer never contains raw record payload, scope enforced (pairwise insight invisible to third member), refusal path, every ask/answer logged as a trace
+- [x] Implement; tests green
+- [x] First proof test (owner's chosen): memory question between two accounts, structured answer back, logged at maestro — proven locally end to end (maestro service + traces + reuse); the live two-account run stays with the owner's second-account check
+- [x] Instrument reuse: count scoped answers cited in later tasks vs ignored; report before building insight distillation
+- [x] Commit
 
 ### Task 7: Task assignment lifecycle
 

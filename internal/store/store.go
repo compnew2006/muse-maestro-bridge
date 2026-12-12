@@ -35,7 +35,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+// Schema v2 adds the collaboration-trace log (Task 6, RoMem-lite).
+// Opening a v1 database migrates it in place: the DDL below is
+// idempotent, so the new table and triggers appear and the version
+// stamp advances; no v1 data is touched.
+const schemaVersion = 2
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -190,6 +194,29 @@ func (s *Store) migrate() error {
 			acknowledged_at INTEGER)`,
 		`CREATE INDEX IF NOT EXISTS alerts_open
 			ON alerts (kind, member, acknowledged_at)`,
+		// Collaboration traces (RoMem-lite): metadata-only edges
+		// for memory exchanges and handoff/review, plus reuse
+		// citations. Append-only like the audit log; retention
+		// deletes expired traces only, inside its guard.
+		`CREATE TABLE IF NOT EXISTS traces (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			at INTEGER NOT NULL,
+			kind TEXT NOT NULL,
+			from_member TEXT NOT NULL,
+			to_member TEXT NOT NULL DEFAULT '',
+			envelope_id TEXT NOT NULL,
+			task_id TEXT NOT NULL DEFAULT '',
+			scope TEXT NOT NULL DEFAULT '',
+			ref_envelope_id TEXT NOT NULL DEFAULT '')`,
+		`CREATE INDEX IF NOT EXISTS traces_kind
+			ON traces (kind, envelope_id)`,
+		`CREATE TRIGGER IF NOT EXISTS traces_no_update
+			BEFORE UPDATE ON traces
+			BEGIN SELECT RAISE(ABORT, 'trace log is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS traces_no_delete
+			BEFORE DELETE ON traces
+			WHEN NOT EXISTS (SELECT 1 FROM retention_guard WHERE id = 1 AND active = 1)
+			BEGIN SELECT RAISE(ABORT, 'trace log is append-only'); END`,
 	}
 	for _, stmt := range statements {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -208,8 +235,16 @@ func (s *Store) migrate() error {
 	if err != nil {
 		return fmt.Errorf("store: migrate: %w", err)
 	}
-	if version != schemaVersion {
+	if version > schemaVersion {
 		return fmt.Errorf("store: schema version %d, this build speaks %d", version, schemaVersion)
+	}
+	if version < schemaVersion {
+		// The idempotent DDL above already applied the newer
+		// tables/triggers; stamp the migrated version.
+		if _, err := s.db.Exec(`UPDATE meta SET value = ? WHERE key = 'schema_version'`,
+			fmt.Sprint(schemaVersion)); err != nil {
+			return fmt.Errorf("store: migrate: %w", err)
+		}
 	}
 	return nil
 }
