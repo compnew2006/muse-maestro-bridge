@@ -93,12 +93,12 @@ small interface, behaviour hidden behind it, tested through that interface.
   - Local part done 2026-12-12: usedhonda studied (its wake hook is assumed on the runtime, not supplied by the repo; offline tests only). Candidates ranked in `prototype/wake/NOTES.md`; most promising = official Muse hook polling a durable local queue every 5s. No live Muse wake claimed.
 - [x] Build the smallest throwaway prototype for the most promising mechanism: external trigger → member Muse wakes → writes a visible receipt
   - Local part done 2026-12-12: `prototype/wake/` (Go stdlib) — one-time-token HTTP intake → durable queue → polling watcher writes a visible receipt with send→receipt latency; restart/idempotency tested. The watcher is a measurement stand-in; a live member Muse waking is NOT yet proven (see open boxes below).
-- [ ] Prove inbound transport in the same spike: second account connects to the maestro service, authenticates, exchanges one message each way; record address stability, TLS, and what happens on maestro restart
-  - OPEN — waits for the owner's second account. Local loopback + one-time-token auth proven only; exact live steps listed in ADR-0005.
-- [ ] Run it against the owner's second account; record latency and failure modes
-  - OPEN — waits for the owner's second account. Exact live steps (wake latency, failure modes) listed in ADR-0003.
+- [x] Prove inbound transport in the same spike: second account connects to the maestro service, authenticates, exchanges one message each way; record address stability, TLS, and what happens on maestro restart
+  - CLOSED LIVE 2026-12-12: owner-owned Cloudflare Worker mailbox (ADR-0005). member-b joined with one-time invite, invite reuse 401, two-way exchange with ack/duplicate/unauthenticated-refusal proven both sides. Cloudflare Tunnel candidate was egress-blocked; mailbox is the accepted transport.
+- [x] Run it against the owner's second account; record latency and failure modes
+  - CLOSED LIVE 2026-12-12: gate-wake-1 created 23:27:40.003 Cairo, queued at member-b 23:27:44.295, woken agent turn started 23:27:55.470 (15.467s), reply detected at maestro 23:28:33.153 and acked; gate-wake-2 handled in same wake turn. Durability note: member client is a background process, not systemd (proxy env), so VM-replacement survival is open for Task 4/13.
 - [x] Capture verdicts in `docs/adr/0003-wake-mechanism.md` and `docs/adr/0005-transport.md`; if either gate fails, STOP and return to design before any further building
-  - Local verdicts captured 2026-12-12 as explicitly partial; the final gate verdict stays OPEN until the two boxes above run live. STOP rule unchanged.
+  - Final verdict captured 2026-12-12: double gate CLOSED live; ADR-0003/0005 updated with evidence, timings, and the client-durability note.
 - [x] Commit prototype to a throwaway branch; main keeps only the ADR
   - Prototype committed on branch `task1-double-gate-local` with a PR to main per owner GitHub/PR rules (2026-12-12); it is marked throwaway and is to be removed once the gate verdict lands, leaving the ADRs as the durable record.
 
