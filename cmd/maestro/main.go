@@ -1,0 +1,761 @@
+// Command maestro is the maestro service binary: init, roster and
+// invite administration, queue/alert inspection, audit anchor and
+// verification, backup/restore, retention, one-shot mailbox poll,
+// and the long-running serve loop.
+//
+// Secrets never pass through flags or the database: the maestro
+// identity lives in a 0600 file outside the repo, the mailbox token
+// comes from MAESTRO_MAILBOX_TOKEN, and invite secrets are printed
+// exactly once for the owner to hand over. Local CLI access is the
+// trusted operator surface (actor "owner" in the audit log).
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"muse-maestro-bridge/internal/maestro"
+	"muse-maestro-bridge/internal/protocol"
+	"muse-maestro-bridge/internal/store"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(runContext(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
+}
+
+const usage = `usage: maestro <command> [flags]
+
+  init          create identity + database, register the maestro
+  invite        issue a one-time join invite (printed once)
+  members       list the roster
+  confirm       confirm a member fingerprint (owner channel)
+  role          change a member role (reason required, audited)
+  revoke        revoke a member identity (reason required, audited)
+  send          seal and queue/route a maestro envelope
+  queue         show unacknowledged queued mail
+  alerts        show open alerts        ack-alert  acknowledge one
+  anchor        print + record the audit chain head for the owner chat
+  audit-verify  verify the audit hash chain (optionally vs an anchor)
+  backup        write a verified backup + manifest
+  restore       restore a backup into a clean directory
+  retention     delete expired records (zero days = keep forever)
+  join-mailbox  redeem a mailbox invite, token to a 0600 file
+  health        check the mailbox relay
+  poll          one mailbox poll + forward + alert check
+  serve         run the service loop until interrupted
+
+common flags: --db (env MAESTRO_DB), --identity (env MAESTRO_IDENTITY),
+--mailbox-url (env MAESTRO_MAILBOX_URL); token env MAESTRO_MAILBOX_TOKEN.
+`
+
+type cliEnv struct {
+	ctx    context.Context
+	stdout io.Writer
+	stderr io.Writer
+	getenv func(string) string
+}
+
+func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	c := &cliEnv{ctx: ctx, stdout: stdout, stderr: stderr, getenv: getenv}
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	commands := map[string]func([]string) error{
+		"init": c.cmdInit, "invite": c.cmdInvite, "members": c.cmdMembers,
+		"confirm": c.cmdConfirm, "role": c.cmdRole, "revoke": c.cmdRevoke,
+		"send": c.cmdSend, "queue": c.cmdQueue, "alerts": c.cmdAlerts,
+		"ack-alert": c.cmdAckAlert, "anchor": c.cmdAnchor,
+		"audit-verify": c.cmdAuditVerify, "backup": c.cmdBackup,
+		"restore": c.cmdRestore, "retention": c.cmdRetention,
+		"join-mailbox": c.cmdJoinMailbox, "health": c.cmdHealth,
+		"poll": c.cmdPoll, "serve": c.cmdServe,
+	}
+	fn, ok := commands[args[0]]
+	if !ok {
+		fmt.Fprintf(stderr, "unknown command %q\n%s", args[0], usage)
+		return 2
+	}
+	if err := fn(args[1:]); err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	return 0
+}
+
+func (c *cliEnv) flags(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(c.stderr)
+	return fs
+}
+
+func (c *cliEnv) dbFlag(fs *flag.FlagSet) *string {
+	return fs.String("db", c.getenv("MAESTRO_DB"), "maestro database path")
+}
+
+func (c *cliEnv) identityFlag(fs *flag.FlagSet) *string {
+	return fs.String("identity", c.getenv("MAESTRO_IDENTITY"), "maestro identity file (0600, outside repo)")
+}
+
+func (c *cliEnv) mailboxFlag(fs *flag.FlagSet) *string {
+	return fs.String("mailbox-url", c.getenv("MAESTRO_MAILBOX_URL"), "mailbox relay base URL")
+}
+
+func (c *cliEnv) openStore(path string) (*store.Store, error) {
+	if path == "" {
+		return nil, fmt.Errorf("--db or MAESTRO_DB is required")
+	}
+	return store.Open(path)
+}
+
+func loadIdentity(path string) (*protocol.Identity, error) {
+	if path == "" {
+		return nil, fmt.Errorf("--identity or MAESTRO_IDENTITY is required")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("identity file %s is group/world accessible (%v); chmod 600 it", path, info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return protocol.ImportIdentity(raw)
+}
+
+// mailboxClient builds the relay client, or nil when no URL is
+// configured (local-only operation; mail queues durably).
+func (c *cliEnv) mailboxClient(url, member string) *maestro.MailboxClient {
+	if url == "" {
+		return nil
+	}
+	return &maestro.MailboxClient{
+		BaseURL: url, Member: member, Token: c.getenv("MAESTRO_MAILBOX_TOKEN"),
+	}
+}
+
+func (c *cliEnv) service(dbPath, identityPath, mailboxURL string, cfg maestro.Config) (*maestro.Service, *store.Store, error) {
+	st, err := c.openStore(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	identity, err := loadIdentity(identityPath)
+	if err != nil {
+		st.Close()
+		return nil, nil, err
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.NewTextHandler(c.stderr, nil))
+	}
+	sink := maestro.AlertSinkFunc(func(_ context.Context, alert store.Alert) error {
+		fmt.Fprintf(c.stderr, "ALERT %s %s: %s\n", alert.Kind, alert.Member, alert.Detail)
+		return nil
+	})
+	svc, err := maestro.NewService(st, identity, c.mailboxClient(mailboxURL, identity.Member()), cfg, sink)
+	if err != nil {
+		st.Close()
+		return nil, nil, err
+	}
+	return svc, st, nil
+}
+
+func (c *cliEnv) cmdInit(args []string) error {
+	fs := c.flags("init")
+	dbPath := c.dbFlag(fs)
+	identityPath := c.identityFlag(fs)
+	name := fs.String("name", "maestro", "maestro member name")
+	skill := fs.String("skill", "", "installed skill version")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *dbPath == "" || *identityPath == "" {
+		return fmt.Errorf("init requires --db and --identity")
+	}
+	if _, err := os.Stat(*identityPath); err == nil {
+		return fmt.Errorf("identity file %s already exists; refusing to overwrite", *identityPath)
+	}
+	identity, err := protocol.GenerateIdentity(*name, protocol.RoleMaestro)
+	if err != nil {
+		return err
+	}
+	exported, err := identity.ExportPrivate()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(*identityPath), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(*identityPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(exported); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	now := time.Now().UTC()
+	if _, err := st.RegisterMember(identity.Public(), *skill, nil, "owner", now); err != nil {
+		return err
+	}
+	// The owner installs the maestro and reads this fingerprint in
+	// the install chat: that channel is the confirmation (ADR-0006).
+	if err := st.ConfirmFingerprint(*name, identity.Fingerprint(), "owner", now); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "maestro %s initialized\nfingerprint: %s\nidentity: %s (0600, keep outside the repo)\ndatabase: %s\n",
+		*name, identity.Fingerprint(), *identityPath, *dbPath)
+	fmt.Fprintln(c.stdout, "pin this fingerprint in the client install prompt")
+	return nil
+}
+
+func (c *cliEnv) cmdInvite(args []string) error {
+	fs := c.flags("invite")
+	dbPath := c.dbFlag(fs)
+	member := fs.String("member", "", "member name the invite is bound to")
+	role := fs.String("role", "worker", "role the invite grants")
+	ttl := fs.Duration("ttl", 4*time.Hour, "invite lifetime (max 24h)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *member == "" {
+		return fmt.Errorf("--member is required")
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	issued, err := st.IssueInvite(*member, protocol.Role(*role), *ttl, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stderr, "warning: the invite secret below is shown once; hand it to the owner for the install prompt, never log or store it\n")
+	fmt.Fprintf(c.stdout, "member: %s\nrole: %s\nexpires: %s\ninvite: %s\n",
+		issued.Member, issued.Role, issued.ExpiresAt.Format(time.RFC3339), issued.Secret)
+	return nil
+}
+
+func (c *cliEnv) cmdMembers(args []string) error {
+	fs := c.flags("members")
+	dbPath := c.dbFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	members, err := st.ListMembers()
+	if err != nil {
+		return err
+	}
+	for _, m := range members {
+		state := "pending-confirmation"
+		if m.Confirmed {
+			state = "confirmed"
+		}
+		if m.Revoked {
+			state = "revoked"
+		}
+		lastSeen := "never"
+		if m.LastSeenAt != nil {
+			lastSeen = m.LastSeenAt.Format(time.RFC3339)
+		}
+		fmt.Fprintf(c.stdout, "%s role=%s default=%s %s skill=%s last_seen=%s fingerprint=%s\n",
+			m.Name, m.CurrentRole, m.DefaultRole, state, m.SkillVersion, lastSeen, m.Fingerprint)
+	}
+	return nil
+}
+
+func (c *cliEnv) cmdConfirm(args []string) error {
+	fs := c.flags("confirm")
+	dbPath := c.dbFlag(fs)
+	member := fs.String("member", "", "member name")
+	fingerprint := fs.String("fingerprint", "", "fingerprint read from the member's own chat")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *member == "" || *fingerprint == "" {
+		return fmt.Errorf("--member and --fingerprint are required")
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.ConfirmFingerprint(*member, *fingerprint, "owner", time.Now().UTC()); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "%s fingerprint confirmed\n", *member)
+	return nil
+}
+
+func (c *cliEnv) cmdRole(args []string) error {
+	fs := c.flags("role")
+	dbPath := c.dbFlag(fs)
+	member := fs.String("member", "", "member name")
+	role := fs.String("role", "", "new role")
+	reason := fs.String("reason", "", "reason (required, audited)")
+	isDefault := fs.Bool("default", false, "change the default role instead of current")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *member == "" || *role == "" {
+		return fmt.Errorf("--member and --role are required")
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	now := time.Now().UTC()
+	if *isDefault {
+		err = st.SetDefaultRole(*member, protocol.Role(*role), "owner", *reason, now)
+	} else {
+		err = st.ChangeRole(*member, protocol.Role(*role), "owner", *reason, now)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "%s role set to %s\n", *member, *role)
+	return nil
+}
+
+func (c *cliEnv) cmdRevoke(args []string) error {
+	fs := c.flags("revoke")
+	dbPath := c.dbFlag(fs)
+	member := fs.String("member", "", "member name")
+	reason := fs.String("reason", "", "reason (required, audited)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *member == "" {
+		return fmt.Errorf("--member is required")
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.RevokeMember(*member, "owner", *reason, time.Now().UTC()); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "%s revoked\n", *member)
+	return nil
+}
+
+func (c *cliEnv) cmdSend(args []string) error {
+	fs := c.flags("send")
+	dbPath := c.dbFlag(fs)
+	identityPath := c.identityFlag(fs)
+	mailboxURL := c.mailboxFlag(fs)
+	to := fs.String("to", "", "recipient member")
+	typ := fs.String("type", "task.assign", "message type")
+	task := fs.String("task", "", "task id (required for task/review types)")
+	scope := fs.String("scope", "pairwise", "scope: private|pairwise|subteam")
+	payload := fs.String("payload", "", "payload text (sealed to the recipient)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *to == "" {
+		return fmt.Errorf("--to is required")
+	}
+	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	env, err := svc.SendAsMaestro(c.ctx, *to, protocol.MessageType(*typ), *task,
+		protocol.Scope(*scope), []byte(*payload))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "queued %s to %s (%s)\n", env.ID, env.To, env.Type)
+	return nil
+}
+
+func (c *cliEnv) cmdQueue(args []string) error {
+	fs := c.flags("queue")
+	dbPath := c.dbFlag(fs)
+	member := fs.String("member", "", "only this recipient (default: all depths)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if *member == "" {
+		depths, total, err := st.QueueDepths()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(c.stdout, "unacked total: %d\n", total)
+		for name, depth := range depths {
+			fmt.Fprintf(c.stdout, "%s: %d\n", name, depth)
+		}
+		return nil
+	}
+	items, err := st.PendingFor(*member, 100)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		fmt.Fprintf(c.stdout, "#%d %s %s %s->%s task=%s status=%s attempts=%d enqueued=%s",
+			item.Seq, item.Envelope.ID, item.Envelope.Type,
+			item.Envelope.From, item.Envelope.To, item.Envelope.TaskID,
+			item.Status, item.Attempts, item.EnqueuedAt.Format(time.RFC3339))
+		if item.LastError != "" {
+			fmt.Fprintf(c.stdout, " last_error=%q", item.LastError)
+		}
+		fmt.Fprintln(c.stdout)
+	}
+	return nil
+}
+
+func (c *cliEnv) cmdAlerts(args []string) error {
+	fs := c.flags("alerts")
+	dbPath := c.dbFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	alerts, err := st.ListAlerts(true)
+	if err != nil {
+		return err
+	}
+	if len(alerts) == 0 {
+		fmt.Fprintln(c.stdout, "no open alerts")
+		return nil
+	}
+	for _, a := range alerts {
+		fmt.Fprintf(c.stdout, "#%d %s %s %s %s\n",
+			a.ID, a.CreatedAt.Format(time.RFC3339), a.Kind, a.Member, a.Detail)
+	}
+	return nil
+}
+
+func (c *cliEnv) cmdAckAlert(args []string) error {
+	fs := c.flags("ack-alert")
+	dbPath := c.dbFlag(fs)
+	id := fs.Int64("id", 0, "alert id")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.AckAlert(*id, "owner", time.Now().UTC()); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "alert %d acknowledged\n", *id)
+	return nil
+}
+
+func (c *cliEnv) cmdAnchor(args []string) error {
+	fs := c.flags("anchor")
+	dbPath := c.dbFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	head, err := st.AuditHead()
+	if err != nil {
+		return err
+	}
+	if err := st.RecordAnchorExport(head, "owner", time.Now().UTC()); err != nil {
+		return err
+	}
+	_, _ = st.ClearAlerts("anchor_due", "", time.Now().UTC())
+	raw, err := json.Marshal(head)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(c.stdout, string(raw))
+	fmt.Fprintln(c.stderr, "copy this anchor outside the maestro (owner chat); it makes audit tampering detectable")
+	return nil
+}
+
+func (c *cliEnv) cmdAuditVerify(args []string) error {
+	fs := c.flags("audit-verify")
+	dbPath := c.dbFlag(fs)
+	anchor := fs.String("anchor", "", "external anchor as seq:hash")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.VerifyAudit(); err != nil {
+		return err
+	}
+	head, err := st.AuditHead()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "audit chain ok, head seq=%d hash=%s\n", head.Seq, head.Hash)
+	if *anchor != "" {
+		parts := strings.SplitN(*anchor, ":", 2)
+		if len(parts) != 2 {
+			return fmt.Errorf("--anchor must be seq:hash")
+		}
+		seq, err := strconv.ParseInt(parts[0], 10, 64)
+		if err != nil {
+			return fmt.Errorf("--anchor seq: %w", err)
+		}
+		if err := st.VerifyAnchor(store.Anchor{Seq: seq, Hash: parts[1]}); err != nil {
+			return err
+		}
+		fmt.Fprintf(c.stdout, "anchor seq=%d verified\n", seq)
+	}
+	return nil
+}
+
+func (c *cliEnv) cmdBackup(args []string) error {
+	fs := c.flags("backup")
+	dbPath := c.dbFlag(fs)
+	out := fs.String("out", "", "backup file path (must not exist)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *out == "" {
+		return fmt.Errorf("--out is required")
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	manifest, err := st.Backup(*out, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(c.stdout, string(raw))
+	return nil
+}
+
+func (c *cliEnv) cmdRestore(args []string) error {
+	fs := c.flags("restore")
+	backup := fs.String("backup", "", "backup file path")
+	destDir := fs.String("dest-dir", "", "clean destination directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *backup == "" || *destDir == "" {
+		return fmt.Errorf("--backup and --dest-dir are required")
+	}
+	manifest, err := store.RestoreBackup(*backup, *destDir)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "restored %s to %s (members=%d queue_pending=%d audit_entries=%d anchor_seq=%d)\n",
+		manifest.DBFile, filepath.Join(*destDir, "maestro.db"),
+		manifest.Members, manifest.QueuePending, manifest.AuditEntries, manifest.AuditAnchor.Seq)
+	return nil
+}
+
+func (c *cliEnv) cmdRetention(args []string) error {
+	fs := c.flags("retention")
+	dbPath := c.dbFlag(fs)
+	ackedDays := fs.Int("acked-queue-days", 0, "delete acked queue mail older than N days (0=keep)")
+	dedupDays := fs.Int("dedup-days", 0, "delete dedup keys older than N days (0=keep)")
+	invitesDays := fs.Int("invites-days", 0, "delete dead invites older than N days (0=keep)")
+	auditDays := fs.Int("audit-days", 0, "delete audit prefix older than N days (0=keep)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	days := func(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }
+	result, err := st.ApplyRetention(store.RetentionPolicy{
+		AckedQueue: days(*ackedDays), Dedup: days(*dedupDays),
+		Invites: days(*invitesDays), Audit: days(*auditDays),
+	}, "owner", time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "deleted %d records (queue=%d dedup=%d invites=%d audit=%d)\n",
+		result.QueueDeleted+result.DedupDeleted+result.InvitesDeleted+result.AuditDeleted,
+		result.QueueDeleted, result.DedupDeleted, result.InvitesDeleted, result.AuditDeleted)
+	if result.Checkpoint != nil {
+		fmt.Fprintf(c.stdout, "audit checkpoint seq=%d hash=%s\n",
+			result.Checkpoint.Seq, result.Checkpoint.Hash)
+	}
+	return nil
+}
+
+func (c *cliEnv) cmdJoinMailbox(args []string) error {
+	fs := c.flags("join-mailbox")
+	mailboxURL := c.mailboxFlag(fs)
+	member := fs.String("member", "", "member name joining the mailbox")
+	tokenOut := fs.String("token-out", "", "file to write the mailbox token to (0600)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *mailboxURL == "" || *member == "" || *tokenOut == "" {
+		return fmt.Errorf("--mailbox-url, --member and --token-out are required")
+	}
+	invite := c.getenv("MAESTRO_MAILBOX_INVITE")
+	if invite == "" {
+		return fmt.Errorf("MAESTRO_MAILBOX_INVITE env is required (invite secrets never pass through flags)")
+	}
+	token, err := maestro.JoinMailbox(c.ctx, *mailboxURL, *member, invite, nil)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(*tokenOut), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(*tokenOut, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(token + "\n"); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "mailbox token for %s written to %s (0600)\n", *member, *tokenOut)
+	return nil
+}
+
+func (c *cliEnv) cmdHealth(args []string) error {
+	fs := c.flags("health")
+	mailboxURL := c.mailboxFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *mailboxURL == "" {
+		return fmt.Errorf("--mailbox-url or MAESTRO_MAILBOX_URL is required")
+	}
+	client := &maestro.MailboxClient{BaseURL: *mailboxURL}
+	if err := client.Health(c.ctx); err != nil {
+		return err
+	}
+	fmt.Fprintln(c.stdout, "mailbox ok")
+	return nil
+}
+
+func (c *cliEnv) cmdPoll(args []string) error {
+	fs := c.flags("poll")
+	dbPath := c.dbFlag(fs)
+	identityPath := c.identityFlag(fs)
+	mailboxURL := c.mailboxFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *mailboxURL == "" {
+		return fmt.Errorf("poll requires --mailbox-url or MAESTRO_MAILBOX_URL")
+	}
+	if c.getenv("MAESTRO_MAILBOX_TOKEN") == "" {
+		return fmt.Errorf("poll requires MAESTRO_MAILBOX_TOKEN env")
+	}
+	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	result, err := svc.PollMailbox(c.ctx)
+	if err != nil {
+		return err
+	}
+	forwarded, err := svc.ForwardPending(c.ctx)
+	if err != nil {
+		return err
+	}
+	raised, err := svc.CheckAlerts(c.ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "received=%d joined=%d routed=%d duplicates=%d rejected=%d forwarded=%d alerts_raised=%d\n",
+		result.Received, result.Joined, result.Routed, result.Duplicates,
+		result.Rejected, result.Forwarded+forwarded, len(raised))
+	return nil
+}
+
+func (c *cliEnv) cmdServe(args []string) error {
+	fs := c.flags("serve")
+	dbPath := c.dbFlag(fs)
+	identityPath := c.identityFlag(fs)
+	mailboxURL := c.mailboxFlag(fs)
+	pollInterval := fs.Duration("poll-interval", 5*time.Second, "mailbox poll interval")
+	absence := fs.Duration("absence-threshold", 10*time.Minute, "member absence alert threshold")
+	queueThreshold := fs.Int("queue-threshold", 50, "queue depth alert threshold per member")
+	backupDir := fs.String("backup-dir", "", "scheduled backup directory (empty=manual only)")
+	backupInterval := fs.Duration("backup-interval", 24*time.Hour, "scheduled backup interval")
+	backupKeep := fs.Int("backup-keep", 7, "backups to keep")
+	anchorInterval := fs.Duration("anchor-interval", 24*time.Hour, "audit anchor export cadence")
+	auditRetentionDays := fs.Int("audit-retention-days", 0, "audit retention days (0=keep forever, owner decision)")
+	ackedRetentionDays := fs.Int("acked-retention-days", 0, "acked queue retention days (0=keep)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg := maestro.Config{
+		PollInterval: *pollInterval, AbsenceThreshold: *absence,
+		QueueDepthThreshold: *queueThreshold, AnchorInterval: *anchorInterval,
+		BackupDir: *backupDir, BackupKeep: *backupKeep,
+		Retention: store.RetentionPolicy{
+			Audit:      time.Duration(*auditRetentionDays) * 24 * time.Hour,
+			AckedQueue: time.Duration(*ackedRetentionDays) * 24 * time.Hour,
+		},
+	}
+	if *backupDir != "" {
+		cfg.BackupInterval = *backupInterval
+	}
+	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, cfg)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if *mailboxURL == "" {
+		fmt.Fprintln(c.stderr, "warning: no mailbox configured; serving local-only, mail queues durably")
+	}
+	return svc.Run(c.ctx)
+}

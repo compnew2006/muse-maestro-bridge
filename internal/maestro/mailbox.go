@@ -100,7 +100,7 @@ func (c *MailboxClient) do(ctx context.Context, method, path string, payload any
 		return 0, fmt.Errorf("maestro: mailbox %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20)) // inbox: 100 messages x 64KiB bodies
 	if err != nil {
 		return resp.StatusCode, err
 	}

@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -334,10 +335,10 @@ func auditHash(seq, at int64, actor, kind, subject, detail string, prevHash []by
 	return h.Sum(nil)
 }
 
-var secretDetailKeys = []string{
-	`"secret":`, `"invite_secret":`, `"token":`, `"password":`,
-	`"private_key":`, `"signing_private_key":`, `"encryption_private_key":`,
-}
+// secretDetailKey matches JSON keys that look like secret material
+// ("invite_secret", "auth_token", "private_key", ...). Audit
+// details are metadata; a secret-looking key means a caller bug.
+var secretDetailKey = regexp.MustCompile(`(?i)"[^"]*(secret|token|password|private)[^"]*"\s*:`)
 
 func encodeDetail(detail any) (string, error) {
 	if detail == nil {
@@ -350,11 +351,8 @@ func encodeDetail(detail any) (string, error) {
 	if len(raw) > 4096 {
 		return "", fmt.Errorf("store: audit detail %d bytes exceeds 4096", len(raw))
 	}
-	lower := strings.ToLower(string(raw))
-	for _, key := range secretDetailKeys {
-		if strings.Contains(lower, key) {
-			return "", fmt.Errorf("store: audit detail carries secret-looking key %s; secrets never enter the audit log", key)
-		}
+	if key := secretDetailKey.Find(raw); key != nil {
+		return "", fmt.Errorf("store: audit detail carries secret-looking key %s; secrets never enter the audit log", key)
 	}
 	return string(raw), nil
 }

@@ -312,17 +312,21 @@ type AnnouncePayload struct {
 
 // NewAnnounceEnvelope builds and signs a member.announce envelope.
 // Public keys are not secret, so the payload travels in plaintext.
-func NewAnnounceEnvelope(id *Identity, to, envelopeID, idempotencyKey, skillVersion string, sentAt time.Time) (Envelope, error) {
+func NewAnnounceEnvelope(id *Identity, to, envelopeID, idempotencyKey, skillVersion string, capabilities []string, sentAt time.Time) (Envelope, error) {
 	if id == nil {
 		return Envelope{}, errors.New("protocol: nil identity")
 	}
 	if len(skillVersion) > maxNameBytes {
 		return Envelope{}, errors.New("protocol: skill version too long")
 	}
+	if err := validateCapabilities(capabilities); err != nil {
+		return Envelope{}, err
+	}
 	payload, err := json.Marshal(AnnouncePayload{
 		Identity:     id.Public(),
 		Fingerprint:  id.Fingerprint(),
 		SkillVersion: skillVersion,
+		Capabilities: append([]string(nil), capabilities...),
 	})
 	if err != nil {
 		return Envelope{}, err

@@ -178,6 +178,12 @@ type SubmitResult struct {
 // in the store accept gate.
 func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResult, error) {
 	now := s.now()
+	if (env.Type == protocol.MessageMemberAnnounce || env.Type == protocol.MessageHeartbeat) &&
+		env.To != s.cfg.Name {
+		_ = s.store.RejectUndecodable(env.From, "announce_or_heartbeat_not_to_maestro", now)
+		return SubmitResult{}, fmt.Errorf("%w: %s addressed to %q, not the maestro",
+			store.ErrJoinRejected, env.Type, env.To)
+	}
 	switch {
 	case env.Type == protocol.MessageMemberAnnounce && env.Encrypted:
 		if _, err := s.Join(env); err != nil {
@@ -274,6 +280,9 @@ func (s *Service) submitHeartbeat(env protocol.Envelope, now time.Time) (SubmitR
 // The payload is encrypted to the recipient; the mailbox relay and
 // the audit log see metadata only.
 func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.MessageType, taskID string, scope protocol.Scope, payload []byte) (protocol.Envelope, error) {
+	if typ == protocol.MessageMemberAnnounce || typ == protocol.MessageHeartbeat {
+		return protocol.Envelope{}, fmt.Errorf("maestro: %s is a member-to-maestro message, not maestro-originated", typ)
+	}
 	recipient, ok, err := s.store.GetMember(to)
 	if err != nil {
 		return protocol.Envelope{}, err
@@ -422,14 +431,28 @@ func (s *Service) PollMailbox(ctx context.Context) (PollResult, error) {
 	if s.mailbox == nil {
 		return result, nil
 	}
-	messages, err := s.mailbox.Inbox(ctx)
-	if err != nil {
-		if errors.Is(err, ErrMailboxAuth) {
-			s.raiseAlert(ctx, "mailbox_auth", "",
-				"mailbox relay rejected the maestro token; polling is stopped until it is fixed")
+	// The relay returns at most 100 unacked per pull; keep pulling
+	// while a full page came back and every message was acked away.
+	for page := 0; page < 20; page++ {
+		messages, err := s.mailbox.Inbox(ctx)
+		if err != nil {
+			if errors.Is(err, ErrMailboxAuth) {
+				s.raiseAlert(ctx, "mailbox_auth", "",
+					"mailbox relay rejected the maestro token; polling is stopped until it is fixed")
+			}
+			return result, err
 		}
-		return result, err
+		if err := s.pollPage(ctx, messages, &result); err != nil {
+			return result, err
+		}
+		if len(messages) < 100 {
+			break
+		}
 	}
+	return result, nil
+}
+
+func (s *Service) pollPage(ctx context.Context, messages []MailboxMessage, result *PollResult) error {
 	for _, msg := range messages {
 		result.Received++
 		env, err := protocol.Decode([]byte(msg.Body))
@@ -437,7 +460,7 @@ func (s *Service) PollMailbox(ctx context.Context) (PollResult, error) {
 			_ = s.store.RejectUndecodable(msg.Sender, "undecodable_envelope", s.now())
 			result.Rejected++
 			if err := s.mailbox.Ack(ctx, msg.ID); err != nil {
-				return result, err
+				return err
 			}
 			continue
 		}
@@ -445,7 +468,7 @@ func (s *Service) PollMailbox(ctx context.Context) (PollResult, error) {
 			_ = s.store.RejectUndecodable(msg.Sender, "sender_mismatch", s.now())
 			result.Rejected++
 			if err := s.mailbox.Ack(ctx, msg.ID); err != nil {
-				return result, err
+				return err
 			}
 			continue
 		}
@@ -453,7 +476,7 @@ func (s *Service) PollMailbox(ctx context.Context) (PollResult, error) {
 		submitted, err := s.Submit(ctx, env)
 		if err != nil {
 			if !isRejection(err) {
-				return result, err
+				return err
 			}
 			result.Rejected++
 		} else {
@@ -468,10 +491,10 @@ func (s *Service) PollMailbox(ctx context.Context) (PollResult, error) {
 			result.Forwarded += submitted.Forwarded
 		}
 		if err := s.mailbox.Ack(ctx, msg.ID); err != nil {
-			return result, err
+			return err
 		}
 	}
-	return result, nil
+	return nil
 }
 
 // raiseAlert persists an alert and notifies the sink when newly
@@ -589,6 +612,13 @@ func (s *Service) BackupNow() (store.BackupManifest, error) {
 	now := s.now()
 	dest := filepath.Join(s.cfg.BackupDir,
 		"maestro-"+now.Format("20060102-150405")+".db")
+	for i := 2; ; i++ {
+		if _, err := os.Stat(dest); os.IsNotExist(err) {
+			break
+		}
+		dest = filepath.Join(s.cfg.BackupDir,
+			fmt.Sprintf("maestro-%s-%d.db", now.Format("20060102-150405"), i))
+	}
 	manifest, err := s.store.Backup(dest, now)
 	if err != nil {
 		s.raiseAlert(context.Background(), "backup_failed", "",

@@ -399,7 +399,7 @@ func TestRoutingForwardAckAndRedelivery(t *testing.T) {
 	// Reviewer reconnects (announce) before acking: maestro
 	// redelivers; mailbox dedup keeps exactly one copy.
 	announce, err := protocol.NewAnnounceEnvelope(f.reviewer, "maestro",
-		"ann-1", "ann-1", "skill-1", t0)
+		"ann-1", "ann-1", "skill-1", nil, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -734,5 +734,25 @@ func TestMailboxClientErrorsAndHTTPSRule(t *testing.T) {
 	}
 	if _, err := client.Send(ctx, "worker-a.big", "maestro", strings.Repeat("x", 65537)); !errors.Is(err, ErrMailboxTooLarge) {
 		t.Fatalf("oversize send: %v", err)
+	}
+}
+
+func TestInviteCannotGrantMaestroAndAnnounceMustAddressMaestro(t *testing.T) {
+	f := newFixture(t, Config{})
+	if _, err := f.st.IssueInvite("sneaky", protocol.RoleMaestro, time.Hour, t0); err == nil {
+		t.Fatal("invite granting maestro role issued")
+	}
+	f.registerDirect(t)
+	announce, err := protocol.NewAnnounceEnvelope(f.worker, "reviewer-a",
+		"ann-x", "ann-x", "skill-1", nil, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Submit(context.Background(), announce); err == nil {
+		t.Fatal("announce addressed to a non-maestro accepted")
+	}
+	if _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
+		protocol.MessageHeartbeat, "", protocol.ScopePrivate, nil); err == nil {
+		t.Fatal("maestro-originated heartbeat accepted")
 	}
 }

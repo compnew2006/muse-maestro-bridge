@@ -23,6 +23,11 @@ func (s *Store) IssueInvite(member string, role protocol.Role, ttl time.Duration
 	if !role.Valid() {
 		return protocol.IssuedInvite{}, fmt.Errorf("store: invalid role %q", role)
 	}
+	if role == protocol.RoleMaestro {
+		// The maestro identity is created by init and pinned by the
+		// owner; an invite must never mint a second maestro.
+		return protocol.IssuedInvite{}, fmt.Errorf("store: invites cannot grant the maestro role")
+	}
 	if err := requireNow(now); err != nil {
 		return protocol.IssuedInvite{}, err
 	}

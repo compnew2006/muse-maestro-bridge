@@ -84,6 +84,9 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 			Identity: join.Identity, Fingerprint: join.Fingerprint,
 			SkillVersion: join.SkillVersion, Capabilities: join.Capabilities,
 		}
+		if claimRole == protocol.RoleMaestro {
+			return reject("maestro_invite", fmt.Errorf("%w: invites cannot grant the maestro role", ErrJoinRejected))
+		}
 		if err := protocol.ValidateJoinClaim(claim, announce); err != nil {
 			return reject("claim_mismatch", fmt.Errorf("%w: %v", ErrJoinRejected, err))
 		}

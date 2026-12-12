@@ -60,7 +60,7 @@ func TestOpenJoinRejectsWrongMaestroAndTampering(t *testing.T) {
 	if _, err := OpenJoin(tampered, maestro); err == nil {
 		t.Fatal("tampered join envelope opened")
 	}
-	plain, err := NewAnnounceEnvelope(worker, "maestro", "a-1", "a-1", "", time.Now())
+	plain, err := NewAnnounceEnvelope(worker, "maestro", "a-1", "a-1", "", nil, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
