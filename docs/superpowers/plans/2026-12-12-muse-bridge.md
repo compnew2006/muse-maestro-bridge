@@ -196,9 +196,9 @@ small interface, behaviour hidden behind it, tested through that interface.
 **Files:** Modify `internal/maestro/` (+ tests)
 **Interfaces:** Produces sensitivity classification gate, one vs two reviewers, independent verdicts (reviewers do not see each other's verdict before recording their own), no self-review even after role change, max two repair rounds then escalate to owner, maestro tie-break, accepted result delivered to owner with maestro summary.
 
-- [ ] Failing tests: quorum by sensitivity, verdict independence, self-review rejected, repair-round cap escalates
-- [ ] Implement; tests green
-- [ ] Commit
+- [x] Failing tests: quorum by sensitivity, verdict independence, self-review rejected, repair-round cap escalates
+- [x] Implement; tests green
+- [x] Commit
 
 ### Task 9: Owner override and approval gates
 

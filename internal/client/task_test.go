@@ -62,3 +62,53 @@ func TestTaskPayloadValidatedAtBothEnds(t *testing.T) {
 		t.Fatalf("misdirected result not rejected: %+v ok=%v", misdirected, ok)
 	}
 }
+
+// Review payloads (Task 8) follow the same both-ends rule, plus
+// direction: requests come only from the maestro, verdicts go only
+// to the maestro — a verdict to another reviewer would break
+// verdict independence and never leaves this account.
+func TestReviewPayloadValidatedAtBothEnds(t *testing.T) {
+	f := newFixture(t, nil)
+	f.join()
+	ctx := context.Background()
+	verdict := []byte(`{"verdict":"accept","reason":"evidence holds","findings":[],"result_ref":"env-r1","round":1}`)
+	if _, err := f.client.Send(ctx, client.SendParams{
+		To: "reviewer-b", Type: protocol.MessageReviewVerdict, TaskID: "task-1",
+		Payload: verdict,
+	}); err == nil {
+		t.Fatal("verdict to another reviewer sent")
+	}
+	if _, err := f.client.Send(ctx, client.SendParams{
+		To: "maestro", Type: protocol.MessageReviewVerdict, TaskID: "task-1",
+		Payload: []byte(`{"verdict":"repair","reason":"r","findings":[],"result_ref":"env-r1","round":1}`),
+	}); err == nil {
+		t.Fatal("repair verdict without findings sent")
+	}
+	if _, err := f.client.Send(ctx, client.SendParams{
+		To: "maestro", Type: protocol.MessageReviewVerdict, TaskID: "task-1",
+		Payload: verdict,
+	}); err != nil {
+		t.Fatalf("valid verdict to maestro refused: %v", err)
+	}
+	if _, err := f.client.Send(ctx, client.SendParams{
+		To: "maestro", Type: protocol.MessageReviewRequest, TaskID: "task-1",
+		Payload: []byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"normal","round":1,"result":{"outcome":"o","evidence":"e","open_risks":[]}}`),
+	}); err == nil {
+		t.Fatal("member-originated review request sent")
+	}
+
+	f.deliverFromMaestro("review-good", protocol.MessageReviewRequest, "task-1",
+		[]byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"sensitive","round":1,"result":{"outcome":"o","evidence":"e","open_risks":[]}}`))
+	f.deliverFromMaestro("verdict-misdirected", protocol.MessageReviewVerdict, "task-1", verdict)
+	if _, err := f.client.PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	good, ok := f.queueByID("review-good")
+	if !ok || good.State != client.StatePending {
+		t.Fatalf("valid review request not queued: %+v ok=%v", good, ok)
+	}
+	misdirected, ok := f.queueByID("verdict-misdirected")
+	if !ok || misdirected.State != client.StateRejected {
+		t.Fatalf("misdirected verdict not rejected: %+v ok=%v", misdirected, ok)
+	}
+}

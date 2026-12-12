@@ -36,11 +36,12 @@ import (
 )
 
 // Schema v2 adds the collaboration-trace log (Task 6, RoMem-lite);
-// v3 adds the task lifecycle record (Task 7). Opening an older
-// database migrates it in place: the DDL below is idempotent, so
-// the new tables and triggers appear and the version stamp
-// advances; no older data is touched.
-const schemaVersion = 3
+// v3 adds the task lifecycle record (Task 7); v4 adds the review
+// loop record (Task 8: rounds, assignments, repair count).
+// Opening an older database migrates it in place: the DDL below is
+// idempotent, so the new tables and triggers appear and the
+// version stamp advances; no older data is touched.
+const schemaVersion = 4
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -250,7 +251,8 @@ func (s *Store) migrate() error {
 			stuck_from TEXT NOT NULL DEFAULT '',
 			result_envelope_id TEXT NOT NULL DEFAULT '',
 			accepted_result_envelope_id TEXT NOT NULL DEFAULT '',
-			outcome_resolution TEXT NOT NULL DEFAULT '')`,
+			outcome_resolution TEXT NOT NULL DEFAULT '',
+			repair_rounds INTEGER NOT NULL DEFAULT 0)`,
 		`CREATE INDEX IF NOT EXISTS tasks_state
 			ON tasks (state, created_at)`,
 		`CREATE INDEX IF NOT EXISTS tasks_assignee
@@ -267,11 +269,52 @@ func (s *Store) migrate() error {
 		`CREATE TRIGGER IF NOT EXISTS task_results_no_delete
 			BEFORE DELETE ON task_results
 			BEGIN SELECT RAISE(ABORT, 'task result log is append-only'); END`,
+		// Review loop (Task 8): one round per submitted result,
+		// assignments are the quorum seats. Metadata only — verdict
+		// findings stay in the sealed verdict envelope in the queue,
+		// never in this record or the audit detail. Rounds are
+		// history like tasks: never retention-deleted.
+		`CREATE TABLE IF NOT EXISTS review_rounds (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			task_id TEXT NOT NULL,
+			round INTEGER NOT NULL,
+			result_envelope_id TEXT NOT NULL,
+			executor TEXT NOT NULL,
+			sensitivity TEXT NOT NULL,
+			required INTEGER NOT NULL,
+			state TEXT NOT NULL,
+			decision TEXT NOT NULL DEFAULT '',
+			decided_by TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			closed_at INTEGER,
+			UNIQUE (task_id, round))`,
+		`CREATE INDEX IF NOT EXISTS review_rounds_task
+			ON review_rounds (task_id, round)`,
+		`CREATE TABLE IF NOT EXISTS review_assignments (
+			round_id INTEGER NOT NULL,
+			reviewer TEXT NOT NULL,
+			requested_at INTEGER NOT NULL,
+			verdict TEXT NOT NULL DEFAULT '',
+			verdict_envelope_id TEXT NOT NULL DEFAULT '',
+			verdict_at INTEGER,
+			PRIMARY KEY (round_id, reviewer))`,
+		`CREATE TRIGGER IF NOT EXISTS review_rounds_no_delete
+			BEFORE DELETE ON review_rounds
+			BEGIN SELECT RAISE(ABORT, 'review record is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS review_assignments_no_delete
+			BEFORE DELETE ON review_assignments
+			BEGIN SELECT RAISE(ABORT, 'review record is append-only'); END`,
 	}
 	for _, stmt := range statements {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("store: migrate: %w", err)
 		}
+	}
+	// v3 -> v4 column addition: CREATE TABLE IF NOT EXISTS does
+	// not add columns to an existing tasks table.
+	if err := s.addColumnIfMissing("tasks", "repair_rounds",
+		`ALTER TABLE tasks ADD COLUMN repair_rounds INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
 	}
 	var version int
 	err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&version)
@@ -295,6 +338,40 @@ func (s *Store) migrate() error {
 			fmt.Sprint(schemaVersion)); err != nil {
 			return fmt.Errorf("store: migrate: %w", err)
 		}
+	}
+	return nil
+}
+
+// addColumnIfMissing applies one ALTER TABLE column addition when
+// the column is absent (older schema), and is a no-op otherwise.
+func (s *Store) addColumnIfMissing(table, column, ddl string) error {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return fmt.Errorf("store: migrate: %w", err)
+	}
+	found := false
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("store: migrate: %w", err)
+		}
+		if name == column {
+			found = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("store: migrate: %w", err)
+	}
+	if found {
+		return nil
+	}
+	if _, err := s.db.Exec(ddl); err != nil {
+		return fmt.Errorf("store: migrate: %w", err)
 	}
 	return nil
 }

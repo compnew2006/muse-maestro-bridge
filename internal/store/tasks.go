@@ -21,7 +21,11 @@ import (
 //	available            in the available queue, awaiting dispatch
 //	assigned             offered to a named member, awaiting accept
 //	running              accepted; the member's one running task
-//	awaiting_review      result submitted, awaiting review (Task 8)
+//	awaiting_review      result submitted, review round open (Task 8)
+//	awaiting_tiebreak    split verdicts; maestro decides (Task 8)
+//	repair               returned to the executor with findings (Task 8)
+//	escalated_owner      repair cap reached; owner decides (Task 8)
+//	rejected             review rejected the result (Task 8)
 //	accepted             first review-accepted result won (terminal)
 //	awaiting_assignment  declined / resolved-not-happened; maestro reassigns
 //	stuck                escalated to the maestro before any reassignment
@@ -35,6 +39,10 @@ const (
 	TaskAssigned           TaskState = "assigned"
 	TaskRunning            TaskState = "running"
 	TaskAwaitingReview     TaskState = "awaiting_review"
+	TaskAwaitingTieBreak   TaskState = "awaiting_tiebreak"
+	TaskRepair             TaskState = "repair"
+	TaskEscalatedOwner     TaskState = "escalated_owner"
+	TaskRejected           TaskState = "rejected"
 	TaskAccepted           TaskState = "accepted"
 	TaskAwaitingAssignment TaskState = "awaiting_assignment"
 	TaskStuck              TaskState = "stuck"
@@ -48,10 +56,12 @@ const (
 // acceptance) is logged and never substitutes; a rejected result
 // (unknown task, stranger, no accept) is logged with its refusal.
 const (
-	ResultPendingReview = "pending_review"
-	ResultAccepted      = "accepted"
-	ResultLate          = "late"
-	ResultRejected      = "rejected"
+	ResultPendingReview   = "pending_review"
+	ResultAccepted        = "accepted"
+	ResultLate            = "late"
+	ResultRejected        = "rejected"
+	ResultRepairRequested = "repair_requested"
+	ResultReviewRejected  = "review_rejected"
 )
 
 // OutcomeResolution is how a never-auto-retry unknown fate was
@@ -104,6 +114,10 @@ type Task struct {
 	ResultEnvelopeID         string
 	AcceptedResultEnvelopeID string
 	OutcomeResolution        OutcomeResolution
+	// RepairRounds counts repair rounds ordered so far (Task 8);
+	// at MaxRepairRounds the next repair outcome escalates to
+	// the owner instead of ordering another round.
+	RepairRounds int
 }
 
 // TaskResultRecord is one submitted result envelope and what the
@@ -136,7 +150,8 @@ const taskColumns = `task_id, title, mode, sensitivity, side_effect_class,
 	state, assignee, candidates, excluded, past_assignees, attempt,
 	assign_payload, deadline, created_at, updated_at, assigned_at,
 	accepted_at, last_progress_at, stuck_at, stuck_reason, stuck_from,
-	result_envelope_id, accepted_result_envelope_id, outcome_resolution`
+	result_envelope_id, accepted_result_envelope_id, outcome_resolution,
+	repair_rounds`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
@@ -147,7 +162,8 @@ func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 		&t.State, &t.Assignee, &candidates, &excluded, &past, &t.Attempt,
 		&t.AssignPayload, &deadline, &created, &updated, &assigned,
 		&accepted, &progress, &stuck, &t.StuckReason, &t.StuckFrom,
-		&t.ResultEnvelopeID, &t.AcceptedResultEnvelopeID, &t.OutcomeResolution)
+		&t.ResultEnvelopeID, &t.AcceptedResultEnvelopeID, &t.OutcomeResolution,
+		&t.RepairRounds)
 	if err != nil {
 		return Task{}, err
 	}
@@ -243,7 +259,8 @@ func updateTaskTx(tx *sql.Tx, t Task, now time.Time) error {
 			attempt = ?, assign_payload = ?, deadline = ?, updated_at = ?,
 			assigned_at = ?, accepted_at = ?, last_progress_at = ?, stuck_at = ?,
 			stuck_reason = ?, stuck_from = ?, result_envelope_id = ?,
-			accepted_result_envelope_id = ?, outcome_resolution = ?
+			accepted_result_envelope_id = ?, outcome_resolution = ?,
+			repair_rounds = ?
 		 WHERE task_id = ?`,
 		t.Title, t.Mode, t.Sensitivity, t.SideEffectClass, t.State, t.Assignee,
 		marshalNames(t.Candidates), marshalNames(t.Excluded), marshalNames(t.PastAssignees),
@@ -251,7 +268,7 @@ func updateTaskTx(tx *sql.Tx, t Task, now time.Time) error {
 		timePtrNanos(t.AssignedAt), timePtrNanos(t.AcceptedAt),
 		timePtrNanos(t.LastProgressAt), timePtrNanos(t.StuckAt),
 		t.StuckReason, t.StuckFrom, t.ResultEnvelopeID,
-		t.AcceptedResultEnvelopeID, t.OutcomeResolution, t.ID)
+		t.AcceptedResultEnvelopeID, t.OutcomeResolution, t.RepairRounds, t.ID)
 	return err
 }
 
@@ -307,16 +324,16 @@ func eligibleMemberTx(tx *sql.Tx, name string, sensitivity task.Sensitivity, req
 }
 
 // occupyingPredicate matches the tasks that occupy a member: the
-// one running task, a task stuck from running (it may still revive
-// to running on progress), and a never-auto-retry task whose
-// outcome is unknown (its attempt may still be live). Assigned and
-// stuck-from-assigned tasks do not occupy: the member never
-// accepted them. Args: running, outcome_unknown, stuck, running.
-const occupyingPredicate = `(state = ? OR state = ? OR (state = ? AND stuck_from = ?))`
+// one running task, a task in repair (executor working findings),
+// a task stuck from running/repair (it may still revive on
+// progress), and a never-auto-retry task whose outcome is unknown
+// (its attempt may still be live). Assigned and stuck-from-assigned
+// tasks do not occupy: the member never accepted them.
+const occupyingPredicate = `(state IN (?, ?, ?) OR (state = ? AND stuck_from IN (?, ?)))`
 
 func occupyingArgs() []any {
-	return []any{string(TaskRunning), string(TaskOutcomeUnknown),
-		string(TaskStuck), string(TaskRunning)}
+	return []any{string(TaskRunning), string(TaskRepair), string(TaskOutcomeUnknown),
+		string(TaskStuck), string(TaskRunning), string(TaskRepair)}
 }
 
 func occupyingTaskForTx(tx *sql.Tx, member, excludeTaskID string) (string, bool, error) {
@@ -392,14 +409,14 @@ func (s *Store) CreateTask(params CreateTaskParams, now time.Time) (Task, error)
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO tasks (`+taskColumns+`)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			created.ID, created.Title, created.Mode, created.Sensitivity,
 			created.SideEffectClass, created.State, created.Assignee,
 			marshalNames(created.Candidates), marshalNames(created.Excluded),
 			marshalNames(created.PastAssignees), created.Attempt,
 			created.AssignPayload, timePtrNanos(created.Deadline),
 			nanos(created.CreatedAt), nanos(created.UpdatedAt),
-			timePtrNanos(created.AssignedAt), nil, nil, nil, "", "", "", "", ""); err != nil {
+			timePtrNanos(created.AssignedAt), nil, nil, nil, "", "", "", "", "", 0); err != nil {
 			return err
 		}
 		_, err := appendAuditTx(tx, params.Actor, "task.created", created.ID,
@@ -420,12 +437,15 @@ func (s *Store) CreateTask(params CreateTaskParams, now time.Time) (Task, error)
 // lands in the maestro inbox.
 type TaskOutcome struct {
 	TaskID      string
-	Kind        string // accept | progress | result
+	Kind        string // accept | progress | result | verdict
 	Found       bool
-	Accepted    bool   // accept only
-	Recorded    bool   // progress only
-	Refusal     string // accept/progress refusal code, "" when applied
-	Disposition string // result only
+	Accepted    bool         // accept only
+	Recorded    bool         // progress only
+	Refusal     string       // refusal code, "" when applied
+	Disposition string       // result only
+	Verdict     task.Verdict // verdict only
+	ReviewState string       // verdict only: round state after applying
+	Round       int          // verdict only
 	Task        Task
 }
 
@@ -434,9 +454,15 @@ type TaskOutcome struct {
 // crash cannot leave an accepted envelope whose transition was
 // lost, and a duplicate redelivery cannot apply it twice.
 type TaskEvent struct {
-	Kind     string // accept | progress | result
+	Kind     string // accept | progress | result | verdict
 	Accepted bool   // accept only
 	Reason   string // decline reason, audit metadata only as a code path
+	// Verdict fields (review.verdict): the judgment and the
+	// result+round it binds to. Findings stay in the sealed
+	// envelope; the record keeps metadata only.
+	Verdict   task.Verdict
+	ResultRef string
+	Round     int
 }
 
 func applyTaskEventTx(tx *sql.Tx, env protocol.Envelope, event TaskEvent, now time.Time) (TaskOutcome, error) {
@@ -456,6 +482,8 @@ func applyTaskEventTx(tx *sql.Tx, env protocol.Envelope, event TaskEvent, now ti
 		return applyProgressTx(tx, t, found, env, now, outcome)
 	case "result":
 		return applyResultTx(tx, t, found, env, now, outcome)
+	case "verdict":
+		return applyVerdictTx(tx, t, found, env, event, now, outcome)
 	}
 	return outcome, fmt.Errorf("store: unknown task event kind %q", event.Kind)
 }
@@ -537,10 +565,10 @@ func applyProgressTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now 
 		return refuse("not_assignee")
 	}
 	switch t.State {
-	case TaskRunning:
-		// normal progress
+	case TaskRunning, TaskRepair:
+		// normal progress (repair work reports like running work)
 	case TaskStuck:
-		if t.StuckFrom != TaskRunning {
+		if t.StuckFrom != TaskRunning && t.StuckFrom != TaskRepair {
 			return refuse("wrong_state")
 		}
 		// Revival must not produce a second occupying task: if
@@ -553,7 +581,7 @@ func applyProgressTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now 
 			return refuse("member_busy")
 		}
 		// Progress proves life: the stuck escalation clears.
-		t.State = TaskRunning
+		t.State = t.StuckFrom
 		t.StuckAt = nil
 		t.StuckReason = ""
 		t.StuckFrom = ""
@@ -592,8 +620,8 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, now ti
 	auditKind := "task.result_rejected"
 	if found {
 		switch {
-		case env.From == t.Assignee && (t.State == TaskRunning ||
-			(t.State == TaskStuck && t.StuckFrom == TaskRunning)):
+		case env.From == t.Assignee && (t.State == TaskRunning || t.State == TaskRepair ||
+			(t.State == TaskStuck && (t.StuckFrom == TaskRunning || t.StuckFrom == TaskRepair))):
 			// Only work the member actually accepted and ran (or
 			// was running when it went stuck) yields the pending
 			// result.
@@ -705,11 +733,13 @@ func (s *Store) TaskResults(taskID string) ([]TaskResultRecord, error) {
 	return records, rows.Err()
 }
 
-// RecordAcceptedResult records the review outcome that matters
-// here (Task 8 drives the review itself): the pending result is
-// accepted and wins. A late result can never be recorded accepted
-// over it, and a second different winner is refused — first
-// review-accepted result wins, permanently.
+// RecordAcceptedResult re-records the winning result idempotently.
+// Since Task 8 there is no direct acceptance path: a result wins
+// only through a completed review round (quorum verdicts, maestro
+// tie-break, or owner decision on escalation), applied inside the
+// verdict/decision transaction. Calling this for a result no round
+// accepted is refused — first review-accepted result wins,
+// permanently, and nothing bypasses the quorum.
 func (s *Store) RecordAcceptedResult(taskID, envelopeID, actor string, now time.Time) (Task, error) {
 	if err := requireNow(now); err != nil {
 		return Task{}, err
@@ -727,24 +757,8 @@ func (s *Store) RecordAcceptedResult(taskID, envelopeID, actor string, now time.
 		if t.State == TaskAccepted && t.AcceptedResultEnvelopeID == envelopeID {
 			return nil // idempotent re-record of the same winner
 		}
-		if t.State != TaskAwaitingReview || t.ResultEnvelopeID != envelopeID {
-			return &rejection{fmt.Errorf("%w: task %s state %s, pending result %q, cannot accept %q",
-				ErrTaskTransition, taskID, t.State, t.ResultEnvelopeID, envelopeID)}
-		}
-		t.State = TaskAccepted
-		t.AcceptedResultEnvelopeID = envelopeID
-		if err := updateTaskTx(tx, t, now); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(
-			`UPDATE task_results SET disposition = ? WHERE envelope_id = ?`,
-			ResultAccepted, envelopeID); err != nil {
-			return err
-		}
-		updated = t
-		_, err = appendAuditTx(tx, actor, "task.result_accepted", taskID,
-			map[string]any{"envelope_id": envelopeID, "assignee": t.Assignee}, now)
-		return err
+		return &rejection{fmt.Errorf("%w: task %s state %s, result %q was not accepted by a completed review round",
+			ErrTaskTransition, taskID, t.State, envelopeID)}
 	})
 	return updated, err
 }
@@ -769,8 +783,8 @@ func (s *Store) StuckCandidates(now time.Time, acceptTimeout, progressTimeout, h
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.db.Query(
-		`SELECT `+taskColumns+` FROM tasks WHERE state IN (?, ?) ORDER BY created_at, task_id`,
-		string(TaskAssigned), string(TaskRunning))
+		`SELECT `+taskColumns+` FROM tasks WHERE state IN (?, ?, ?) ORDER BY created_at, task_id`,
+		string(TaskAssigned), string(TaskRunning), string(TaskRepair))
 	if err != nil {
 		return nil, err
 	}
@@ -802,7 +816,7 @@ func (s *Store) StuckCandidates(now time.Time, acceptTimeout, progressTimeout, h
 			if t.AssignedAt != nil && now.Sub(*t.AssignedAt) > acceptTimeout {
 				candidates = append(candidates, StuckCandidate{t, "accept_timeout"})
 			}
-		case TaskRunning:
+		case TaskRunning, TaskRepair:
 			progressAt := t.AcceptedAt
 			if t.LastProgressAt != nil {
 				progressAt = t.LastProgressAt
@@ -842,7 +856,7 @@ func (s *Store) MarkStuck(taskID, reason string, now time.Time) (Task, bool, err
 			return fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)
 		}
 		updated = t
-		if t.State != TaskAssigned && t.State != TaskRunning {
+		if t.State != TaskAssigned && t.State != TaskRunning && t.State != TaskRepair {
 			return nil
 		}
 		stuckAt := now.UTC()
@@ -966,7 +980,7 @@ func (s *Store) ReassignTask(taskID, member, actor, reason string, now time.Time
 		}
 		updated = t
 		switch t.State {
-		case TaskAvailable, TaskAwaitingAssignment, TaskStuck, TaskAssigned:
+		case TaskAvailable, TaskAwaitingAssignment, TaskStuck, TaskAssigned, TaskRejected:
 		case TaskOutcomeUnknown:
 			return &rejection{fmt.Errorf("%w: task %s", ErrOutcomeUnknown, taskID)}
 		default:
@@ -1074,7 +1088,7 @@ func (s *Store) ResumeTask(taskID, actor, reason string, now time.Time) (Task, e
 			return &rejection{fmt.Errorf("%w: task %s is %s, not stuck",
 				ErrTaskTransition, taskID, t.State)}
 		}
-		if t.StuckFrom == TaskRunning {
+		if t.StuckFrom == TaskRunning || t.StuckFrom == TaskRepair {
 			if busyID, busy, err := occupyingTaskForTx(tx, t.Assignee, t.ID); err != nil {
 				return err
 			} else if busy {
@@ -1186,7 +1200,7 @@ func (s *Store) CancelTask(taskID, actor, reason string, now time.Time) (Task, e
 		}
 		updated = t
 		switch t.State {
-		case TaskAvailable, TaskAssigned, TaskAwaitingAssignment, TaskStuck:
+		case TaskAvailable, TaskAssigned, TaskAwaitingAssignment, TaskStuck, TaskRepair:
 		case TaskRunning:
 			if t.SideEffectClass == task.SideEffectNeverAutoRetry {
 				return &rejection{fmt.Errorf("%w: task %s", ErrOutcomeUnknown, taskID)}

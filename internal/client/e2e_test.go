@@ -11,6 +11,7 @@ import (
 	"muse-maestro-bridge/internal/maestro"
 	"muse-maestro-bridge/internal/protocol"
 	"muse-maestro-bridge/internal/store"
+	"muse-maestro-bridge/internal/task"
 )
 
 // End to end against the real maestro service (Task 3) over a relay
@@ -98,10 +99,16 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 		t.Fatal("last seen not updated by announce/heartbeat")
 	}
 
-	// Maestro assigns work; client polls, queues durably, claims once.
-	taskEnv, _, err := svc.SendAsMaestro(ctx, "worker-a", protocol.MessageTaskAssign,
-		"task-1", protocol.ScopePairwise, "", []byte(`{"title":"t","goal":"summarize the report","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
-	if err != nil {
+	// Maestro assigns work through the lifecycle record; client
+	// polls, queues durably, claims once.
+	if _, err := svc.AssignTask(ctx, maestro.AssignTaskParams{
+		TaskID: "task-1", Member: "worker-a",
+		Assign: task.Assign{
+			Title: "t", Goal: "summarize the report", ScopeOfWork: "s",
+			Sensitivity: task.SensitivityNormal, SideEffectClass: task.SideEffectRepeatable,
+			Deliverable: "d",
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	poll, err := f.client.PollOnce(ctx)
@@ -109,7 +116,7 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 		t.Fatalf("client poll task: %+v err=%v", poll, err)
 	}
 	claimed, err := f.client.ClaimNext()
-	if err != nil || claimed == nil || claimed.EnvelopeID != taskEnv.ID ||
+	if err != nil || claimed == nil ||
 		!strings.Contains(string(claimed.Payload), "summarize the report") {
 		t.Fatalf("claimed task: %+v err=%v", claimed, err)
 	}
@@ -117,15 +124,24 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 		t.Fatalf("task claimed twice: %+v", again)
 	}
 
-	// Result goes back sealed via the maestro; heartbeat acks the
-	// task so the maestro stops redelivering it.
+	// Accept, then result, both sealed via the maestro; heartbeat
+	// acks the task so the maestro stops redelivering it.
+	if _, err := f.client.Send(ctx, client.SendParams{
+		To: "maestro", Type: protocol.MessageTaskAccept, TaskID: "task-1",
+		Scope: protocol.ScopePairwise, Payload: []byte(`{"accepted":true}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PollMailbox(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.client.Send(ctx, client.SendParams{
 		To: "maestro", Type: protocol.MessageTaskResult, TaskID: "task-1",
 		Scope: protocol.ScopePairwise, Payload: []byte(`{"outcome":"summary done","evidence":"e","open_risks":[]}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.client.Done(taskEnv.ID); err != nil {
+	if err := f.client.Done(claimed.EnvelopeID); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.client.Heartbeat(ctx); err != nil {
@@ -134,6 +150,17 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 	res, err = svc.PollMailbox(ctx)
 	if err != nil || res.Rejected != 0 {
 		t.Fatalf("maestro poll result/heartbeat: %+v err=%v", res, err)
+	}
+	// The accept-confirmation notice is queued for the worker;
+	// poll + heartbeat acks it too.
+	if _, err := f.client.PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Heartbeat(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PollMailbox(ctx); err != nil {
+		t.Fatal(err)
 	}
 	depths, _, err := st.QueueDepths()
 	if err != nil {

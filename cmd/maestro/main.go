@@ -52,7 +52,10 @@ const usage = `usage: maestro <command> [flags]
   task-resume   return a stuck task to work
   task-resolve  settle a never-auto-retry unknown outcome
   task-cancel   cancel a task (reason recorded)
-  task-accept-result  record the review-accepted result (first wins)
+  review-open   open/top-up review for a pending result (quorum by sensitivity)
+  review-decide maestro tie-break, or owner decision on repair-cap escalation
+  review-replace-seat  swap an unrecorded reviewer seat (reason recorded)
+  task-raise-sensitivity  raise a task to sensitive (any member may raise)
   task-dispatch dispatch available-queue tasks to available members
   task-check-stuck  escalate stuck tasks to the maestro
   traces        show collaboration traces (memory/handoff/review, metadata only)
@@ -94,7 +97,8 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"task-assign": c.cmdTaskAssign, "tasks": c.cmdTasks,
 		"task-show": c.cmdTaskShow, "task-reassign": c.cmdTaskReassign,
 		"task-resume": c.cmdTaskResume, "task-resolve": c.cmdTaskResolve,
-		"task-cancel": c.cmdTaskCancel, "task-accept-result": c.cmdTaskAcceptResult,
+		"task-cancel": c.cmdTaskCancel, "review-open": c.cmdReviewOpen,
+		"review-decide": c.cmdReviewDecide, "review-replace-seat": c.cmdReviewReplaceSeat, "task-raise-sensitivity": c.cmdTaskRaiseSensitivity,
 		"task-dispatch": c.cmdTaskDispatch, "task-check-stuck": c.cmdTaskCheckStuck,
 		"traces": c.cmdTraces, "memory-stats": c.cmdMemoryStats,
 		"ack-alert": c.cmdAckAlert, "anchor": c.cmdAnchor,

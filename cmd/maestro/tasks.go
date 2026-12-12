@@ -30,6 +30,9 @@ func printTask(c *cliEnv, t store.Task) {
 	if t.AcceptedResultEnvelopeID != "" {
 		fmt.Fprintf(c.stdout, " accepted_result=%s", t.AcceptedResultEnvelopeID)
 	}
+	if t.RepairRounds > 0 {
+		fmt.Fprintf(c.stdout, " repair_rounds=%d", t.RepairRounds)
+	}
 	if t.StuckReason != "" {
 		fmt.Fprintf(c.stdout, " stuck=%s", t.StuckReason)
 	}
@@ -49,7 +52,7 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 	goal := fs.String("goal", "", "what done looks like")
 	scopeOfWork := fs.String("scope-of-work", "", "bounds of the work")
 	deliverable := fs.String("deliverable", "", "what the result must contain")
-	sensitivity := fs.String("sensitivity", "normal", "normal|sensitive")
+	sensitivity := fs.String("sensitivity", "normal", "normal|large|sensitive (reviewers: 1/2/2)")
 	sideEffect := fs.String("side-effect", "repeatable", "repeatable|idempotent-keyed|never-auto-retry")
 	deadline := fs.String("deadline", "", "optional RFC3339 deadline")
 	if err := fs.Parse(args); err != nil {
@@ -90,7 +93,7 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 func (c *cliEnv) cmdTasks(args []string) error {
 	fs := c.flags("tasks")
 	dbPath := c.dbFlag(fs)
-	state := fs.String("state", "", "only this state (available|assigned|running|awaiting_review|accepted|awaiting_assignment|stuck|outcome_unknown|outcome_resolved|cancelled)")
+	state := fs.String("state", "", "only this state (available|assigned|running|awaiting_review|awaiting_tiebreak|repair|escalated_owner|rejected|accepted|awaiting_assignment|stuck|outcome_unknown|outcome_resolved|cancelled)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -143,6 +146,23 @@ func (c *cliEnv) cmdTaskShow(args []string) error {
 	for _, rec := range results {
 		fmt.Fprintf(c.stdout, "result %s from=%s disposition=%s at=%s\n",
 			rec.EnvelopeID, rec.From, rec.Disposition, rec.At.Format(time.RFC3339))
+	}
+	rounds, err := st.ReviewRounds(*taskID)
+	if err != nil {
+		return err
+	}
+	for _, detail := range rounds {
+		fmt.Fprintf(c.stdout, "review round=%d state=%s required=%d result=%s executor=%s",
+			detail.Round.Round, detail.Round.State, detail.Round.Required,
+			detail.Round.ResultEnvelopeID, detail.Round.Executor)
+		if detail.Round.DecidedBy != "" {
+			fmt.Fprintf(c.stdout, " decided_by=%s decision=%s",
+				detail.Round.DecidedBy, detail.Round.Decision)
+		}
+		fmt.Fprintln(c.stdout)
+		for _, seat := range detail.Assignments {
+			fmt.Fprintf(c.stdout, "  reviewer=%s verdict=%s\n", seat.Reviewer, seat.Verdict)
+		}
 	}
 	return nil
 }
@@ -242,13 +262,60 @@ func (c *cliEnv) cmdTaskCancel(args []string) error {
 	return nil
 }
 
-func (c *cliEnv) cmdTaskAcceptResult(args []string) error {
-	fs := c.flags("task-accept-result")
+// Review CLI (Task 8): review-open dispatches the quorum the
+// sensitivity requires (auto-selected unless --reviewers names the
+// seats), review-decide is the maestro tie-break or the owner's
+// decision on a repair-cap escalation, and task-raise-sensitivity
+// records a member raising the classification (widening an open
+// round's quorum). There is no direct accept command: a result
+// wins only through a completed round.
+func (c *cliEnv) cmdReviewOpen(args []string) error {
+	fs := c.flags("review-open")
+	dbPath := c.dbFlag(fs)
+	identityPath := c.identityFlag(fs)
+	mailboxURL := c.mailboxFlag(fs)
+	taskID := fs.String("task", "", "task id with a result awaiting review")
+	reviewers := fs.String("reviewers", "", "comma-separated reviewer seats (default: auto-select eligible)")
+	criteria := fs.String("criteria", "", "review criteria (default: from the task brief)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var seats []string
+	if *reviewers != "" {
+		for _, name := range strings.Split(*reviewers, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				seats = append(seats, name)
+			}
+		}
+	}
+	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	detail, err := svc.DispatchReview(c.ctx, *taskID, seats, *criteria)
+	if err != nil {
+		return err
+	}
+	names := make([]string, len(detail.Assignments))
+	for i, seat := range detail.Assignments {
+		names[i] = seat.Reviewer
+	}
+	fmt.Fprintf(c.stdout, "task %s review round=%d state=%s required=%d reviewers=%s result=%s\n",
+		detail.Round.TaskID, detail.Round.Round, detail.Round.State,
+		detail.Round.Required, strings.Join(names, ","), detail.Round.ResultEnvelopeID)
+	return nil
+}
+
+func (c *cliEnv) cmdReviewDecide(args []string) error {
+	fs := c.flags("review-decide")
 	dbPath := c.dbFlag(fs)
 	identityPath := c.identityFlag(fs)
 	mailboxURL := c.mailboxFlag(fs)
 	taskID := fs.String("task", "", "task id")
-	envelope := fs.String("envelope", "", "pending result envelope id (first accepted wins)")
+	decision := fs.String("decision", "", "accept|repair|reject")
+	reason := fs.String("reason", "", "why (recorded)")
+	actor := fs.String("actor", "maestro", "who decides (maestro tie-break | owner on escalation)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -257,7 +324,61 @@ func (c *cliEnv) cmdTaskAcceptResult(args []string) error {
 		return err
 	}
 	defer st.Close()
-	updated, err := svc.RecordAcceptedResult(*taskID, *envelope, "maestro")
+	updated, err := svc.DecideReview(c.ctx, *taskID, task.Verdict(*decision), *actor, *reason)
+	if err != nil {
+		return err
+	}
+	printTask(c, updated)
+	return nil
+}
+
+func (c *cliEnv) cmdReviewReplaceSeat(args []string) error {
+	fs := c.flags("review-replace-seat")
+	dbPath := c.dbFlag(fs)
+	identityPath := c.identityFlag(fs)
+	mailboxURL := c.mailboxFlag(fs)
+	taskID := fs.String("task", "", "task id")
+	oldSeat := fs.String("old", "", "seated reviewer who vanished/was revoked")
+	newSeat := fs.String("new", "", "eligible replacement reviewer")
+	reason := fs.String("reason", "", "why (recorded)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	detail, err := svc.ReplaceReviewer(c.ctx, *taskID, *oldSeat, *newSeat, *reason)
+	if err != nil {
+		return err
+	}
+	names := make([]string, len(detail.Assignments))
+	for i, seat := range detail.Assignments {
+		names[i] = seat.Reviewer
+	}
+	fmt.Fprintf(c.stdout, "task %s review round=%d reviewers=%s (seat %s -> %s)\n",
+		detail.Round.TaskID, detail.Round.Round, strings.Join(names, ","), *oldSeat, *newSeat)
+	return nil
+}
+
+func (c *cliEnv) cmdTaskRaiseSensitivity(args []string) error {
+	fs := c.flags("task-raise-sensitivity")
+	dbPath := c.dbFlag(fs)
+	identityPath := c.identityFlag(fs)
+	mailboxURL := c.mailboxFlag(fs)
+	taskID := fs.String("task", "", "task id")
+	actor := fs.String("actor", "", "member raising the classification")
+	reason := fs.String("reason", "", "why (recorded)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	updated, err := svc.RaiseSensitivity(c.ctx, *taskID, *actor, *reason)
 	if err != nil {
 		return err
 	}

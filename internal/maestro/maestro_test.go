@@ -373,7 +373,7 @@ func TestRoutingForwardAckAndRedelivery(t *testing.T) {
 	f.registerDirect(t)
 	// Worker sends a result addressed to the reviewer via maestro.
 	env := sealedEnv(t, f.worker, f.reviewer.Public(), "r-1",
-		protocol.MessageReviewRequest, "task-1", []byte(`{"result":"done"}`), t0)
+		protocol.MessageEscalate, "task-1", []byte(`{"result":"done"}`), t0)
 	f.sendViaMailbox(t, env)
 	res, err := f.svc.PollMailbox(context.Background())
 	if err != nil {
@@ -486,7 +486,7 @@ func TestDuplicateDeliveryNoDoubleQueue(t *testing.T) {
 	f := newFixture(t, Config{})
 	f.registerDirect(t)
 	env := sealedEnv(t, f.worker, f.reviewer.Public(), "r-1",
-		protocol.MessageReviewRequest, "task-1", []byte("x"), t0)
+		protocol.MessageEscalate, "task-1", []byte("x"), t0)
 	f.sendViaMailbox(t, env)
 	// Same envelope again under a different mailbox message ID
 	// (member retry after a lost ack).
@@ -517,7 +517,7 @@ func TestForwardFailureStaysQueuedThenSucceeds(t *testing.T) {
 	f.mailbox.failSend = true
 	f.mailbox.mu.Unlock()
 	env, _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
-		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise, "", []byte(`{"title":"t","goal":"x","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+		protocol.MessageEscalate, "task-1", protocol.ScopePairwise, "", []byte(`{"kind":"notice","detail":"x"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,7 +541,7 @@ func TestForwardFailureStaysQueuedThenSucceeds(t *testing.T) {
 		t.Fatalf("delivered envelope: %+v %v", got, err)
 	}
 	plain, err := got.OpenPayload(f.worker)
-	if err != nil || string(plain) != `{"title":"t","goal":"x","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}` {
+	if err != nil || string(plain) != `{"kind":"notice","detail":"x"}` {
 		t.Fatalf("payload: %s %v", plain, err)
 	}
 }
@@ -550,9 +550,9 @@ func TestSendAsMaestroIdempotencyKeyResendNoSecondCopy(t *testing.T) {
 	f := newFixture(t, Config{})
 	f.registerDirect(t)
 	ctx := context.Background()
-	payload := []byte(`{"title":"t","goal":"x","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`)
+	payload := []byte(`{"kind":"notice","detail":"x"}`)
 	env, duplicate, err := f.svc.SendAsMaestro(ctx, "worker-a",
-		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise,
+		protocol.MessageEscalate, "task-1", protocol.ScopePairwise,
 		"assign-task-1", payload)
 	if err != nil || duplicate {
 		t.Fatalf("first send: duplicate=%v err=%v", duplicate, err)
@@ -572,7 +572,7 @@ func TestSendAsMaestroIdempotencyKeyResendNoSecondCopy(t *testing.T) {
 	// second copy, even though a re-seal would differ on the wire.
 	f.now = t0.Add(time.Hour)
 	again, duplicate, err := f.svc.SendAsMaestro(ctx, "worker-a",
-		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise,
+		protocol.MessageEscalate, "task-1", protocol.ScopePairwise,
 		"assign-task-1", payload)
 	if err != nil || !duplicate {
 		t.Fatalf("resend: duplicate=%v err=%v", duplicate, err)
@@ -590,12 +590,12 @@ func TestSendAsMaestroIdempotencyKeyResendNoSecondCopy(t *testing.T) {
 	// Same key, different content is a conflict, never a silent
 	// duplicate and never a second copy.
 	if _, _, err := f.svc.SendAsMaestro(ctx, "worker-a",
-		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise,
-		"assign-task-1", []byte(`{"title":"t","goal":"y","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`)); !errors.Is(err, protocol.ErrIdempotencyConflict) {
+		protocol.MessageEscalate, "task-1", protocol.ScopePairwise,
+		"assign-task-1", []byte(`{"kind":"notice","detail":"y"}`)); !errors.Is(err, protocol.ErrIdempotencyConflict) {
 		t.Fatalf("same key different payload: err=%v, want idempotency conflict", err)
 	}
 	if _, _, err := f.svc.SendAsMaestro(ctx, "reviewer-a",
-		protocol.MessageTaskAssign, "task-1", protocol.ScopePairwise,
+		protocol.MessageEscalate, "task-1", protocol.ScopePairwise,
 		"assign-task-1", payload); !errors.Is(err, protocol.ErrIdempotencyConflict) {
 		t.Fatalf("same key different recipient: err=%v, want idempotency conflict", err)
 	}
@@ -669,7 +669,7 @@ func TestOversizeEnvelopeFailsTerminallyWithAlert(t *testing.T) {
 	}
 	// And it does not block later mail to the same member.
 	if _, _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
-		protocol.MessageTaskAssign, "task-2", protocol.ScopePairwise, "", []byte(`{"title":"t","goal":"y","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`)); err != nil {
+		protocol.MessageEscalate, "", protocol.ScopePairwise, "", []byte(`{"kind":"notice","detail":"later mail"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.mailbox.inboxCount("worker-a"); got != 1 {
@@ -879,7 +879,7 @@ func TestForwardingMailboxHostileEnvelopeIDs(t *testing.T) {
 	hostile := []string{"task:1", strings.Repeat("x", 128), "normal-1"}
 	for i, id := range hostile {
 		env := sealedEnv(t, f.worker, f.reviewer.Public(), id,
-			protocol.MessageReviewRequest, "task-1", []byte("x"), t0)
+			protocol.MessageEscalate, "task-1", []byte("x"), t0)
 		wire, err := protocol.Encode(env)
 		if err != nil {
 			t.Fatal(err)
