@@ -27,6 +27,9 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 	if err := requireNow(now); err != nil {
 		return Member{}, err
 	}
+	if len(join.SkillVersion) > 128 {
+		return Member{}, fmt.Errorf("%w: skill version too long", ErrJoinRejected)
+	}
 	if err := join.Identity.Validate(); err != nil {
 		return Member{}, err
 	}

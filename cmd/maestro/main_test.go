@@ -187,3 +187,22 @@ func TestPollRequiresMailboxAndUsageErrors(t *testing.T) {
 		t.Fatalf("no command exit=%d want 2", code)
 	}
 }
+
+func TestInitAndInviteRejectMailboxIncompatibleNames(t *testing.T) {
+	c := newCLI(t)
+	if code := c.run("init", "--db", c.db, "--identity", c.ident, "--name", "Worker_A"); code == 0 {
+		t.Fatal("init accepted a mailbox-incompatible maestro name")
+	}
+	// Rejected before any side effect: no orphan identity or database.
+	if _, err := os.Stat(c.ident); !os.IsNotExist(err) {
+		t.Fatalf("identity file created for rejected init: %v", err)
+	}
+	if _, err := os.Stat(c.db); !os.IsNotExist(err) {
+		t.Fatalf("database created for rejected init: %v", err)
+	}
+	c.init()
+	if code := c.run("invite", "--db", c.db, "--member", "Worker_A", "--role", "worker"); code == 0 {
+		t.Fatal("invite accepted a mailbox-incompatible member name")
+	}
+	c.mustRun("invite", "--db", c.db, "--member", "worker-a", "--role", "worker")
+}

@@ -11,6 +11,8 @@ package maestro
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -317,42 +319,66 @@ func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 	return env, nil
 }
 
-// mailboxID namespaces the relay message ID by hop and sender: the
-// Worker dedups by ID globally, so two members using the same
-// envelope ID must not collide, and the maestro's forwarded copy
-// (maestro.<from>.<id>) must not collide with the member's inbound
-// copy (<from>.<id>) already sitting in the relay.
+// mailboxID derives the relay message ID for a forwarded envelope:
+// a hash of hop, sender, and envelope ID. Envelope IDs keep the
+// wider protocol shape (task:1, or 128 bytes long), which cannot
+// appear verbatim in a mailbox message ID (128 bytes of
+// [A-Za-z0-9._-]) — embedding one raw made a valid envelope poison
+// the whole forwarding queue. The hash always fits, is stable
+// across redelivery (so the Worker dedups the re-offer), and
+// namespaces by sender and hop: two members using the same envelope
+// ID do not collide, and the forwarded copy does not collide with
+// the member's inbound copy already sitting in the relay. The store
+// already refuses a second envelope with the same (sender, ID), so
+// only a SHA-256 collision could alias two forwarded envelopes.
 func mailboxID(env protocol.Envelope) string {
-	return "maestro." + env.From + "." + env.ID
+	h := sha256.New()
+	h.Write([]byte("muse-maestro-bridge/mailbox-forward/v1\n"))
+	for _, field := range []string{env.From, env.ID} {
+		var lenBuf [8]byte
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(field)))
+		h.Write(lenBuf[:])
+		h.Write([]byte(field))
+	}
+	return "maestro." + hex.EncodeToString(h.Sum(nil))
 }
 
-// forwardOne relays one queued item. Permanent failures (oversize,
-// ID conflict, bad shape) are recorded on the item and alerted;
-// transient failures return an error and leave the item queued for
-// the next pass without audit spam.
-func (s *Service) forwardOne(ctx context.Context, item store.QueueItem) error {
+// forwardOne relays one queued item, reporting whether it was
+// actually relayed. Permanent failures (oversize, ID conflict,
+// invalid mailbox shape) move the item to the terminal failed
+// state, raise an alert that stays open, and report not-relayed
+// with no error, so later mail in the same pass still flows and no
+// later pass retries or re-audits it. Transient failures return an
+// error and leave the item queued for the next pass without audit
+// spam.
+func (s *Service) forwardOne(ctx context.Context, item store.QueueItem) (bool, error) {
 	now := s.now()
 	_, err := s.mailbox.Send(ctx, mailboxID(item.Envelope),
 		item.Envelope.To, string(item.Wire))
 	if err == nil {
-		return s.store.MarkForwarded(item.Seq, now)
+		if err := s.store.MarkForwarded(item.Seq, now); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
-	if errors.Is(err, ErrMailboxTooLarge) || errors.Is(err, ErrMailboxConflict) {
+	if errors.Is(err, ErrMailboxTooLarge) || errors.Is(err, ErrMailboxConflict) ||
+		errors.Is(err, ErrMailboxInvalidShape) {
 		_ = s.store.MarkForwardFailed(item.Seq, err.Error(), now)
 		s.raiseAlert(ctx, "forward_failed", item.Envelope.To,
 			fmt.Sprintf("envelope %s to %s cannot relay: %v", item.Envelope.ID, item.Envelope.To, err))
-		return nil
+		return false, nil
 	}
 	if errors.Is(err, ErrMailboxAuth) {
 		s.raiseAlert(ctx, "mailbox_auth", "",
 			"mailbox relay rejected the maestro token; forwarding is stopped until it is fixed")
 	}
-	return err
+	return false, err
 }
 
 // ForwardPending relays queued mail to the mailbox, oldest first.
-// It stops at the first transient failure (relay down/auth) and
-// reports how many items were relayed.
+// It stops at the first transient failure (relay down/auth),
+// continues past permanent failures (now terminally failed), and
+// reports how many items were actually relayed.
 func (s *Service) ForwardPending(ctx context.Context) (int, error) {
 	if s.mailbox == nil {
 		return 0, nil
@@ -363,35 +389,39 @@ func (s *Service) ForwardPending(ctx context.Context) (int, error) {
 	}
 	forwarded := 0
 	for _, item := range items {
-		if err := s.forwardOne(ctx, item); err != nil {
+		relayed, err := s.forwardOne(ctx, item)
+		if err != nil {
 			return forwarded, err
 		}
-		forwarded++
+		if relayed {
+			forwarded++
+		}
 	}
 	return forwarded, nil
 }
 
-// Redeliver re-offers a member's unacknowledged mail through the
-// mailbox (reconnect catch-up). The relay dedups identical
-// messages, and the member dedups by idempotency key, so offering
-// again is always safe.
+// Redeliver re-offers a member's unacknowledged deliverable mail
+// through the mailbox (reconnect catch-up). The relay dedups
+// identical messages, and the member dedups by idempotency key, so
+// offering again is always safe. Local mail never relays and
+// terminally failed mail is never re-offered.
 func (s *Service) Redeliver(ctx context.Context, member string) (int, error) {
 	if s.mailbox == nil {
 		return 0, nil
 	}
-	items, err := s.store.PendingFor(member, 100)
+	items, err := s.store.RedeliverableFor(member, 100)
 	if err != nil {
 		return 0, err
 	}
 	redelivered := 0
 	for _, item := range items {
-		if item.Status == store.QueueLocal {
-			continue
-		}
-		if err := s.forwardOne(ctx, item); err != nil {
+		relayed, err := s.forwardOne(ctx, item)
+		if err != nil {
 			return redelivered, err
 		}
-		redelivered++
+		if relayed {
+			redelivered++
+		}
 	}
 	return redelivered, nil
 }

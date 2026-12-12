@@ -187,6 +187,9 @@ func (c *cliEnv) cmdInit(args []string) error {
 	if *dbPath == "" || *identityPath == "" {
 		return fmt.Errorf("init requires --db and --identity")
 	}
+	if !protocol.ValidMemberName(*name) {
+		return fmt.Errorf("invalid maestro name %q: want 1..64 bytes of [a-z0-9-], starting with a letter or digit (member names double as mailbox names)", *name)
+	}
 	if _, err := os.Stat(*identityPath); err == nil {
 		return fmt.Errorf("identity file %s already exists; refusing to overwrite", *identityPath)
 	}

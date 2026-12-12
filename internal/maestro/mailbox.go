@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"muse-maestro-bridge/internal/protocol"
 )
 
 // Mailbox transport errors. The mailbox is the owner-owned
@@ -23,17 +25,24 @@ var (
 	ErrMailboxAuth     = errors.New("maestro: mailbox authentication failed")
 	ErrMailboxConflict = errors.New("maestro: mailbox message id conflict")
 	ErrMailboxTooLarge = errors.New("maestro: envelope exceeds mailbox body limit")
+	// ErrMailboxInvalidShape is a permanent shape failure: the
+	// message ID or recipient name can never fit the mailbox shape,
+	// so retrying is pointless. Callers must treat it like
+	// ErrMailboxTooLarge/ErrMailboxConflict (terminal), never as a
+	// transient relay failure.
+	ErrMailboxInvalidShape = errors.New("maestro: mailbox message shape invalid")
 )
 
 // MaxMailboxBody mirrors the Worker relay's body cap. Envelopes
-// larger than this stay queued at the maestro with a visible error
-// and an alert; chunking belongs to file transfer (Task 10).
+// larger than this fail terminally at the maestro with a visible
+// error and an alert; chunking belongs to file transfer (Task 10).
 const MaxMailboxBody = 65536
 
-var (
-	mailboxMemberRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
-	mailboxIDRE     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-)
+// mailboxIDRE is the Worker's message ID shape. Member names use
+// protocol.ValidMemberName, which is the same shape the Worker
+// enforces for members, enforced at identity/invite/register time
+// so an undeliverable name cannot enter the roster.
+var mailboxIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // MailboxClient talks to the Worker mailbox as one member. Token is
 // the member's mailbox credential: it lives outside the repo and
@@ -127,8 +136,8 @@ func (c *MailboxClient) do(ctx context.Context, method, path string, payload any
 // The returned token is a secret: persist it outside the repo with
 // 0600 permissions, never log it.
 func JoinMailbox(ctx context.Context, baseURL, member, invite string, httpClient *http.Client) (string, error) {
-	if !mailboxMemberRE.MatchString(member) {
-		return "", fmt.Errorf("maestro: invalid mailbox member name %q", member)
+	if !protocol.ValidMemberName(member) {
+		return "", fmt.Errorf("%w: invalid mailbox member name %q", ErrMailboxInvalidShape, member)
 	}
 	client := &MailboxClient{BaseURL: baseURL, Member: member, HTTP: httpClient}
 	var out struct {
@@ -157,10 +166,10 @@ func (c *MailboxClient) Health(ctx context.Context) error {
 // A conflicting body under the same ID is ErrMailboxConflict.
 func (c *MailboxClient) Send(ctx context.Context, id, to, body string) (duplicate bool, err error) {
 	if !mailboxIDRE.MatchString(id) {
-		return false, fmt.Errorf("maestro: invalid mailbox message id %q", id)
+		return false, fmt.Errorf("%w: invalid mailbox message id %q", ErrMailboxInvalidShape, id)
 	}
-	if !mailboxMemberRE.MatchString(to) {
-		return false, fmt.Errorf("maestro: invalid mailbox recipient %q", to)
+	if !protocol.ValidMemberName(to) {
+		return false, fmt.Errorf("%w: invalid mailbox recipient %q", ErrMailboxInvalidShape, to)
 	}
 	if len(body) > MaxMailboxBody {
 		return false, fmt.Errorf("%w: %d bytes > %d", ErrMailboxTooLarge, len(body), MaxMailboxBody)
@@ -205,7 +214,7 @@ func (c *MailboxClient) Inbox(ctx context.Context) ([]MailboxMessage, error) {
 // Ack acknowledges one mailbox message. Idempotent at the relay.
 func (c *MailboxClient) Ack(ctx context.Context, id string) error {
 	if !mailboxIDRE.MatchString(id) {
-		return fmt.Errorf("maestro: invalid mailbox message id %q", id)
+		return fmt.Errorf("%w: invalid mailbox message id %q", ErrMailboxInvalidShape, id)
 	}
 	_, err := c.do(ctx, http.MethodPost, "/ack", map[string]string{"id": id}, nil)
 	return err

@@ -545,7 +545,7 @@ func TestForwardFailureStaysQueuedThenSucceeds(t *testing.T) {
 	}
 }
 
-func TestOversizeEnvelopeStaysQueuedWithAlert(t *testing.T) {
+func TestOversizeEnvelopeFailsTerminallyWithAlert(t *testing.T) {
 	f := newFixture(t, Config{})
 	f.registerDirect(t)
 	big := make([]byte, 70_000)
@@ -557,12 +557,46 @@ func TestOversizeEnvelopeStaysQueuedWithAlert(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending, _ := f.st.PendingFor("worker-a", 10)
-	if len(pending) != 1 || pending[0].Status != store.QueueQueued || pending[0].LastError == "" {
-		t.Fatalf("oversize mail not visibly stuck: %+v", pending)
+	if len(pending) != 1 || pending[0].Status != store.QueueFailed || pending[0].LastError == "" {
+		t.Fatalf("oversize mail not terminally failed and visible: %+v", pending)
 	}
 	alerts, err := f.st.ListAlerts(true)
 	if err != nil || len(alerts) == 0 {
 		t.Fatalf("no alert for stuck oversize mail: %v %v", alerts, err)
+	}
+	// Terminal: later forwarding passes neither retry it, nor count
+	// it as forwarded, nor audit it again; the alert stays open.
+	forwarded, err := f.svc.ForwardPending(context.Background())
+	if err != nil || forwarded != 0 {
+		t.Fatalf("forward pass after terminal failure: forwarded=%d err=%v", forwarded, err)
+	}
+	pending, _ = f.st.PendingFor("worker-a", 10)
+	if len(pending) != 1 || pending[0].Attempts != 1 {
+		t.Fatalf("terminal failure retried: %+v", pending)
+	}
+	entries, err := f.st.AuditEntries(0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := 0
+	for _, e := range entries {
+		if e.Kind == "message.forward_failed" {
+			failures++
+		}
+	}
+	if failures != 1 {
+		t.Fatalf("forward_failed audited %d times, want exactly 1", failures)
+	}
+	if alerts, err = f.st.ListAlerts(true); err != nil || len(alerts) == 0 {
+		t.Fatalf("forward_failed alert did not remain open: %v %v", alerts, err)
+	}
+	// And it does not block later mail to the same member.
+	if _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
+		protocol.MessageTaskAssign, "task-2", protocol.ScopePairwise, []byte(`{"work":"y"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.mailbox.inboxCount("worker-a"); got != 1 {
+		t.Fatalf("later mail blocked by terminal failure: worker inbox=%d want 1", got)
 	}
 }
 
@@ -754,5 +788,128 @@ func TestInviteCannotGrantMaestroAndAnnounceMustAddressMaestro(t *testing.T) {
 	if _, err := f.svc.SendAsMaestro(context.Background(), "worker-a",
 		protocol.MessageHeartbeat, "", protocol.ScopePrivate, nil); err == nil {
 		t.Fatal("maestro-originated heartbeat accepted")
+	}
+}
+
+func TestForwardingMailboxHostileEnvelopeIDs(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	ctx := context.Background()
+	// Valid envelope IDs that cannot appear verbatim in a mailbox
+	// message ID: a colon, and the maximum 128-byte length. The
+	// member's transport IDs are ordinary; the envelope IDs inside
+	// are what forwarding must survive.
+	hostile := []string{"task:1", strings.Repeat("x", 128), "normal-1"}
+	for i, id := range hostile {
+		env := sealedEnv(t, f.worker, f.reviewer.Public(), id,
+			protocol.MessageReviewRequest, "task-1", []byte("x"), t0)
+		wire, err := protocol.Encode(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transportID := fmt.Sprintf("worker-a.transport-%d", i)
+		if _, err := f.clientFor("worker-a").Send(ctx, transportID, "maestro", string(wire)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := f.svc.PollMailbox(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Routed != 3 || res.Forwarded != 3 {
+		t.Fatalf("poll: %+v want 3 routed and 3 forwarded (hostile IDs must not poison forwarding)", res)
+	}
+	msgs, err := f.clientFor("reviewer-a").Inbox(ctx)
+	if err != nil || len(msgs) != 3 {
+		t.Fatalf("reviewer inbox: %d %v", len(msgs), err)
+	}
+	seen := map[string]bool{}
+	for _, msg := range msgs {
+		if !mailboxIDRE.MatchString(msg.ID) {
+			t.Fatalf("forwarded mailbox id %q does not fit the mailbox shape", msg.ID)
+		}
+		if seen[msg.ID] {
+			t.Fatalf("forwarded mailbox id %q reused for two envelopes", msg.ID)
+		}
+		seen[msg.ID] = true
+	}
+	// Redelivery on announce re-offers under the same mailbox IDs,
+	// so the relay dedups instead of duplicating.
+	announce, err := protocol.NewAnnounceEnvelope(f.reviewer, "maestro",
+		"ann-1", "ann-1", "skill-1", nil, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sendViaMailbox(t, announce)
+	if _, err := f.svc.PollMailbox(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.mailbox.inboxCount("reviewer-a"); got != 3 {
+		t.Fatalf("redelivery duplicated mailbox mail: %d want 3", got)
+	}
+	// A mailbox shape failure is permanent, never transient.
+	if _, err := f.clientFor("worker-a").Send(ctx, "task:1", "maestro", "body"); !errors.Is(err, ErrMailboxInvalidShape) {
+		t.Fatalf("invalid mailbox id send: %v want ErrMailboxInvalidShape", err)
+	}
+	if _, err := f.clientFor("worker-a").Send(ctx, "worker-a.m-1", "Worker_A", "body"); !errors.Is(err, ErrMailboxInvalidShape) {
+		t.Fatalf("invalid mailbox recipient send: %v want ErrMailboxInvalidShape", err)
+	}
+}
+
+func TestHeartbeatAck500DoesNotBlockPoll(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	ids := make([]string, 0, 500)
+	for i := 0; i < 500; i++ {
+		id := fmt.Sprintf("ack-%03d-%s", i, strings.Repeat("y", 24))
+		ids = append(ids, id)
+		env := sealedEnv(t, f.maestro, f.reviewer.Public(), id,
+			protocol.MessageTaskAssign, "task-1", []byte("x"), t0)
+		wire, err := protocol.Encode(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.st.AcceptEnvelope(env, wire, true, true, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hb, err := protocol.NewHeartbeatEnvelope(f.reviewer, f.maestro.Public(),
+		protocol.HeartbeatPayload{SkillVersion: "skill-1", AckedIDs: ids},
+		"hb-500", "hb-500", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sendViaMailbox(t, hb)
+	if _, err := f.svc.PollMailbox(context.Background()); err != nil {
+		t.Fatalf("500-ack heartbeat blocked the poll: %v", err)
+	}
+	if got := f.mailbox.inboxCount("maestro"); got != 0 {
+		t.Fatalf("heartbeat left unacked in mailbox: %d", got)
+	}
+	if pending, _ := f.st.PendingFor("reviewer-a", 1000); len(pending) != 0 {
+		t.Fatalf("500 acked envelopes still pending: %d", len(pending))
+	}
+	entries, err := f.st.AuditEntries(0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if e.Kind != "queue.acked" {
+			continue
+		}
+		found = true
+		if len(e.Detail) > 4096 {
+			t.Fatalf("queue.acked detail %d bytes exceeds the 4096 audit cap", len(e.Detail))
+		}
+		if !strings.Contains(e.Detail, `"count":500`) || !strings.Contains(e.Detail, `"ids_sha256"`) {
+			t.Fatalf("queue.acked detail lacks count/hash summary: %s", e.Detail)
+		}
+	}
+	if !found {
+		t.Fatal("no queue.acked audit entry for the 500 acks")
+	}
+	if err := f.st.VerifyAudit(); err != nil {
+		t.Fatal(err)
 	}
 }

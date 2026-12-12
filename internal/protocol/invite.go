@@ -83,7 +83,7 @@ func (s *InviteStore) Issue(member string, role Role, ttl time.Duration, now tim
 }
 
 func (s *InviteStore) issueFrom(random io.Reader, member string, role Role, ttl time.Duration, now time.Time) (IssuedInvite, error) {
-	if !validName(member) {
+	if !ValidMemberName(member) {
 		return IssuedInvite{}, fmt.Errorf("protocol: invalid member name %q", member)
 	}
 	if !role.Valid() {
@@ -187,7 +187,7 @@ func RestoreInviteStore(records []InviteRecord) (*InviteStore, error) {
 		if len(record.Hash) != sha256.Size {
 			return nil, errors.New("protocol: invite record hash has wrong length")
 		}
-		if !validName(record.Member) || !record.Role.Valid() {
+		if !ValidMemberName(record.Member) || !record.Role.Valid() {
 			return nil, errors.New("protocol: invite record has invalid member or role")
 		}
 		var key [32]byte

@@ -580,3 +580,70 @@ func TestRotationResetsConfirmation(t *testing.T) {
 		t.Fatal("forged rotation applied")
 	}
 }
+
+func TestInviteAndRegisterRejectMailboxIncompatibleNames(t *testing.T) {
+	st, _ := openTemp(t)
+	for _, name := range []string{"Worker_A", "worker.a", "-worker", strings.Repeat("a", 65)} {
+		if _, err := st.IssueInvite(name, protocol.RoleWorker, time.Hour, t0); err == nil {
+			t.Fatalf("invite issued for mailbox-incompatible name %q", name)
+		}
+	}
+	worker := mustIdentity(t, "worker-a", protocol.RoleWorker)
+	pub := worker.Public()
+	pub.Member = "Worker_A"
+	if _, err := st.RegisterMember(pub, "skill-1", nil, "owner", t0); err == nil {
+		t.Fatal("mailbox-incompatible member registered")
+	}
+	if _, err := st.IssueInvite("worker-a", protocol.RoleWorker, time.Hour, t0); err != nil {
+		t.Fatalf("valid invite refused: %v", err)
+	}
+}
+
+func TestMarkForwardFailedIsTerminalVisibleAndAuditedOnce(t *testing.T) {
+	st, _ := openTemp(t)
+	maestro, worker, _ := seedTeam(t, st)
+	res := accept(t, st, sealed(t, maestro, worker.Public(), "m-1", "task-1", t0), true, true, t0)
+	if unforwarded, err := st.Unforwarded(10); err != nil || len(unforwarded) != 1 {
+		t.Fatalf("unforwarded before failure: %d %v", len(unforwarded), err)
+	}
+	if err := st.MarkForwardFailed(res.QueueSeq, "boom", t0); err != nil {
+		t.Fatal(err)
+	}
+	// Terminal: a second mark neither retries nor re-audits.
+	if err := st.MarkForwardFailed(res.QueueSeq, "boom again", t0); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := st.PendingFor("worker-a", 10)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("failed mail must stay visible in pending: %d %v", len(pending), err)
+	}
+	if pending[0].Status != QueueFailed || pending[0].Attempts != 1 || pending[0].LastError != "boom" {
+		t.Fatalf("failed item: %+v", pending[0])
+	}
+	if unforwarded, err := st.Unforwarded(10); err != nil || len(unforwarded) != 0 {
+		t.Fatalf("failed mail still unforwarded: %d %v", len(unforwarded), err)
+	}
+	if redeliverable, err := st.RedeliverableFor("worker-a", 10); err != nil || len(redeliverable) != 0 {
+		t.Fatalf("failed mail still redeliverable: %d %v", len(redeliverable), err)
+	}
+	entries, err := st.AuditEntries(0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := 0
+	for _, e := range entries {
+		if e.Kind == "message.forward_failed" {
+			failures++
+		}
+	}
+	if failures != 1 {
+		t.Fatalf("forward_failed audited %d times, want exactly 1", failures)
+	}
+	// A recipient ack is proof of receipt and still drains it.
+	if n, err := st.AckQueue("worker-a", []string{"m-1"}, t0); err != nil || n != 1 {
+		t.Fatalf("ack of failed item: n=%d err=%v", n, err)
+	}
+	if pending, _ := st.PendingFor("worker-a", 10); len(pending) != 0 {
+		t.Fatalf("acked failed mail still pending: %+v", pending)
+	}
+}

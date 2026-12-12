@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -20,6 +22,9 @@ import (
 // secret is returned exactly once for the owner to hand over; only
 // its SHA-256 hash is stored and the audit entry carries no secret.
 func (s *Store) IssueInvite(member string, role protocol.Role, ttl time.Duration, now time.Time) (protocol.IssuedInvite, error) {
+	if !protocol.ValidMemberName(member) {
+		return protocol.IssuedInvite{}, fmt.Errorf("store: invalid member name %q: want 1..64 bytes of [a-z0-9-], starting with a letter or digit", member)
+	}
 	if !role.Valid() {
 		return protocol.IssuedInvite{}, fmt.Errorf("store: invalid role %q", role)
 	}
@@ -160,11 +165,14 @@ func (s *Store) RevokeInvite(member, actor string, now time.Time) (bool, error) 
 
 // Queue statuses: queued (durable, not yet relayed to the mailbox),
 // forwarded (relayed, awaiting recipient ack), local (addressed to
-// the maestro itself, awaiting the maestro agent's ack), acked.
+// the maestro itself, awaiting the maestro agent's ack), failed
+// (permanent relay failure: terminal, never retried, still visible
+// in PendingFor with its error until the recipient acks it), acked.
 const (
 	QueueQueued    = "queued"
 	QueueForwarded = "forwarded"
 	QueueLocal     = "local"
+	QueueFailed    = "failed"
 	QueueAcked     = "acked"
 )
 
@@ -375,8 +383,10 @@ func (s *Store) queueQuery(query string, args ...any) ([]QueueItem, error) {
 	return items, rows.Err()
 }
 
-// PendingFor returns the member's unacknowledged queue in order —
-// what redelivery on reconnect must offer again.
+// PendingFor returns the member's unacknowledged queue in order,
+// terminally failed items included: failed mail stays visible here
+// (status and last error) until the recipient acks it, so a
+// permanent relay failure is never silently dropped.
 func (s *Store) PendingFor(member string, limit int) ([]QueueItem, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
@@ -385,6 +395,22 @@ func (s *Store) PendingFor(member string, limit int) ([]QueueItem, error) {
 		`SELECT `+queueColumns+` FROM queue
 		 WHERE to_member = ? AND acked_at IS NULL ORDER BY seq LIMIT ?`,
 		member, limit)
+}
+
+// RedeliverableFor returns the member's unacknowledged mail that
+// reconnect redelivery must offer again: queued or already
+// forwarded items only. Local mail never relays and failed mail is
+// terminal, and neither may occupy the redelivery window ahead of
+// deliverable mail behind it.
+func (s *Store) RedeliverableFor(member string, limit int) ([]QueueItem, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	return s.queueQuery(
+		`SELECT `+queueColumns+` FROM queue
+		 WHERE to_member = ? AND acked_at IS NULL AND status IN (?, ?)
+		 ORDER BY seq LIMIT ?`,
+		member, QueueQueued, QueueForwarded, limit)
 }
 
 // Unforwarded returns queued mail not yet relayed to the mailbox,
@@ -401,23 +427,30 @@ func (s *Store) Unforwarded(limit int) ([]QueueItem, error) {
 
 // MarkForwarded records a successful mailbox relay. The item stays
 // pending until the recipient acks; forwarding again after a crash
-// is safe because the mailbox dedups by envelope ID.
+// is safe because the mailbox dedups by message ID. A terminally
+// failed or already acked item is never resurrected or re-audited
+// by a stale forwarding pass.
 func (s *Store) MarkForwarded(seq int64, now time.Time) error {
 	return s.withTx(func(tx *sql.Tx) error {
-		var envelopeID, to string
-		err := tx.QueryRow(`SELECT envelope_id, to_member FROM queue WHERE seq = ?`, seq).
-			Scan(&envelopeID, &to)
+		var envelopeID, to, status string
+		var ackedAt sql.NullInt64
+		err := tx.QueryRow(
+			`SELECT envelope_id, to_member, status, acked_at FROM queue WHERE seq = ?`, seq).
+			Scan(&envelopeID, &to, &status, &ackedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("store: queue item %d not found", seq)
 		}
 		if err != nil {
 			return err
 		}
+		if ackedAt.Valid || status == QueueFailed {
+			return nil
+		}
 		if _, err := tx.Exec(
 			`UPDATE queue SET status = ?, forwarded_at = COALESCE(forwarded_at, ?),
 				attempts = attempts + 1, last_error = ''
-			 WHERE seq = ? AND acked_at IS NULL`,
-			QueueForwarded, nanos(now), seq); err != nil {
+			 WHERE seq = ? AND acked_at IS NULL AND status != ?`,
+			QueueForwarded, nanos(now), seq, QueueFailed); err != nil {
 			return err
 		}
 		_, err = appendAuditTx(tx, "maestro", "message.forwarded", to,
@@ -426,25 +459,37 @@ func (s *Store) MarkForwarded(seq int64, now time.Time) error {
 	})
 }
 
-// MarkForwardFailed records a relay failure; the item stays queued
-// for the next attempt and the failure is audited.
+// MarkForwardFailed records a permanent relay failure (oversize,
+// ID conflict, invalid mailbox shape): the item moves to the
+// terminal failed state — excluded from Unforwarded and
+// RedeliverableFor, never retried or re-audited — while staying
+// visible in PendingFor with its error until the recipient acks
+// it. The transition is audited exactly once; marking an already
+// failed or acked item is a no-op. Transient failures never come
+// here: they leave the item queued for the next pass.
 func (s *Store) MarkForwardFailed(seq int64, errText string, now time.Time) error {
 	if len(errText) > 512 {
 		errText = errText[:512]
 	}
 	return s.withTx(func(tx *sql.Tx) error {
-		var envelopeID, to string
-		err := tx.QueryRow(`SELECT envelope_id, to_member FROM queue WHERE seq = ?`, seq).
-			Scan(&envelopeID, &to)
+		var envelopeID, to, status string
+		var ackedAt sql.NullInt64
+		err := tx.QueryRow(
+			`SELECT envelope_id, to_member, status, acked_at FROM queue WHERE seq = ?`, seq).
+			Scan(&envelopeID, &to, &status, &ackedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("store: queue item %d not found", seq)
 		}
 		if err != nil {
 			return err
 		}
+		if ackedAt.Valid || status == QueueFailed {
+			return nil
+		}
 		if _, err := tx.Exec(
-			`UPDATE queue SET attempts = attempts + 1, last_error = ? WHERE seq = ?`,
-			errText, seq); err != nil {
+			`UPDATE queue SET status = ?, attempts = attempts + 1, last_error = ?
+			 WHERE seq = ? AND acked_at IS NULL AND status != ?`,
+			QueueFailed, errText, seq, QueueFailed); err != nil {
 			return err
 		}
 		_, err = appendAuditTx(tx, "maestro", "message.forward_failed", to,
@@ -456,13 +501,18 @@ func (s *Store) MarkForwardFailed(seq int64, errText string, now time.Time) erro
 // AckQueue acknowledges the member's own queued envelopes by ID
 // (recipient heartbeat acks, or the maestro agent draining its
 // inbox). Another member's mail cannot be acked. Returns how many
-// were newly acked.
+// were newly acked. The audit detail carries the count and a hash
+// of the newly acked IDs, never the ID list itself: a heartbeat may
+// ack 500 envelopes, and listing them would exceed the audit detail
+// cap and roll the whole ack back, wedging the poll on that
+// heartbeat forever.
 func (s *Store) AckQueue(member string, envelopeIDs []string, now time.Time) (int, error) {
 	if len(envelopeIDs) == 0 {
 		return 0, nil
 	}
 	acked := 0
 	err := s.withTx(func(tx *sql.Tx) error {
+		var newlyAcked []string
 		for _, id := range envelopeIDs {
 			res, err := tx.Exec(
 				`UPDATE queue SET status = ?, acked_at = ?
@@ -471,21 +521,40 @@ func (s *Store) AckQueue(member string, envelopeIDs []string, now time.Time) (in
 			if err != nil {
 				return err
 			}
-			n, _ := res.RowsAffected()
-			acked += int(n)
+			if n, _ := res.RowsAffected(); n > 0 {
+				acked += int(n)
+				newlyAcked = append(newlyAcked, id)
+			}
 		}
 		if acked == 0 {
 			return nil
 		}
 		_, err := appendAuditTx(tx, member, "queue.acked", member,
-			map[string]any{"count": acked, "ids": envelopeIDs}, now)
+			map[string]any{"count": acked, "ids_sha256": ackedIDsHash(newlyAcked)}, now)
 		return err
 	})
 	return acked, err
 }
 
+// ackedIDsHash hashes acked envelope IDs in order, length-prefixed
+// under a domain separator, so the audit entry commits to exactly
+// which envelopes were acked without listing them.
+func ackedIDsHash(ids []string) string {
+	h := sha256.New()
+	h.Write([]byte("muse-maestro-bridge/queue-acked/v1\n"))
+	var lenBuf [8]byte
+	for _, id := range ids {
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(id)))
+		h.Write(lenBuf[:])
+		h.Write([]byte(id))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // QueueDepths returns unacknowledged counts per recipient and total,
-// for queue-depth alerting.
+// for queue-depth alerting. Terminally failed mail counts until
+// acked: it is undelivered mail the owner must see, not depth that
+// silently disappears.
 func (s *Store) QueueDepths() (map[string]int, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

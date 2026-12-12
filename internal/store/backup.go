@@ -64,9 +64,12 @@ func syncDir(dir string) {
 }
 
 // Backup writes a consistent snapshot (VACUUM INTO) to destPath,
-// which must not exist, plus a manifest beside it, both 0600 and
-// fsynced. The backup is audited in the live log; the manifest
-// anchor is the chain head the snapshot contains.
+// which must not exist, plus a manifest beside it. Both files are
+// 0600 (the snapshot is chmodded right after VACUUM creates it; the
+// containing directory is created 0700) and both are fsynced with
+// the error checked; the directory sync is best-effort. The backup
+// is audited in the live log; the manifest anchor is the chain head
+// the snapshot contains.
 func (s *Store) Backup(destPath string, now time.Time) (BackupManifest, error) {
 	if err := requireNow(now); err != nil {
 		return BackupManifest{}, err
@@ -103,6 +106,20 @@ func (s *Store) Backup(destPath string, now time.Time) (BackupManifest, error) {
 	if err := os.Chmod(destPath, 0o600); err != nil {
 		return cleanup(err)
 	}
+	// Fsync the snapshot itself, checked: a backup that only
+	// reached the page cache is not a backup. (The directory sync
+	// below stays best-effort; some filesystems refuse it.)
+	bf, err := os.OpenFile(destPath, os.O_RDWR, 0)
+	if err != nil {
+		return cleanup(err)
+	}
+	if err := bf.Sync(); err != nil {
+		bf.Close()
+		return cleanup(err)
+	}
+	if err := bf.Close(); err != nil {
+		return cleanup(err)
+	}
 	digest, err := hashFile(destPath)
 	if err != nil {
 		return cleanup(err)
@@ -132,10 +149,6 @@ func (s *Store) Backup(destPath string, now time.Time) (BackupManifest, error) {
 	}
 	if err := f.Close(); err != nil {
 		return cleanup(err)
-	}
-	if bf, err := os.Open(destPath); err == nil {
-		_ = bf.Sync()
-		_ = bf.Close()
 	}
 	syncDir(filepath.Dir(destPath))
 	if _, err := s.AppendAudit("maestro", "backup.created", manifest.DBFile,

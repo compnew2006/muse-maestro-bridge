@@ -129,6 +129,9 @@ func (s *Store) ListMembers() ([]Member, error) {
 // existing name are refused — key change is rotation or a new join,
 // never a silent replacement. A revoked identity stays refused.
 func (s *Store) RegisterMember(pub protocol.PublicIdentity, skillVersion string, capabilities []string, actor string, now time.Time) (Member, error) {
+	if len(skillVersion) > 128 {
+		return Member{}, errors.New("store: skill version too long")
+	}
 	if err := pub.Validate(); err != nil {
 		return Member{}, err
 	}
@@ -296,6 +299,9 @@ func (s *Store) RevokeMember(member, actor, reason string, now time.Time) error 
 	if strings.TrimSpace(reason) == "" {
 		return errors.New("store: revocation requires a reason")
 	}
+	if len(reason) > 512 {
+		return errors.New("store: revocation reason too long")
+	}
 	return s.withTx(func(tx *sql.Tx) error {
 		existing, ok, err := getMemberTx(tx, member)
 		if err != nil {
@@ -327,6 +333,9 @@ func (s *Store) RevokeMember(member, actor, reason string, now time.Time) error 
 // skill version/capabilities when supplied. A skill-version change
 // is audited; plain touches are covered by the message audit entry.
 func (s *Store) TouchMember(member, skillVersion string, capabilities []string, now time.Time) error {
+	if len(skillVersion) > 128 {
+		return errors.New("store: skill version too long")
+	}
 	return s.withTx(func(tx *sql.Tx) error {
 		existing, ok, err := getMemberTx(tx, member)
 		if err != nil {
