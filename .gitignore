@@ -32,3 +32,10 @@ credentials*
 .DS_Store
 .idea/
 .vscode/
+
+# Throwaway prototype runtime state (queue, receipts, tokens) — never commit
+/prototype/wake/state/
+queue.jsonl
+receipts/
+*.receipt.json
+token*.txt
