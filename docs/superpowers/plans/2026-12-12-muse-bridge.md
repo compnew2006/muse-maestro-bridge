@@ -89,12 +89,18 @@ small interface, behaviour hidden behind it, tested through that interface.
 **Files:** Create `prototype/wake/` (clearly marked throwaway, mattpocock prototype rules: trivial to run, no polish, surface state)
 **Interfaces:** Produces two verdicts: (a) the mechanism by which a persistent client on a member account wakes that account's Muse immediately on message arrival, with measured latency, working while the owner sleeps and with no owner intervention; (b) how clients reach the maestro-hosted service inbound at a stable, authenticated, TLS-protected address from other Muse accounts. The owner supplies the second account at this gate, in his own time.
 
-- [ ] Enumerate candidate wake mechanisms available on a Muse account (hooks, scheduled runs, side-chat injection, mail watch, other runtime surfaces); check GitHub/docs for prior art first — starting with usedhonda/muse-agent-bridge (MIT), whose wake hook polls a durable queue every 5 seconds to start a Muse turn
-- [ ] Build the smallest throwaway prototype for the most promising mechanism: external trigger → member Muse wakes → writes a visible receipt
+- [x] Enumerate candidate wake mechanisms available on a Muse account (hooks, scheduled runs, side-chat injection, mail watch, other runtime surfaces); check GitHub/docs for prior art first — starting with usedhonda/muse-agent-bridge (MIT), whose wake hook polls a durable queue every 5 seconds to start a Muse turn
+  - Local part done 2026-12-12: usedhonda studied (its wake hook is assumed on the runtime, not supplied by the repo; offline tests only). Candidates ranked in `prototype/wake/NOTES.md`; most promising = official Muse hook polling a durable local queue every 5s. No live Muse wake claimed.
+- [x] Build the smallest throwaway prototype for the most promising mechanism: external trigger → member Muse wakes → writes a visible receipt
+  - Local part done 2026-12-12: `prototype/wake/` (Go stdlib) — one-time-token HTTP intake → durable queue → polling watcher writes a visible receipt with send→receipt latency; restart/idempotency tested. The watcher is a measurement stand-in; a live member Muse waking is NOT yet proven (see open boxes below).
 - [ ] Prove inbound transport in the same spike: second account connects to the maestro service, authenticates, exchanges one message each way; record address stability, TLS, and what happens on maestro restart
+  - OPEN — waits for the owner's second account. Local loopback + one-time-token auth proven only; exact live steps listed in ADR-0005.
 - [ ] Run it against the owner's second account; record latency and failure modes
-- [ ] Capture verdicts in `docs/adr/0003-wake-mechanism.md` and `docs/adr/0005-transport.md`; if either gate fails, STOP and return to design before any further building
-- [ ] Commit prototype to a throwaway branch; main keeps only the ADR
+  - OPEN — waits for the owner's second account. Exact live steps (wake latency, failure modes) listed in ADR-0003.
+- [x] Capture verdicts in `docs/adr/0003-wake-mechanism.md` and `docs/adr/0005-transport.md`; if either gate fails, STOP and return to design before any further building
+  - Local verdicts captured 2026-12-12 as explicitly partial; the final gate verdict stays OPEN until the two boxes above run live. STOP rule unchanged.
+- [x] Commit prototype to a throwaway branch; main keeps only the ADR
+  - Prototype committed on branch `task1-double-gate-local` with a PR to main per owner GitHub/PR rules (2026-12-12); it is marked throwaway and is to be removed once the gate verdict lands, leaving the ADRs as the durable record.
 
 ### Task 1B: Threat model and trust root
 
