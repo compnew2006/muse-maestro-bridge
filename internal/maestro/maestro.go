@@ -1,0 +1,685 @@
+// Package maestro is the maestro service: it routes signed
+// protocol envelopes between members through the owner-owned
+// mailbox relay (ADR-0005), on top of the durable store (roster,
+// queue, hash-chained audit). The maestro decides and records; the
+// mailbox only transports. Mail is durably queued before it is
+// relayed and before the inbound mailbox message is acked, so a
+// crash at any point redelivers instead of losing — and envelope
+// dedup makes redelivery safe.
+package maestro
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"muse-maestro-bridge/internal/protocol"
+	"muse-maestro-bridge/internal/store"
+)
+
+// AlertSink receives newly raised alerts for immediate surfacing in
+// the owner chat. Alerts are always persisted first; the sink is
+// the fast path, the store is the record.
+type AlertSink interface {
+	Notify(ctx context.Context, alert store.Alert) error
+}
+
+// AlertSinkFunc adapts a function to AlertSink.
+type AlertSinkFunc func(ctx context.Context, alert store.Alert) error
+
+func (f AlertSinkFunc) Notify(ctx context.Context, alert store.Alert) error {
+	return f(ctx, alert)
+}
+
+// Config tunes the service. Zero values get the defaults noted;
+// retention durations stay zero (keep forever) until the owner sets
+// them (ADR-0006).
+type Config struct {
+	Name                string // maestro member name, default "maestro"
+	PollInterval        time.Duration
+	AlertInterval       time.Duration
+	AbsenceThreshold    time.Duration // member unseen longer → alert
+	QueueDepthThreshold int           // unacked per member above → alert
+	RenotifyInterval    time.Duration // min gap between repeat alerts
+	AnchorInterval      time.Duration // audit anchor export cadence
+	BackupInterval      time.Duration // 0 = manual only
+	BackupDir           string
+	BackupKeep          int
+	Retention           store.RetentionPolicy
+	RetentionInterval   time.Duration
+	Now                 func() time.Time
+	Logger              *slog.Logger
+}
+
+func (c *Config) defaults() {
+	if c.Name == "" {
+		c.Name = "maestro"
+	}
+	if c.PollInterval <= 0 {
+		c.PollInterval = 5 * time.Second
+	}
+	if c.AlertInterval <= 0 {
+		c.AlertInterval = time.Minute
+	}
+	if c.AbsenceThreshold <= 0 {
+		c.AbsenceThreshold = 10 * time.Minute
+	}
+	if c.QueueDepthThreshold <= 0 {
+		c.QueueDepthThreshold = 50
+	}
+	if c.RenotifyInterval <= 0 {
+		c.RenotifyInterval = time.Hour
+	}
+	if c.AnchorInterval <= 0 {
+		c.AnchorInterval = 24 * time.Hour
+	}
+	if c.BackupKeep <= 0 {
+		c.BackupKeep = 7
+	}
+	if c.RetentionInterval <= 0 {
+		c.RetentionInterval = 24 * time.Hour
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	if c.Logger == nil {
+		c.Logger = slog.Default()
+	}
+}
+
+// Service is the running maestro. identity is the maestro's private
+// identity (decrypts joins/heartbeats, seals outbound mail); it
+// never leaves this account. mailbox may be nil for local-only use
+// (tests, CLI queue inspection): routing then queues durably and
+// forwarding waits for a configured relay.
+type Service struct {
+	store    *store.Store
+	identity *protocol.Identity
+	mailbox  *MailboxClient
+	cfg      Config
+	sink     AlertSink
+}
+
+// NewService wires the service and verifies the maestro identity is
+// registered on the roster with the maestro role.
+func NewService(st *store.Store, identity *protocol.Identity, mailbox *MailboxClient, cfg Config, sink AlertSink) (*Service, error) {
+	cfg.defaults()
+	if identity == nil {
+		return nil, errors.New("maestro: nil identity")
+	}
+	if identity.Member() != cfg.Name {
+		return nil, fmt.Errorf("maestro: identity is %q, service name is %q", identity.Member(), cfg.Name)
+	}
+	member, ok, err := st.GetMember(cfg.Name)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("maestro: %q is not on the roster; run init first", cfg.Name)
+	}
+	if member.CurrentRole != protocol.RoleMaestro {
+		return nil, fmt.Errorf("maestro: %q current role is %q, not maestro", cfg.Name, member.CurrentRole)
+	}
+	if member.Fingerprint != identity.Fingerprint() {
+		return nil, errors.New("maestro: identity keys do not match the roster fingerprint")
+	}
+	return &Service{store: st, identity: identity, mailbox: mailbox, cfg: cfg, sink: sink}, nil
+}
+
+// Store exposes the durable store for CLI/owner operations.
+func (s *Service) Store() *store.Store { return s.store }
+
+// Name returns the maestro member name.
+func (s *Service) Name() string { return s.cfg.Name }
+
+func (s *Service) now() time.Time { return s.cfg.Now().UTC() }
+
+// Join processes a sealed member.announce join envelope: decrypt,
+// redeem the invite and register pending owner confirmation,
+// atomically in the store.
+func (s *Service) Join(env protocol.Envelope) (store.Member, error) {
+	payload, err := protocol.OpenJoin(env, s.identity)
+	if err != nil {
+		_ = s.store.RejectUndecodable(env.From, "join_open_failed", s.now())
+		return store.Member{}, fmt.Errorf("%w: %v", store.ErrJoinRejected, err)
+	}
+	member, err := s.store.JoinMember(payload, s.now())
+	if err != nil {
+		return store.Member{}, err
+	}
+	s.cfg.Logger.Info("member joined, pending owner fingerprint confirmation",
+		"member", member.Name, "fingerprint", member.Fingerprint)
+	return member, nil
+}
+
+// SubmitResult reports one routed envelope.
+type SubmitResult struct {
+	Duplicate   bool
+	QueueSeq    int64
+	Forwarded   int   // items relayed to the mailbox by this submit
+	Redelivered int   // unacked items re-offered on announce
+	ForwardErr  error // relay failed; mail stays durably queued
+}
+
+// Submit routes one envelope: joins register, heartbeats touch
+// last-seen and ack delivered mail, announces refresh the roster
+// and trigger redelivery of unacked mail, everything else is
+// verified, deduped, durably queued for its recipient, and relayed
+// through the mailbox. Verification and rejection auditing happen
+// in the store accept gate.
+func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResult, error) {
+	now := s.now()
+	switch {
+	case env.Type == protocol.MessageMemberAnnounce && env.Encrypted:
+		if _, err := s.Join(env); err != nil {
+			return SubmitResult{}, err
+		}
+		return SubmitResult{}, nil
+	case env.Type == protocol.MessageMemberAnnounce:
+		return s.submitAnnounce(ctx, env, now)
+	case env.Type == protocol.MessageHeartbeat && env.To == s.cfg.Name:
+		return s.submitHeartbeat(env, now)
+	default:
+		wire, err := protocol.Encode(env)
+		if err != nil {
+			return SubmitResult{}, err
+		}
+		relay := env.To != s.cfg.Name
+		accepted, err := s.store.AcceptEnvelope(env, wire, true, relay, now)
+		if err != nil {
+			return SubmitResult{}, err
+		}
+		result := SubmitResult{Duplicate: accepted.Duplicate, QueueSeq: accepted.QueueSeq}
+		if relay && !accepted.Duplicate && s.mailbox != nil {
+			forwarded, err := s.ForwardPending(ctx)
+			result.Forwarded = forwarded
+			result.ForwardErr = err
+		}
+		return result, nil
+	}
+}
+
+func (s *Service) submitAnnounce(ctx context.Context, env protocol.Envelope, now time.Time) (SubmitResult, error) {
+	announce, err := protocol.ParseAnnounce(env)
+	if err != nil {
+		_ = s.store.RejectUndecodable(env.From, "announce_invalid", now)
+		return SubmitResult{}, fmt.Errorf("%w: %v", store.ErrJoinRejected, err)
+	}
+	member, ok, err := s.store.GetMember(env.From)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	if !ok || member.Revoked || member.Fingerprint != announce.Fingerprint {
+		// Announce with keys the roster does not hold: rotation or
+		// a fresh join is the path, never a silent key swap.
+		_ = s.store.RejectUndecodable(env.From, "announce_keys_not_on_roster", now)
+		return SubmitResult{}, fmt.Errorf("%w: announce from %q does not match roster",
+			store.ErrJoinRejected, env.From)
+	}
+	wire, err := protocol.Encode(env)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	accepted, err := s.store.AcceptEnvelope(env, wire, false, false, now)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	if err := s.store.TouchMember(env.From, announce.SkillVersion, announce.Capabilities, now); err != nil {
+		return SubmitResult{}, err
+	}
+	_, _ = s.store.ClearAlerts("member_absent", env.From, now)
+	result := SubmitResult{Duplicate: accepted.Duplicate}
+	if s.mailbox != nil && env.From != s.cfg.Name {
+		redelivered, err := s.Redeliver(ctx, env.From)
+		result.Redelivered = redelivered
+		result.ForwardErr = err
+	}
+	return result, nil
+}
+
+func (s *Service) submitHeartbeat(env protocol.Envelope, now time.Time) (SubmitResult, error) {
+	payload, err := protocol.OpenHeartbeat(env, s.identity)
+	if err != nil {
+		_ = s.store.RejectUndecodable(env.From, "heartbeat_invalid", now)
+		return SubmitResult{}, fmt.Errorf("%w: %v", store.ErrJoinRejected, err)
+	}
+	wire, err := protocol.Encode(env)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	accepted, err := s.store.AcceptEnvelope(env, wire, false, false, now)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	if err := s.store.TouchMember(env.From, payload.SkillVersion, nil, now); err != nil {
+		return SubmitResult{}, err
+	}
+	if _, err := s.store.AckQueue(env.From, payload.AckedIDs, now); err != nil {
+		return SubmitResult{}, err
+	}
+	_, _ = s.store.ClearAlerts("member_absent", env.From, now)
+	return SubmitResult{Duplicate: accepted.Duplicate}, nil
+}
+
+// SendAsMaestro seals and routes a maestro-originated envelope.
+// The payload is encrypted to the recipient; the mailbox relay and
+// the audit log see metadata only.
+func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.MessageType, taskID string, scope protocol.Scope, payload []byte) (protocol.Envelope, error) {
+	recipient, ok, err := s.store.GetMember(to)
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	if !ok {
+		return protocol.Envelope{}, fmt.Errorf("%w: %s", protocol.ErrUnknownMember, to)
+	}
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return protocol.Envelope{}, err
+	}
+	id := "m-" + hex.EncodeToString(raw)
+	env, err := protocol.NewEnvelope(protocol.EnvelopeParams{
+		ID: id, IdempotencyKey: id, From: s.cfg.Name, To: to,
+		Type: typ, TaskID: taskID, Scope: scope,
+		Payload: payload, SentAt: s.now(),
+	})
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	if err := env.Seal(s.identity, recipient.PublicIdentity()); err != nil {
+		return protocol.Envelope{}, err
+	}
+	result, err := s.Submit(ctx, env)
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	if result.ForwardErr != nil {
+		s.cfg.Logger.Warn("maestro mail queued, relay pending",
+			"id", id, "to", to, "error", result.ForwardErr)
+	}
+	return env, nil
+}
+
+// mailboxID namespaces the relay message ID by hop and sender: the
+// Worker dedups by ID globally, so two members using the same
+// envelope ID must not collide, and the maestro's forwarded copy
+// (maestro.<from>.<id>) must not collide with the member's inbound
+// copy (<from>.<id>) already sitting in the relay.
+func mailboxID(env protocol.Envelope) string {
+	return "maestro." + env.From + "." + env.ID
+}
+
+// forwardOne relays one queued item. Permanent failures (oversize,
+// ID conflict, bad shape) are recorded on the item and alerted;
+// transient failures return an error and leave the item queued for
+// the next pass without audit spam.
+func (s *Service) forwardOne(ctx context.Context, item store.QueueItem) error {
+	now := s.now()
+	_, err := s.mailbox.Send(ctx, mailboxID(item.Envelope),
+		item.Envelope.To, string(item.Wire))
+	if err == nil {
+		return s.store.MarkForwarded(item.Seq, now)
+	}
+	if errors.Is(err, ErrMailboxTooLarge) || errors.Is(err, ErrMailboxConflict) {
+		_ = s.store.MarkForwardFailed(item.Seq, err.Error(), now)
+		s.raiseAlert(ctx, "forward_failed", item.Envelope.To,
+			fmt.Sprintf("envelope %s to %s cannot relay: %v", item.Envelope.ID, item.Envelope.To, err))
+		return nil
+	}
+	if errors.Is(err, ErrMailboxAuth) {
+		s.raiseAlert(ctx, "mailbox_auth", "",
+			"mailbox relay rejected the maestro token; forwarding is stopped until it is fixed")
+	}
+	return err
+}
+
+// ForwardPending relays queued mail to the mailbox, oldest first.
+// It stops at the first transient failure (relay down/auth) and
+// reports how many items were relayed.
+func (s *Service) ForwardPending(ctx context.Context) (int, error) {
+	if s.mailbox == nil {
+		return 0, nil
+	}
+	items, err := s.store.Unforwarded(100)
+	if err != nil {
+		return 0, err
+	}
+	forwarded := 0
+	for _, item := range items {
+		if err := s.forwardOne(ctx, item); err != nil {
+			return forwarded, err
+		}
+		forwarded++
+	}
+	return forwarded, nil
+}
+
+// Redeliver re-offers a member's unacknowledged mail through the
+// mailbox (reconnect catch-up). The relay dedups identical
+// messages, and the member dedups by idempotency key, so offering
+// again is always safe.
+func (s *Service) Redeliver(ctx context.Context, member string) (int, error) {
+	if s.mailbox == nil {
+		return 0, nil
+	}
+	items, err := s.store.PendingFor(member, 100)
+	if err != nil {
+		return 0, err
+	}
+	redelivered := 0
+	for _, item := range items {
+		if item.Status == store.QueueLocal {
+			continue
+		}
+		if err := s.forwardOne(ctx, item); err != nil {
+			return redelivered, err
+		}
+		redelivered++
+	}
+	return redelivered, nil
+}
+
+// PollResult counts one mailbox poll pass.
+type PollResult struct {
+	Received   int
+	Joined     int
+	Routed     int
+	Duplicates int
+	Rejected   int
+	Forwarded  int
+}
+
+func isRejection(err error) bool {
+	for _, sentinel := range []error{
+		protocol.ErrUnknownMember, protocol.ErrRevokedMember,
+		protocol.ErrUnsigned, protocol.ErrBadSignature,
+		protocol.ErrIdempotencyConflict, protocol.ErrInviteInvalid,
+		protocol.ErrInviteExpired, protocol.ErrInviteUsed,
+		protocol.ErrInviteRevoked, store.ErrJoinRejected,
+	} {
+		if errors.Is(err, sentinel) {
+			return true
+		}
+	}
+	return false
+}
+
+// PollMailbox pulls the maestro's mailbox inbox and routes each
+// message. The transport sender must match the envelope sender
+// (claimed_member is never trusted). Audited rejections are acked
+// away so poison mail cannot block the queue; transient failures
+// leave the message unacked for the next poll.
+func (s *Service) PollMailbox(ctx context.Context) (PollResult, error) {
+	var result PollResult
+	if s.mailbox == nil {
+		return result, nil
+	}
+	messages, err := s.mailbox.Inbox(ctx)
+	if err != nil {
+		if errors.Is(err, ErrMailboxAuth) {
+			s.raiseAlert(ctx, "mailbox_auth", "",
+				"mailbox relay rejected the maestro token; polling is stopped until it is fixed")
+		}
+		return result, err
+	}
+	for _, msg := range messages {
+		result.Received++
+		env, err := protocol.Decode([]byte(msg.Body))
+		if err != nil {
+			_ = s.store.RejectUndecodable(msg.Sender, "undecodable_envelope", s.now())
+			result.Rejected++
+			if err := s.mailbox.Ack(ctx, msg.ID); err != nil {
+				return result, err
+			}
+			continue
+		}
+		if msg.Sender != env.From {
+			_ = s.store.RejectUndecodable(msg.Sender, "sender_mismatch", s.now())
+			result.Rejected++
+			if err := s.mailbox.Ack(ctx, msg.ID); err != nil {
+				return result, err
+			}
+			continue
+		}
+		joined := env.Type == protocol.MessageMemberAnnounce && env.Encrypted
+		submitted, err := s.Submit(ctx, env)
+		if err != nil {
+			if !isRejection(err) {
+				return result, err
+			}
+			result.Rejected++
+		} else {
+			switch {
+			case joined:
+				result.Joined++
+			case submitted.Duplicate:
+				result.Duplicates++
+			default:
+				result.Routed++
+			}
+			result.Forwarded += submitted.Forwarded
+		}
+		if err := s.mailbox.Ack(ctx, msg.ID); err != nil {
+			return result, err
+		}
+	}
+	return result, nil
+}
+
+// raiseAlert persists an alert and notifies the sink when newly
+// raised. Sink failures are logged; the persisted alert remains.
+func (s *Service) raiseAlert(ctx context.Context, kind, member, detail string) {
+	alert, raised, err := s.store.RaiseAlert(kind, member, detail, s.now(), s.cfg.RenotifyInterval)
+	if err != nil {
+		s.cfg.Logger.Error("raise alert", "kind", kind, "member", member, "error", err)
+		return
+	}
+	if !raised {
+		return
+	}
+	s.cfg.Logger.Warn("alert raised", "kind", kind, "member", member, "detail", detail)
+	if s.sink != nil {
+		if err := s.sink.Notify(ctx, alert); err != nil {
+			s.cfg.Logger.Error("alert sink", "kind", kind, "error", err)
+		}
+	}
+}
+
+// CheckAlerts evaluates member absence, queue depth, and audit
+// anchor cadence, raising persisted alerts (and notifying the sink)
+// for new conditions and clearing resolved ones. Returns the newly
+// raised alerts.
+func (s *Service) CheckAlerts(ctx context.Context) ([]store.Alert, error) {
+	now := s.now()
+	var raised []store.Alert
+	raise := func(kind, member, detail string) {
+		alert, isNew, err := s.store.RaiseAlert(kind, member, detail, now, s.cfg.RenotifyInterval)
+		if err != nil {
+			s.cfg.Logger.Error("raise alert", "kind", kind, "error", err)
+			return
+		}
+		if isNew {
+			raised = append(raised, alert)
+			if s.sink != nil {
+				if err := s.sink.Notify(ctx, alert); err != nil {
+					s.cfg.Logger.Error("alert sink", "kind", kind, "error", err)
+				}
+			}
+		}
+	}
+	members, err := s.store.ListMembers()
+	if err != nil {
+		return raised, err
+	}
+	depths, _, err := s.store.QueueDepths()
+	if err != nil {
+		return raised, err
+	}
+	for _, member := range members {
+		if member.Revoked || member.Name == s.cfg.Name {
+			continue
+		}
+		lastSeen := member.JoinedAt
+		if member.LastSeenAt != nil {
+			lastSeen = *member.LastSeenAt
+		}
+		if now.Sub(lastSeen) > s.cfg.AbsenceThreshold {
+			raise("member_absent", member.Name, fmt.Sprintf(
+				"member %s unseen since %s (%d unacked queued)",
+				member.Name, lastSeen.Format(time.RFC3339), depths[member.Name]))
+		} else {
+			_, _ = s.store.ClearAlerts("member_absent", member.Name, now)
+		}
+		if depths[member.Name] > s.cfg.QueueDepthThreshold {
+			raise("queue_depth", member.Name, fmt.Sprintf(
+				"member %s has %d unacked queued (threshold %d)",
+				member.Name, depths[member.Name], s.cfg.QueueDepthThreshold))
+		} else {
+			_, _ = s.store.ClearAlerts("queue_depth", member.Name, now)
+		}
+	}
+	head, err := s.store.AuditHead()
+	if err != nil {
+		return raised, err
+	}
+	if head.Seq > 0 {
+		_, exportedAt, exported, err := s.store.LastAnchorExport()
+		if err != nil {
+			return raised, err
+		}
+		if !exported || now.Sub(exportedAt) > s.cfg.AnchorInterval {
+			raw, _ := json.Marshal(head)
+			raise("anchor_due", "", fmt.Sprintf(
+				"audit anchor due: copy this head outside the maestro (owner chat): %s", raw))
+		} else {
+			_, _ = s.store.ClearAlerts("anchor_due", "", now)
+		}
+	}
+	return raised, nil
+}
+
+// AnchorNow returns the current audit head and records its export.
+// The caller surfaces it outside the maestro (owner chat).
+func (s *Service) AnchorNow(actor string) (store.Anchor, error) {
+	head, err := s.store.AuditHead()
+	if err != nil {
+		return store.Anchor{}, err
+	}
+	if err := s.store.RecordAnchorExport(head, actor, s.now()); err != nil {
+		return store.Anchor{}, err
+	}
+	_, _ = s.store.ClearAlerts("anchor_due", "", s.now())
+	return head, nil
+}
+
+// BackupNow takes a backup into the configured directory and prunes
+// older backups beyond the keep count. Failures raise an alert.
+func (s *Service) BackupNow() (store.BackupManifest, error) {
+	if s.cfg.BackupDir == "" {
+		return store.BackupManifest{}, errors.New("maestro: backup directory not configured")
+	}
+	now := s.now()
+	dest := filepath.Join(s.cfg.BackupDir,
+		"maestro-"+now.Format("20060102-150405")+".db")
+	manifest, err := s.store.Backup(dest, now)
+	if err != nil {
+		s.raiseAlert(context.Background(), "backup_failed", "",
+			fmt.Sprintf("scheduled backup failed: %v", err))
+		return store.BackupManifest{}, err
+	}
+	if err := s.pruneBackups(); err != nil {
+		s.cfg.Logger.Warn("prune backups", "error", err)
+	}
+	return manifest, nil
+}
+
+func (s *Service) pruneBackups() error {
+	entries, err := os.ReadDir(s.cfg.BackupDir)
+	if err != nil {
+		return err
+	}
+	var backups []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "maestro-") && strings.HasSuffix(entry.Name(), ".db") {
+			backups = append(backups, entry.Name())
+		}
+	}
+	sort.Strings(backups)
+	for len(backups) > s.cfg.BackupKeep {
+		oldest := backups[0]
+		backups = backups[1:]
+		if err := os.Remove(filepath.Join(s.cfg.BackupDir, oldest)); err != nil {
+			return err
+		}
+		_ = os.Remove(filepath.Join(s.cfg.BackupDir, oldest+".manifest.json"))
+		if _, err := s.store.AppendAudit("maestro", "backup.pruned", oldest, nil, s.now()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Run is the service loop: poll and forward, check alerts, take
+// scheduled backups, apply retention. It runs until ctx is
+// cancelled; transient relay failures are logged and retried on the
+// next tick, never fatal — queued mail waits durably.
+func (s *Service) Run(ctx context.Context) error {
+	s.cfg.Logger.Info("maestro service starting", "member", s.cfg.Name,
+		"mailbox", s.mailbox != nil)
+	poll := time.NewTicker(s.cfg.PollInterval)
+	defer poll.Stop()
+	alerts := time.NewTicker(s.cfg.AlertInterval)
+	defer alerts.Stop()
+	var backupC, retentionC <-chan time.Time
+	if s.cfg.BackupInterval > 0 && s.cfg.BackupDir != "" {
+		ticker := time.NewTicker(s.cfg.BackupInterval)
+		defer ticker.Stop()
+		backupC = ticker.C
+	}
+	if s.cfg.RetentionInterval > 0 {
+		ticker := time.NewTicker(s.cfg.RetentionInterval)
+		defer ticker.Stop()
+		retentionC = ticker.C
+	}
+	cycle := func() {
+		if _, err := s.PollMailbox(ctx); err != nil && ctx.Err() == nil {
+			s.cfg.Logger.Warn("mailbox poll", "error", err)
+		}
+		if _, err := s.ForwardPending(ctx); err != nil && ctx.Err() == nil {
+			s.cfg.Logger.Warn("forward pending", "error", err)
+		}
+	}
+	cycle()
+	if _, err := s.CheckAlerts(ctx); err != nil {
+		s.cfg.Logger.Warn("check alerts", "error", err)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			s.cfg.Logger.Info("maestro service stopping")
+			return nil
+		case <-poll.C:
+			cycle()
+		case <-alerts.C:
+			if _, err := s.CheckAlerts(ctx); err != nil {
+				s.cfg.Logger.Warn("check alerts", "error", err)
+			}
+		case <-backupC:
+			if _, err := s.BackupNow(); err != nil {
+				s.cfg.Logger.Warn("scheduled backup", "error", err)
+			}
+		case <-retentionC:
+			if _, err := s.store.ApplyRetention(s.cfg.Retention, "maestro", s.now()); err != nil {
+				s.cfg.Logger.Warn("retention", "error", err)
+			}
+		}
+	}
+}
