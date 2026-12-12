@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -205,4 +206,27 @@ func TestInitAndInviteRejectMailboxIncompatibleNames(t *testing.T) {
 		t.Fatal("invite accepted a mailbox-incompatible member name")
 	}
 	c.mustRun("invite", "--db", c.db, "--member", "worker-a", "--role", "worker")
+}
+
+func TestPublicIdentityExportForClientInstall(t *testing.T) {
+	c := newCLI(t)
+	c.init()
+	out := c.mustRun("public-identity", "--identity", c.ident)
+	var pub protocol.PublicIdentity
+	if err := json.Unmarshal([]byte(out), &pub); err != nil {
+		t.Fatalf("public-identity output is not identity JSON: %v\n%s", err, out)
+	}
+	if pub.Member != "maestro" || pub.Role != protocol.RoleMaestro {
+		t.Fatalf("public identity: %+v", pub)
+	}
+	fp, err := pub.Fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(c.stderr.String(), fp) {
+		t.Fatalf("fingerprint not surfaced for pinning: stderr=%s", c.stderr.String())
+	}
+	if strings.Contains(out, "private") {
+		t.Fatal("public identity export mentions private material")
+	}
 }

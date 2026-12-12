@@ -40,8 +40,10 @@ receipts/
 *.receipt.json
 token*.txt
 
-# Maestro runtime secrets/backups — never commit (Task 3)
+# Maestro/client runtime secrets/backups — never commit (Task 3/4)
 *identity*.json
 *.token
+*.token.tmp-*
+maestro-public.json
 *.db.manifest.json
 /backups/

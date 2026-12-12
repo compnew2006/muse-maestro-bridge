@@ -52,6 +52,8 @@ const usage = `usage: maestro <command> [flags]
   backup        write a verified backup + manifest
   restore       restore a backup into a clean directory
   retention     delete expired records (zero days = keep forever)
+  public-identity  print the maestro public identity JSON + fingerprint
+                (for the client install prompt; public material only)
   join-mailbox  redeem a mailbox invite, token to a 0600 file
   health        check the mailbox relay
   poll          one mailbox poll + forward + alert check
@@ -82,7 +84,8 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"audit-verify": c.cmdAuditVerify, "backup": c.cmdBackup,
 		"restore": c.cmdRestore, "retention": c.cmdRetention,
 		"join-mailbox": c.cmdJoinMailbox, "health": c.cmdHealth,
-		"poll": c.cmdPoll, "serve": c.cmdServe,
+		"public-identity": c.cmdPublicIdentity,
+		"poll":            c.cmdPoll, "serve": c.cmdServe,
 	}
 	fn, ok := commands[args[0]]
 	if !ok {
@@ -629,6 +632,30 @@ func (c *cliEnv) cmdRetention(args []string) error {
 		fmt.Fprintf(c.stdout, "audit checkpoint seq=%d hash=%s\n",
 			result.Checkpoint.Seq, result.Checkpoint.Hash)
 	}
+	return nil
+}
+
+// cmdPublicIdentity prints the maestro's public identity JSON for
+// the client install prompt, with the fingerprint to pin on
+// stderr. Public material only; the private identity never leaves
+// this account.
+func (c *cliEnv) cmdPublicIdentity(args []string) error {
+	fs := c.flags("public-identity")
+	identityPath := c.identityFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	identity, err := loadIdentity(*identityPath)
+	if err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(identity.Public(), "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(c.stdout, string(raw))
+	fmt.Fprintf(c.stderr, "fingerprint: %s\npin this fingerprint in the client install prompt\n",
+		identity.Fingerprint())
 	return nil
 }
 
