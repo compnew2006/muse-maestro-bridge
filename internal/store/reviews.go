@@ -157,6 +157,35 @@ func eligibleReviewerTx(tx *sql.Tx, t Task, name string) error {
 	return nil
 }
 
+// confirmedReviewerTx reports whether the named seat holder's
+// fingerprint is owner-confirmed. A seat whose member record is
+// gone counts as unconfirmed: sensitive work never rides on a
+// fingerprint nobody confirmed.
+func confirmedReviewerTx(tx *sql.Tx, name string) (bool, error) {
+	member, ok, err := getMemberTx(tx, name)
+	if err != nil {
+		return false, err
+	}
+	return ok && member.Confirmed, nil
+}
+
+// unconfirmedSeatsTx names the seats whose holder is not
+// fingerprint-confirmed — ineligible the moment a round turns
+// sensitive, however eligible they were when seated.
+func unconfirmedSeatsTx(tx *sql.Tx, assignments []ReviewAssignment) ([]string, error) {
+	var names []string
+	for _, a := range assignments {
+		confirmed, err := confirmedReviewerTx(tx, a.Reviewer)
+		if err != nil {
+			return nil, err
+		}
+		if !confirmed {
+			names = append(names, a.Reviewer)
+		}
+	}
+	return names, nil
+}
+
 // EligibleReviewers lists who may take a seat for the task's
 // pending result right now, most recently seen first, then name.
 func (s *Store) EligibleReviewers(taskID string) ([]string, error) {
@@ -222,9 +251,12 @@ func (s *Store) EligibleReviewers(taskID string) ([]string, error) {
 // sensitivity — opening with fewer or more seats than required is
 // refused, never a silent quorum drop. Re-opening an open round
 // with its existing seats is an idempotent retry; after a
-// sensitivity raise widens the quorum, naming the additional
-// reviewer tops the round up. The maestro service sends the sealed
-// requests; this record is what makes the seats durable first.
+// sensitivity raise widened the quorum (inside the raise
+// transaction), naming the additional reviewer tops the round up.
+// A sensitive round holding an unrecorded unconfirmed seat refuses
+// dispatch/top-up until that seat is replaced. The maestro service
+// sends the sealed requests; this record is what makes the seats
+// durable first.
 func (s *Store) OpenReview(taskID string, reviewers []string, actor string, now time.Time) (ReviewDetail, error) {
 	if err := requireNow(now); err != nil {
 		return ReviewDetail{}, err
@@ -262,13 +294,36 @@ func (s *Store) OpenReview(taskID string, reviewers []string, actor string, now 
 			for _, a := range assignments {
 				seated[a.Reviewer] = true
 			}
-			if round.Required != required {
+			if round.Required != required || round.Sensitivity != t.Sensitivity {
 				round.Required = required
 				round.Sensitivity = t.Sensitivity
 				if _, err := tx.Exec(
 					`UPDATE review_rounds SET required = ?, sensitivity = ? WHERE id = ?`,
 					required, t.Sensitivity, round.ID); err != nil {
 					return err
+				}
+			}
+			if t.Sensitivity == task.SensitivitySensitive {
+				// A seat taken under a lower classification by an
+				// unconfirmed reviewer does not become eligible by
+				// the raise: refuse dispatch/top-up until the seat
+				// is replaced (review-replace-seat), so no sensitive
+				// request is (re)sent to them. Recorded verdicts are
+				// the raise transaction's to invalidate, not this
+				// check's.
+				for _, a := range assignments {
+					if a.Verdict != "" {
+						continue
+					}
+					confirmed, err := confirmedReviewerTx(tx, a.Reviewer)
+					if err != nil {
+						return err
+					}
+					if !confirmed {
+						return &rejection{fmt.Errorf(
+							"store: task %s sensitive review seat %q is not fingerprint-confirmed; replace the seat before dispatch",
+							taskID, a.Reviewer)}
+					}
 				}
 			}
 			for _, name := range reviewers {
@@ -404,7 +459,20 @@ func (s *Store) ReviewRounds(taskID string) ([]ReviewDetail, error) {
 // (ADR-0006: any member may raise, only the owner may lower —
 // lowering is not implemented here and no caller may fake it).
 // The recorded sensitivity is authoritative for the review quorum
-// from this point; an open round widens on next OpenReview top-up.
+// from this point, so an open round widens inside this same
+// transaction — required and sensitivity move with the task, and
+// no verdict can decide the round before the widened quorum is
+// seated and recorded, even if no second seat can be found yet
+// (the top-up that follows is dispatch, not the widening).
+// Seats held by unconfirmed-fingerprint reviewers (eligible under
+// normal/large, never under sensitive) are named in the audit:
+// their unrecorded seat must be replaced before dispatch and
+// their verdict is refused, and a verdict they already recorded
+// under the lower classification is invalidated here on record —
+// it never counts toward a sensitive decision, and clearing it
+// leaves the seat replaceable instead of deadlocking the round.
+// Re-raising an already-sensitive task is idempotent, except that
+// it reconciles an open round a pre-fix raise left unwidened.
 func (s *Store) RaiseSensitivity(taskID, actor, reason string, now time.Time) (Task, error) {
 	if err := requireNow(now); err != nil {
 		return Task{}, err
@@ -427,18 +495,79 @@ func (s *Store) RaiseSensitivity(taskID, actor, reason string, now time.Time) (T
 			return &rejection{fmt.Errorf("%w: task %s is %s, classification is closed",
 				ErrTaskTransition, taskID, t.State)}
 		}
-		if t.Sensitivity == task.SensitivitySensitive {
-			return nil // already sensitive: idempotent
-		}
 		from := t.Sensitivity
-		t.Sensitivity = task.SensitivitySensitive
-		if err := updateTaskTx(tx, t, now); err != nil {
+		already := from == task.SensitivitySensitive
+		if !already {
+			t.Sensitivity = task.SensitivitySensitive
+			if err := updateTaskTx(tx, t, now); err != nil {
+				return err
+			}
+			updated = t
+		}
+		detail := map[string]any{"from": string(from),
+			"to": string(task.SensitivitySensitive), "reason": reason}
+		round, exists, err := latestRoundTx(tx, taskID)
+		if err != nil {
 			return err
 		}
-		updated = t
-		_, err = appendAuditTx(tx, actor, "task.sensitivity_raised", taskID,
-			map[string]any{"from": string(from), "to": string(task.SensitivitySensitive),
-				"reason": reason}, now)
+		reconciled := false
+		if exists && round.State == ReviewOpen &&
+			round.ResultEnvelopeID == t.ResultEnvelopeID {
+			required := task.SensitivitySensitive.RequiredReviewers()
+			if round.Required > required {
+				required = round.Required
+			}
+			assignments, err := assignmentsTx(tx, round.ID)
+			if err != nil {
+				return err
+			}
+			unconfirmed, err := unconfirmedSeatsTx(tx, assignments)
+			if err != nil {
+				return err
+			}
+			for _, a := range assignments {
+				if a.Verdict == "" || !containsName(unconfirmed, a.Reviewer) {
+					continue
+				}
+				if _, err := tx.Exec(
+					`UPDATE review_assignments
+					 SET verdict = '', verdict_envelope_id = '', verdict_at = NULL
+					 WHERE round_id = ? AND reviewer = ?`,
+					round.ID, a.Reviewer); err != nil {
+					return err
+				}
+				if _, err := appendAuditTx(tx, actor, "review.verdict_invalidated", taskID,
+					map[string]any{"round": round.Round, "reviewer": a.Reviewer,
+						"verdict": string(a.Verdict), "envelope_id": a.VerdictEnvelopeID,
+						"reason": "unconfirmed fingerprint after sensitivity raise"}, now); err != nil {
+					return err
+				}
+				reconciled = true
+			}
+			if round.Required != required ||
+				round.Sensitivity != task.SensitivitySensitive {
+				if _, err := tx.Exec(
+					`UPDATE review_rounds SET required = ?, sensitivity = ? WHERE id = ?`,
+					required, task.SensitivitySensitive, round.ID); err != nil {
+					return err
+				}
+				reconciled = true
+			}
+			detail["round"] = round.Round
+			detail["required"] = required
+			detail["seated"] = len(assignments)
+			if len(unconfirmed) > 0 {
+				detail["unconfirmed_seats"] = strings.Join(unconfirmed, ",")
+			}
+		}
+		if already {
+			if reconciled {
+				_, err = appendAuditTx(tx, actor, "review.round_widened", taskID, detail, now)
+				return err
+			}
+			return nil // already sensitive, nothing to reconcile
+		}
+		_, err = appendAuditTx(tx, actor, "task.sensitivity_raised", taskID, detail, now)
 		return err
 	})
 	return updated, err
@@ -494,6 +623,20 @@ func applyVerdictTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event
 	if seat.Verdict != "" {
 		return refuse("duplicate_verdict")
 	}
+	if t.Sensitivity == task.SensitivitySensitive ||
+		round.Sensitivity == task.SensitivitySensitive {
+		// Seated under a lower classification is not eligibility
+		// under sensitive: an unconfirmed reviewer's verdict is
+		// refused on record and the seat stays unrecorded, hence
+		// replaceable, instead of counting toward the decision.
+		confirmed, err := confirmedReviewerTx(tx, env.From)
+		if err != nil {
+			return outcome, err
+		}
+		if !confirmed {
+			return refuse("unconfirmed_reviewer")
+		}
+	}
 	if _, err := tx.Exec(
 		`UPDATE review_assignments SET verdict = ?, verdict_envelope_id = ?, verdict_at = ?
 		 WHERE round_id = ? AND reviewer = ?`,
@@ -513,6 +656,22 @@ func applyVerdictTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event
 		if a.Verdict != "" {
 			recorded++
 			verdicts[a.Verdict]++
+		}
+	}
+	if round.Sensitivity == task.SensitivitySensitive {
+		// Defense in depth for a round widened before this guard
+		// existed: a recorded verdict from an unconfirmed seat
+		// never completes a sensitive quorum. The round stays
+		// open until a re-raise invalidates that verdict and the
+		// seat is replaced.
+		unconfirmed, err := unconfirmedSeatsTx(tx, assignments)
+		if err != nil {
+			return outcome, err
+		}
+		for _, a := range assignments {
+			if a.Verdict != "" && containsName(unconfirmed, a.Reviewer) {
+				recorded--
+			}
 		}
 	}
 	if recorded < round.Required {

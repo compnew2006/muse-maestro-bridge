@@ -1322,3 +1322,28 @@ ok  (الخمسة)
 تجربة دخان بالملف المبني: init (مهارة 1.3.0) → tasks فارغة →
 review-open لمهمة مجهولة مرفوض مرئيًا → audit-verify سليم
 ```
+
+#### إصلاح مراجعة PR #12: رفع الحساسية وجولة مفتوحة (2026-12-13)
+
+- **التوسيع داخل معاملة الرفع**: `RaiseSensitivity` يحدّث
+  `required`/`sensitivity` للجولة المفتوحة في نفس المعاملة مع
+  المهمة (قبلها: عند تعبئة `OpenReview` اللاحقة فقط)، فلا يحسم
+  حكمٌ بالنصاب القديم ولو تعذر مقعد ثانٍ؛ التعبئة الفاشلة عند
+  المايسترو تنبيه محفوظ `review_unassigned` والجولة مفتوحة غير
+  قابلة للحسم حتى يكتمل النصاب. إعادة الرفع لحساس أصلًا
+  تُصلح جولة تركها رفع ما قبل الإصلاح غير موسعة.
+- **مقاعد غير مؤكدة البصمة عند `large→sensitive`** (و`normal`
+  كذلك): الإرسال/التعبئة يُرفض حتى يُستبدل المقعد
+  (`review-replace-seat`)، وحكم غير المؤكد يُرفض مسجلًا
+  `unconfirmed_reviewer` ويبقى مقعده قابلًا للاستبدال، وحكم
+  سجّله قبل الرفع يُبطَل داخل معاملة الرفع بتوثيق
+  `review.verdict_invalidated` فلا يُحتسب لحسم حساس؛ وحارس
+  عند عدّ النصاب لا يكمل حسمًا حساسًا بحكم غير مؤكد مسجل.
+- اختبارات انحدار ثلاثة كُتبت أولًا وشوهدت حمراء:
+  `TestRaiseSensitivityWidensOpenRoundWithoutSecondSeat`،
+  `TestRaiseSensitivityLargeUnconfirmedSeatRefusedAndReplaced`،
+  `TestRaiseSensitivityInvalidatesUnconfirmedRecordedVerdict`.
+  أدلة: `gofmt -l .` نظيف، `go build ./...` و`go vet ./...`
+  ناجحان، `go test ./... -count=1` الحزم العشر ok،
+  `go test -race ./... -count=1` الحزم العشر ok (go1.26.0).
+  لم يُدمج؛ بانتظار إعادة مراجعة مستقلة.

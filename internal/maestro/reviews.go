@@ -158,7 +158,11 @@ func (s *Service) DecideReview(ctx context.Context, taskID string, decision task
 
 // RaiseSensitivity raises a task to sensitive (any member may
 // raise; only the owner may lower, which no code path here does)
-// and tops up an open review round to the wider quorum.
+// and tops up an open review round to the wider quorum. The store
+// widened the round inside the raise transaction, so a failed
+// top-up (no second eligible seat yet, or a seat left unconfirmed
+// by the raise) leaves the round open and undecidable — visibly,
+// via the persisted alert, never decided on the old quorum.
 func (s *Service) RaiseSensitivity(ctx context.Context, taskID, actor, reason string) (store.Task, error) {
 	updated, err := s.store.RaiseSensitivity(taskID, actor, reason, s.now())
 	if err != nil {
@@ -168,6 +172,9 @@ func (s *Service) RaiseSensitivity(ctx context.Context, taskID, actor, reason st
 		if _, err := s.DispatchReview(ctx, taskID, nil, ""); err != nil {
 			s.cfg.Logger.Warn("review top-up after sensitivity raise",
 				"task", taskID, "error", err)
+			s.raiseAlert(ctx, "review_unassigned", updated.Assignee,
+				fmt.Sprintf("task %s (%s) raised to sensitive; review round widened but top-up failed: %v",
+					updated.ID, updated.Title, err))
 		}
 		updated, _, err = s.store.GetTask(taskID)
 		if err != nil {

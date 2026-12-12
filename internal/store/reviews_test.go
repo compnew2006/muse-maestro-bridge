@@ -314,3 +314,172 @@ func TestReviewSeatReplacementAndBusyReviewer(t *testing.T) {
 		}
 	}
 }
+
+// addUnconfirmedReviewer registers a reviewer whose fingerprint the
+// owner has not confirmed: eligible for normal/large seats, never
+// for sensitive ones.
+func addUnconfirmedReviewer(t *testing.T, st *Store, name string) {
+	t.Helper()
+	id := mustIdentity(t, name, protocol.RoleReviewer)
+	if _, err := st.RegisterMember(id.Public(), "skill-1", nil, "owner", t0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Regression (PR #12 review): raising sensitivity widens an open
+// round inside the raise transaction itself. With no second seat
+// available, the lone reviewer's verdict must not decide the round
+// before the widened quorum is seated and recorded.
+func TestRaiseSensitivityWidensOpenRoundWithoutSecondSeat(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st) // reviewer-a is the only reviewer
+	createTaskSens(t, st, "task-1", "worker-a", task.SensitivityNormal)
+	runToResult(t, st, "task-1", "worker-a", "env-r1", t0)
+	if _, err := st.OpenReview("task-1", []string{"reviewer-a"}, "maestro", t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RaiseSensitivity("task-1", "reviewer-a", "touches payments", t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	// The round itself is already widened, before any top-up.
+	rounds, err := st.ReviewRounds("task-1")
+	if err != nil || len(rounds) != 1 {
+		t.Fatalf("rounds = %+v err=%v", rounds, err)
+	}
+	if rounds[0].Round.Required != 2 || rounds[0].Round.Sensitivity != task.SensitivitySensitive ||
+		len(rounds[0].Assignments) != 1 {
+		t.Fatalf("round after raise = %+v, want required=2 sensitive with 1 seat", rounds[0])
+	}
+	// No second seat exists yet: top-up fails, and the seated
+	// reviewer's accept still cannot decide.
+	if _, err := st.OpenReview("task-1", nil, "maestro", t0.Add(time.Hour)); err == nil {
+		t.Fatal("top-up with no second seat succeeded")
+	}
+	out, err := st.recordTaskEvent("task-1", "reviewer-a", "env-v1",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(2*time.Hour))
+	if err != nil || out.Refusal != "" || out.ReviewState != ReviewOpen {
+		t.Fatalf("lone verdict after raise = %+v err=%v, want recorded, round open", out, err)
+	}
+	got, _, _ := st.GetTask("task-1")
+	if got.State != TaskAwaitingReview {
+		t.Fatalf("task decided on one verdict after raise: %+v", got)
+	}
+	// Once a second confirmed seat exists and records, quorum decides.
+	addReviewer(t, st, "reviewer-b")
+	if _, err := st.OpenReview("task-1", []string{"reviewer-b"}, "maestro", t0.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	out, err = st.recordTaskEvent("task-1", "reviewer-b", "env-v2",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(4*time.Hour))
+	if err != nil || out.ReviewState != ReviewAccepted {
+		t.Fatalf("second verdict = %+v err=%v", out, err)
+	}
+}
+
+// Regression (PR #12 review): a large round may seat an
+// unconfirmed-fingerprint reviewer; raising to sensitive makes
+// that seat ineligible — dispatch/top-up refuses until the seat is
+// replaced, and the unconfirmed reviewer's verdict is refused on
+// record instead of counting toward a sensitive decision.
+func TestRaiseSensitivityLargeUnconfirmedSeatRefusedAndReplaced(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	addReviewer(t, st, "reviewer-b")
+	addUnconfirmedReviewer(t, st, "reviewer-u")
+	createTaskSens(t, st, "task-1", "worker-a", task.SensitivityLarge)
+	runToResult(t, st, "task-1", "worker-a", "env-r1", t0)
+	if _, err := st.OpenReview("task-1", []string{"reviewer-a", "reviewer-u"}, "maestro", t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RaiseSensitivity("task-1", "reviewer-a", "now sensitive", t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	rounds, err := st.ReviewRounds("task-1")
+	if err != nil || len(rounds) != 1 || rounds[0].Round.Sensitivity != task.SensitivitySensitive ||
+		rounds[0].Round.Required != 2 {
+		t.Fatalf("round after large->sensitive raise = %+v err=%v", rounds, err)
+	}
+	// Re-dispatch/top-up refuses while the unconfirmed seat stands.
+	if _, err := st.OpenReview("task-1", nil, "maestro", t0.Add(time.Hour)); err == nil {
+		t.Fatal("open/top-up succeeded with unconfirmed seat on sensitive round")
+	}
+	// Their verdict is refused and changes nothing; the seat stays
+	// unrecorded, hence replaceable.
+	out, err := st.recordTaskEvent("task-1", "reviewer-u", "env-vu",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(2*time.Hour))
+	if err != nil || out.Refusal != "unconfirmed_reviewer" {
+		t.Fatalf("unconfirmed verdict = %+v err=%v, want refusal unconfirmed_reviewer", out, err)
+	}
+	if _, err := st.ReplaceReviewer("task-1", "reviewer-u", "reviewer-b", "maestro",
+		"unconfirmed fingerprint after sensitivity raise", t0.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.recordTaskEvent("task-1", "reviewer-a", "env-v1",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(4*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	out, err = st.recordTaskEvent("task-1", "reviewer-b", "env-v2",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(5*time.Hour))
+	if err != nil || out.ReviewState != ReviewAccepted {
+		t.Fatalf("replacement verdict = %+v err=%v", out, err)
+	}
+	if err := st.VerifyAudit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Regression (PR #12 review), recorded-seat half of large->sensitive:
+// a verdict the unconfirmed reviewer recorded while the task was
+// still large must not count toward the sensitive decision. The
+// raise invalidates it on record (audited), leaving the seat
+// replaceable, so the round still needs two confirmed verdicts.
+func TestRaiseSensitivityInvalidatesUnconfirmedRecordedVerdict(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	addReviewer(t, st, "reviewer-b")
+	addUnconfirmedReviewer(t, st, "reviewer-u")
+	createTaskSens(t, st, "task-1", "worker-a", task.SensitivityLarge)
+	runToResult(t, st, "task-1", "worker-a", "env-r1", t0)
+	if _, err := st.OpenReview("task-1", []string{"reviewer-a", "reviewer-u"}, "maestro", t0); err != nil {
+		t.Fatal(err)
+	}
+	out, err := st.recordTaskEvent("task-1", "reviewer-u", "env-vu",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(time.Hour))
+	if err != nil || out.Refusal != "" || out.ReviewState != ReviewOpen {
+		t.Fatalf("large verdict = %+v err=%v", out, err)
+	}
+	if _, err := st.RaiseSensitivity("task-1", "reviewer-a", "now sensitive", t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	rounds, err := st.ReviewRounds("task-1")
+	if err != nil || len(rounds) != 1 {
+		t.Fatalf("rounds = %+v err=%v", rounds, err)
+	}
+	for _, seat := range rounds[0].Assignments {
+		if seat.Reviewer == "reviewer-u" && seat.Verdict != "" {
+			t.Fatalf("unconfirmed verdict survived raise: %+v", seat)
+		}
+	}
+	// The confirmed seat alone still cannot decide.
+	out, err = st.recordTaskEvent("task-1", "reviewer-a", "env-v1",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(3*time.Hour))
+	if err != nil || out.ReviewState != ReviewOpen {
+		t.Fatalf("confirmed verdict = %+v err=%v, want round still open", out, err)
+	}
+	got, _, _ := st.GetTask("task-1")
+	if got.State != TaskAwaitingReview {
+		t.Fatalf("task decided with invalidated verdict counted: %+v", got)
+	}
+	if _, err := st.ReplaceReviewer("task-1", "reviewer-u", "reviewer-b", "maestro",
+		"unconfirmed fingerprint after sensitivity raise", t0.Add(4*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	out, err = st.recordTaskEvent("task-1", "reviewer-b", "env-v2",
+		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(5*time.Hour))
+	if err != nil || out.ReviewState != ReviewAccepted {
+		t.Fatalf("replacement verdict = %+v err=%v", out, err)
+	}
+	if err := st.VerifyAudit(); err != nil {
+		t.Fatal(err)
+	}
+}
