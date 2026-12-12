@@ -74,6 +74,54 @@ func TestMemoryPayloadToMaestroValidated(t *testing.T) {
 	}
 }
 
+func citationInvalidAudits(t *testing.T, f *fixture) (actors []string) {
+	t.Helper()
+	entries, err := f.st.AuditEntries(0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Kind == "memory.citation_invalid" {
+			actors = append(actors, e.Actor)
+		}
+	}
+	return actors
+}
+
+// A malformed citation list is audited only for an authenticated,
+// non-duplicate acceptance: a forged envelope claiming worker-a
+// must not attribute the audit to worker-a, and redelivering the
+// genuine result must not duplicate the audit.
+func TestCitationInvalidAuditOnlyAfterAuthenticatedAccept(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	ctx := context.Background()
+
+	badCite := sealedEnv(t, f.worker, f.maestro.Public(), "res-bad", protocol.MessageTaskResult, "task-1",
+		[]byte(`{"outcome":"done","cited_insights":"ans-1"}`), t0)
+	forged := badCite
+	forged.Signature = append([]byte(nil), badCite.Signature...)
+	forged.Signature[0] ^= 0xff
+	if _, err := f.svc.Submit(ctx, forged); err == nil {
+		t.Fatal("forged result accepted")
+	}
+	if actors := citationInvalidAudits(t, f); len(actors) != 0 {
+		t.Fatalf("unauthenticated sender attributed citation_invalid audit: %v", actors)
+	}
+	// The forgery must not burn the idempotency key either: the
+	// genuine delivery is accepted and audited exactly once, and
+	// its redelivery is a duplicate with no second audit.
+	if _, err := f.svc.Submit(ctx, badCite); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.svc.Submit(ctx, badCite); err != nil || !res.Duplicate {
+		t.Fatalf("redelivery: %+v err=%v", res, err)
+	}
+	if actors := citationInvalidAudits(t, f); len(actors) != 1 || actors[0] != "worker-a" {
+		t.Fatalf("citation_invalid audits=%v, want exactly [worker-a]", actors)
+	}
+}
+
 // Maestro-originated memory sends are validated before sealing.
 func TestSendAsMaestroValidatesMemory(t *testing.T) {
 	f := newFixture(t, Config{})

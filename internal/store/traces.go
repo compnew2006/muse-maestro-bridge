@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"fmt"
 	"time"
 
 	"muse-maestro-bridge/internal/memory"
@@ -48,26 +47,22 @@ func insertTraceTx(tx *sql.Tx, env protocol.Envelope, now time.Time) error {
 	return err
 }
 
-// RecordCitation records that the envelope envelopeID (a task.result
-// or review.verdict the maestro could open) cited the scoped answer
-// refEnvelopeID. The citation is traced whether or not it matches a
+// insertCitationTx records, inside the accept transaction, that
+// env (a task.result or review.verdict the maestro could open)
+// cited the scoped answer refEnvelopeID. There is deliberately no
+// standalone citation writer: a citation recorded outside the
+// accept transaction could be lost by a crash after acceptance
+// (redelivery then reads as duplicate) or duplicated by one
+// before it. The citation is traced whether or not it matches a
 // recorded answer; MemoryReuseStats separates matched reuse from
-// unmatched citations so a fabricated or mistyped ID cannot inflate
-// the reuse count.
-func (s *Store) RecordCitation(from, envelopeID, taskID, refEnvelopeID string, now time.Time) error {
-	if err := requireNow(now); err != nil {
-		return err
-	}
-	if from == "" || envelopeID == "" || refEnvelopeID == "" {
-		return fmt.Errorf("store: citation needs from, envelope and cited answer ids")
-	}
-	return s.withTx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(
-			`INSERT INTO traces (at, kind, from_member, to_member, envelope_id, task_id, scope, ref_envelope_id)
-			 VALUES (?, ?, ?, '', ?, ?, '', ?)`,
-			nanos(now), TraceMemoryCited, from, envelopeID, taskID, refEnvelopeID)
-		return err
-	})
+// unmatched citations so a fabricated or mistyped ID cannot
+// inflate the reuse count.
+func insertCitationTx(tx *sql.Tx, env protocol.Envelope, refEnvelopeID string, now time.Time) error {
+	_, err := tx.Exec(
+		`INSERT INTO traces (at, kind, from_member, to_member, envelope_id, task_id, scope, ref_envelope_id)
+		 VALUES (?, ?, ?, '', ?, ?, '', ?)`,
+		nanos(now), TraceMemoryCited, env.From, env.ID, env.TaskID, refEnvelopeID)
+	return err
 }
 
 // ListTraces returns traces after afterSeq (0 = from the start),

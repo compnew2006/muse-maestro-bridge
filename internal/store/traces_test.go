@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,139 @@ func sealedTyped(t *testing.T, from *protocol.Identity, to protocol.PublicIdenti
 		t.Fatal(err)
 	}
 	return env
+}
+
+// acceptCiting accepts a task.result to the maestro carrying the
+// given citations, the way the maestro service submits one.
+func acceptCiting(t *testing.T, st *Store, from *protocol.Identity, to protocol.PublicIdentity,
+	id, task string, refs ...string) AcceptResult {
+	t.Helper()
+	env := sealedTyped(t, from, to, id, protocol.MessageTaskResult, task,
+		protocol.ScopePairwise, `{"outcome":"done"}`, t0)
+	wire, err := protocol.Encode(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.AcceptEnvelopeWithOptions(env, wire, true, false,
+		AcceptOptions{Citations: refs}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func citationTraces(t *testing.T, st *Store) []Trace {
+	t.Helper()
+	traces, err := st.ListTraces(0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []Trace
+	for _, tr := range traces {
+		if tr.Kind == TraceMemoryCited {
+			out = append(out, tr)
+		}
+	}
+	return out
+}
+
+// Citation traces are atomic with envelope acceptance: a failure
+// mid-acceptance (injected here as a trigger aborting the second
+// citation insert) rolls back the dedup record, queue entry and
+// first citation with it, so redelivery after the failure records
+// every citation exactly once — neither lost behind a duplicate
+// verdict nor doubled.
+func TestCitationTracesAtomicWithAcceptance(t *testing.T) {
+	st, _ := openTemp(t)
+	maestro, worker, _ := seedTeam(t, st)
+	env := sealedTyped(t, worker, maestro.Public(), "res-atomic", protocol.MessageTaskResult,
+		"task-1", protocol.ScopePairwise, `{"outcome":"done"}`, t0)
+	wire, err := protocol.Encode(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := AcceptOptions{Citations: []string{"ans-1", "ans-boom"}}
+	if _, err := st.db.Exec(`CREATE TRIGGER fail_citation BEFORE INSERT ON traces
+		WHEN NEW.kind = 'memory.cited' AND NEW.ref_envelope_id = 'ans-boom'
+		BEGIN SELECT RAISE(ABORT, 'injected citation failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AcceptEnvelopeWithOptions(env, wire, true, false, opts, t0); err == nil {
+		t.Fatal("accept with failing citation insert succeeded")
+	}
+	if got := citationTraces(t, st); len(got) != 0 {
+		t.Fatalf("citations survived rolled-back acceptance: %+v", got)
+	}
+	if pending, err := st.PendingFor("maestro", 10); err != nil || len(pending) != 0 {
+		t.Fatalf("envelope queued despite rollback: %v err=%v", pending, err)
+	}
+	if _, err := st.db.Exec(`DROP TRIGGER fail_citation`); err != nil {
+		t.Fatal(err)
+	}
+	// Redelivery after the failure: fresh acceptance, not a
+	// duplicate, and both citations land exactly once.
+	res, err := st.AcceptEnvelopeWithOptions(env, wire, true, false, opts, t0)
+	if err != nil || res.Duplicate {
+		t.Fatalf("redelivery after failure: %+v err=%v", res, err)
+	}
+	if res, err := st.AcceptEnvelopeWithOptions(env, wire, true, false, opts, t0); err != nil || !res.Duplicate {
+		t.Fatalf("second redelivery: %+v err=%v", res, err)
+	}
+	got := citationTraces(t, st)
+	if len(got) != 2 || got[0].RefEnvelopeID != "ans-1" || got[1].RefEnvelopeID != "ans-boom" ||
+		got[0].From != "worker-a" || got[0].EnvelopeID != "res-atomic" || got[0].TaskID != "task-1" {
+		t.Fatalf("citations after redelivery: %+v", got)
+	}
+}
+
+// The citation_invalid audit is atomic with acceptance too: a
+// failure writing it rolls the acceptance back, redelivery then
+// audits exactly once under the authenticated sender, and a
+// further redelivery (duplicate) adds no second audit.
+func TestCitationInvalidAuditAtomicWithAcceptance(t *testing.T) {
+	st, _ := openTemp(t)
+	maestro, worker, _ := seedTeam(t, st)
+	env := sealedTyped(t, worker, maestro.Public(), "res-badcite", protocol.MessageTaskResult,
+		"task-1", protocol.ScopePairwise, `{"outcome":"done"}`, t0)
+	wire, err := protocol.Encode(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := AcceptOptions{CitationInvalid: true}
+	if _, err := st.db.Exec(`CREATE TRIGGER fail_citation_audit BEFORE INSERT ON audit
+		WHEN NEW.kind = 'memory.citation_invalid'
+		BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AcceptEnvelopeWithOptions(env, wire, true, false, opts, t0); err == nil {
+		t.Fatal("accept with failing citation_invalid audit succeeded")
+	}
+	if _, err := st.db.Exec(`DROP TRIGGER fail_citation_audit`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.AcceptEnvelopeWithOptions(env, wire, true, false, opts, t0)
+	if err != nil || res.Duplicate {
+		t.Fatalf("redelivery after failure: %+v err=%v", res, err)
+	}
+	if res, err := st.AcceptEnvelopeWithOptions(env, wire, true, false, opts, t0); err != nil || !res.Duplicate {
+		t.Fatalf("second redelivery: %+v err=%v", res, err)
+	}
+	entries, err := st.AuditEntries(0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var audits []AuditEntry
+	for _, e := range entries {
+		if e.Kind == "memory.citation_invalid" {
+			audits = append(audits, e)
+		}
+	}
+	if len(audits) != 1 || audits[0].Actor != "worker-a" || audits[0].Subject != "res-badcite" {
+		t.Fatalf("citation_invalid audits: %+v", audits)
+	}
+	if got := citationTraces(t, st); len(got) != 0 {
+		t.Fatalf("malformed citation recorded traces: %+v", got)
+	}
 }
 
 // Every memory ask/answer/refuse and handoff/review edge leaves a
@@ -91,7 +225,7 @@ func TestTracesRecordedForMemoryAndHandoff(t *testing.T) {
 // report can show it.
 func TestMemoryReuseStats(t *testing.T) {
 	st, _ := openTemp(t)
-	_, worker, reviewer := seedTeam(t, st)
+	maestro, worker, reviewer := seedTeam(t, st)
 
 	for _, id := range []string{"ans-1", "ans-2", "ans-3"} {
 		accept(t, st, sealedTyped(t, reviewer, worker.Public(), id, protocol.MessageMemoryAnswer,
@@ -104,13 +238,8 @@ func TestMemoryReuseStats(t *testing.T) {
 
 	// ans-1 cited twice (two later results), ans-2 cited once,
 	// ans-3 never; one citation names a non-answer, one unknown.
-	for _, cite := range []struct{ from, ref string }{
-		{"worker-a", "ans-1"}, {"worker-a", "ans-1"}, {"worker-a", "ans-2"},
-		{"worker-a", "ask-1"}, {"worker-a", "no-such-answer"},
-	} {
-		if err := st.RecordCitation(cite.from, "res-1", "task-2", cite.ref, t0); err != nil {
-			t.Fatal(err)
-		}
+	for i, ref := range []string{"ans-1", "ans-1", "ans-2", "ask-1", "no-such-answer"} {
+		acceptCiting(t, st, worker, maestro.Public(), fmt.Sprintf("res-%d", i+1), "task-2", ref)
 	}
 	stats, err := st.MemoryReuseStats()
 	if err != nil {
@@ -171,20 +300,20 @@ func TestTracesAppendOnlyAndRetention(t *testing.T) {
 func TestMemoryReuseScopeBreach(t *testing.T) {
 	st, _ := openTemp(t)
 	maestro, worker, reviewer := seedTeam(t, st)
-	_ = maestro
 	accept(t, st, sealedTyped(t, reviewer, worker.Public(), "ans-pair", protocol.MessageMemoryAnswer,
 		"", protocol.ScopePairwise, `{"ask_id":"a"}`, t0), true, true, t0)
 	accept(t, st, sealedTyped(t, reviewer, worker.Public(), "ans-priv", protocol.MessageMemoryAnswer,
 		"", protocol.ScopePrivate, `{"ask_id":"a"}`, t0), true, true, t0)
 	// Asker cites both: fine. Answerer cites the private one: breach.
 	// A third member (maestro here) cites the pairwise one: breach.
-	for _, cite := range []struct{ from, ref string }{
-		{"worker-a", "ans-pair"}, {"worker-a", "ans-priv"},
-		{"reviewer-a", "ans-priv"}, {"maestro", "ans-pair"},
+	for i, cite := range []struct {
+		from *protocol.Identity
+		ref  string
+	}{
+		{worker, "ans-pair"}, {worker, "ans-priv"},
+		{reviewer, "ans-priv"}, {maestro, "ans-pair"},
 	} {
-		if err := st.RecordCitation(cite.from, "res-x", "", cite.ref, t0); err != nil {
-			t.Fatal(err)
-		}
+		acceptCiting(t, st, cite.from, maestro.Public(), fmt.Sprintf("res-x-%d", i), "task-1", cite.ref)
 	}
 	stats, err := st.MemoryReuseStats()
 	if err != nil {

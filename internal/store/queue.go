@@ -205,23 +205,53 @@ func messageDetail(env protocol.Envelope) map[string]any {
 	}
 }
 
-// AcceptEnvelope is the inbound gate and the durable enqueue in one
-// transaction: sender must be registered, unrevoked, and correctly
-// signed (owner.override only from the maestro role); recipient must
-// be a live roster member; idempotency dedup distinguishes an
-// identical redelivery (Duplicate) from key reuse with different
-// content (conflict). Rejected mail is audited and never burns an
-// idempotency key. When queue is set the envelope is durably queued
-// for its recipient before this returns — a crash after acceptance
-// loses nothing — with relay marking whether it still needs
-// forwarding through the mailbox (false for the maestro's own
-// inbox). Payload content is never audited, only metadata.
+// AcceptOptions carries the RoMem-lite side effects the maestro
+// read out of a local result/verdict payload, to be recorded in
+// the accept transaction itself: Citations become memory.cited
+// traces, CitationInvalid becomes one memory.citation_invalid
+// audit. They are mutually exclusive (a malformed list records no
+// citation). Recording them here, after signature verification
+// and dedup, is what makes them exactly-once: an unauthenticated
+// or duplicate delivery records neither, and a failure anywhere
+// in the transaction rolls the acceptance back with them, so
+// redelivery retries the whole unit instead of finding a burned
+// idempotency key with its traces lost.
+type AcceptOptions struct {
+	Citations       []string
+	CitationInvalid bool
+}
+
+// AcceptEnvelope is AcceptEnvelopeWithOptions with no side effects.
 func (s *Store) AcceptEnvelope(env protocol.Envelope, wire []byte, queue, relay bool, now time.Time) (AcceptResult, error) {
+	return s.AcceptEnvelopeWithOptions(env, wire, queue, relay, AcceptOptions{}, now)
+}
+
+// AcceptEnvelopeWithOptions is the inbound gate and the durable
+// enqueue in one transaction: sender must be registered, unrevoked,
+// and correctly signed (owner.override only from the maestro role);
+// recipient must be a live roster member; idempotency dedup
+// distinguishes an identical redelivery (Duplicate) from key reuse
+// with different content (conflict). Rejected mail is audited and
+// never burns an idempotency key. When queue is set the envelope is
+// durably queued for its recipient before this returns — a crash
+// after acceptance loses nothing — with relay marking whether it
+// still needs forwarding through the mailbox (false for the
+// maestro's own inbox). Payload content is never audited, only
+// metadata.
+func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, queue, relay bool, opts AcceptOptions, now time.Time) (AcceptResult, error) {
 	if err := requireNow(now); err != nil {
 		return AcceptResult{}, err
 	}
 	if len(wire) == 0 || len(wire) > protocol.MaxEnvelopeBytes {
 		return AcceptResult{}, fmt.Errorf("store: wire form %d bytes out of bounds", len(wire))
+	}
+	if opts.CitationInvalid && len(opts.Citations) > 0 {
+		return AcceptResult{}, fmt.Errorf("store: citation_invalid with citations is contradictory")
+	}
+	for _, ref := range opts.Citations {
+		if ref == "" {
+			return AcceptResult{}, fmt.Errorf("store: citation needs a cited answer id")
+		}
 	}
 	var result AcceptResult
 	err := s.withTxAudited(func(tx *sql.Tx) error {
@@ -310,6 +340,23 @@ func (s *Store) AcceptEnvelope(env protocol.Envelope, wire []byte, queue, relay 
 		// only (see traces.go).
 		if err := insertTraceTx(tx, env, now); err != nil {
 			return err
+		}
+		// Citation side effects, same transaction and only past
+		// this point: the sender is authenticated and this is
+		// not a duplicate, so the traces/audit are attributed
+		// truthfully and recorded exactly once (see
+		// AcceptOptions). Any failure rolls the acceptance
+		// back too; redelivery then redoes the whole unit.
+		for _, ref := range opts.Citations {
+			if err := insertCitationTx(tx, env, ref, now); err != nil {
+				return err
+			}
+		}
+		if opts.CitationInvalid {
+			if _, err := appendAuditTx(tx, env.From, "memory.citation_invalid", env.ID,
+				map[string]any{"type": string(env.Type), "task_id": env.TaskID}, now); err != nil {
+				return err
+			}
 		}
 		if queue {
 			status := QueueLocal
