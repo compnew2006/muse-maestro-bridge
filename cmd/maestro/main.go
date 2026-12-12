@@ -385,6 +385,7 @@ func (c *cliEnv) cmdSend(args []string) error {
 	task := fs.String("task", "", "task id (required for task/review types)")
 	scope := fs.String("scope", "pairwise", "scope: private|pairwise|subteam")
 	payload := fs.String("payload", "", "payload text (sealed to the recipient)")
+	idempotencyKey := fs.String("idempotency-key", "", "retry-safe idempotency key (same key+content = duplicate, no second copy)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -396,10 +397,14 @@ func (c *cliEnv) cmdSend(args []string) error {
 		return err
 	}
 	defer st.Close()
-	env, err := svc.SendAsMaestro(c.ctx, *to, protocol.MessageType(*typ), *task,
-		protocol.Scope(*scope), []byte(*payload))
+	env, duplicate, err := svc.SendAsMaestro(c.ctx, *to, protocol.MessageType(*typ), *task,
+		protocol.Scope(*scope), *idempotencyKey, []byte(*payload))
 	if err != nil {
 		return err
+	}
+	if duplicate {
+		fmt.Fprintf(c.stdout, "duplicate %s to %s (%s) (already queued, no second copy)\n", env.ID, env.To, env.Type)
+		return nil
 	}
 	fmt.Fprintf(c.stdout, "queued %s to %s (%s)\n", env.ID, env.To, env.Type)
 	return nil

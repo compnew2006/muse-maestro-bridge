@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"muse-maestro-bridge/internal/protocol"
@@ -109,6 +110,11 @@ type Service struct {
 	mailbox  *MailboxClient
 	cfg      Config
 	sink     AlertSink
+	// sendMu serializes SendAsMaestro so an in-process retry cannot
+	// race its own first attempt past the dedup lookup. A retry
+	// from another process (CLI beside serve) is absorbed by the
+	// conflict re-lookup in SendAsMaestro instead.
+	sendMu sync.Mutex
 }
 
 // NewService wires the service and verifies the maestro identity is
@@ -281,42 +287,131 @@ func (s *Service) submitHeartbeat(env protocol.Envelope, now time.Time) (SubmitR
 // SendAsMaestro seals and routes a maestro-originated envelope.
 // The payload is encrypted to the recipient; the mailbox relay and
 // the audit log see metadata only.
-func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.MessageType, taskID string, scope protocol.Scope, payload []byte) (protocol.Envelope, error) {
+//
+// idempotencyKey is optional. Empty keeps the old behaviour: a
+// random envelope ID that doubles as its own key, so every call is
+// a new message. A caller-chosen key makes the send retry-safe,
+// mirroring client send: the same key with the same recipient,
+// type, task, scope, and payload returns the original envelope
+// with duplicate=true and queues no second copy, while the same
+// key with any of those changed is ErrIdempotencyConflict. The
+// envelope ID is derived from key+content (see
+// protocol.Identity.IdempotencyEnvelopeID) because a re-sealed
+// retry never reproduces the original wire form, so the store's
+// wire-hash dedup alone would call every retry a conflict. After
+// queue retention deletes the acked original, a duplicate returns
+// an envelope carrying only the identity/metadata fields.
+func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.MessageType, taskID string, scope protocol.Scope, idempotencyKey string, payload []byte) (protocol.Envelope, bool, error) {
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
 	if typ == protocol.MessageMemberAnnounce || typ == protocol.MessageHeartbeat {
-		return protocol.Envelope{}, fmt.Errorf("maestro: %s is a member-to-maestro message, not maestro-originated", typ)
+		return protocol.Envelope{}, false, fmt.Errorf("maestro: %s is a member-to-maestro message, not maestro-originated", typ)
+	}
+	if scope == "" {
+		scope = protocol.ScopePairwise
 	}
 	recipient, ok, err := s.store.GetMember(to)
 	if err != nil {
-		return protocol.Envelope{}, err
+		return protocol.Envelope{}, false, err
 	}
 	if !ok {
-		return protocol.Envelope{}, fmt.Errorf("%w: %s", protocol.ErrUnknownMember, to)
+		return protocol.Envelope{}, false, fmt.Errorf("%w: %s", protocol.ErrUnknownMember, to)
 	}
-	raw := make([]byte, 16)
-	if _, err := rand.Read(raw); err != nil {
-		return protocol.Envelope{}, err
+	var id string
+	if idempotencyKey != "" {
+		id = s.identity.IdempotencyEnvelopeID(to, typ, taskID, scope, idempotencyKey, payload)
+		env, duplicate, err := s.duplicateSend(ctx, id, to, typ, taskID, scope, idempotencyKey)
+		if err != nil || duplicate {
+			return env, duplicate, err
+		}
+	} else {
+		raw := make([]byte, 16)
+		if _, err := rand.Read(raw); err != nil {
+			return protocol.Envelope{}, false, err
+		}
+		id = "m-" + hex.EncodeToString(raw)
+		idempotencyKey = id
 	}
-	id := "m-" + hex.EncodeToString(raw)
 	env, err := protocol.NewEnvelope(protocol.EnvelopeParams{
-		ID: id, IdempotencyKey: id, From: s.cfg.Name, To: to,
+		ID: id, IdempotencyKey: idempotencyKey, From: s.cfg.Name, To: to,
 		Type: typ, TaskID: taskID, Scope: scope,
 		Payload: payload, SentAt: s.now(),
 	})
 	if err != nil {
-		return protocol.Envelope{}, err
+		return protocol.Envelope{}, false, err
 	}
 	if err := env.Seal(s.identity, recipient.PublicIdentity()); err != nil {
-		return protocol.Envelope{}, err
+		return protocol.Envelope{}, false, err
 	}
 	result, err := s.Submit(ctx, env)
 	if err != nil {
-		return protocol.Envelope{}, err
+		// A concurrent send of the same key+content from another
+		// process (CLI beside serve) can win between the dedup
+		// lookup and Submit; its wire form differs from ours, so
+		// the store reports a conflict. If the recorded envelope
+		// ID is the derived one, this call was a duplicate retry,
+		// not key reuse with different content.
+		if errors.Is(err, protocol.ErrIdempotencyConflict) {
+			if dupEnv, duplicate, dupErr := s.duplicateSend(ctx, id, to, typ, taskID, scope, idempotencyKey); duplicate {
+				return dupEnv, true, dupErr
+			}
+		}
+		return protocol.Envelope{}, false, err
 	}
 	if result.ForwardErr != nil {
 		s.cfg.Logger.Warn("maestro mail queued, relay pending",
 			"id", id, "to", to, "error", result.ForwardErr)
 	}
-	return env, nil
+	return env, result.Duplicate, nil
+}
+
+// duplicateSend resolves a caller-keyed send against the dedup
+// record before anything is sealed or queued. duplicate=false with
+// no error means the key is unused and the caller should send.
+// A recorded ID other than the derived one means the key was first
+// used with different content: conflict, nothing queued. A match
+// is a retry: it is audited as message.duplicate, a still-queued
+// original gets another forwarding attempt (the retry may be the
+// first call with a working relay), and a terminally failed
+// original is reported as an error instead of a quiet duplicate,
+// mirroring client send.
+func (s *Service) duplicateSend(ctx context.Context, id, to string, typ protocol.MessageType, taskID string, scope protocol.Scope, idempotencyKey string) (protocol.Envelope, bool, error) {
+	record, found, err := s.store.LookupDedup(s.cfg.Name, idempotencyKey)
+	if err != nil {
+		return protocol.Envelope{}, false, err
+	}
+	if !found {
+		return protocol.Envelope{}, false, nil
+	}
+	env := protocol.Envelope{
+		Version: protocol.ProtocolVersion, ID: id,
+		IdempotencyKey: idempotencyKey, From: s.cfg.Name, To: to,
+		Type: typ, TaskID: taskID, Scope: scope, Encrypted: true,
+	}
+	if record.EnvelopeID != id {
+		if err := s.store.RecordIdempotencyConflict(env, s.now()); err != nil {
+			return protocol.Envelope{}, false, err
+		}
+		return protocol.Envelope{}, false, fmt.Errorf("%w: key %q already used for envelope %s with different content",
+			protocol.ErrIdempotencyConflict, idempotencyKey, record.EnvelopeID)
+	}
+	if record.Item != nil {
+		env = record.Item.Envelope
+	}
+	if err := s.store.RecordDuplicate(env, s.now()); err != nil {
+		return protocol.Envelope{}, false, err
+	}
+	if record.Item != nil && record.Item.Status == store.QueueFailed {
+		return env, true, fmt.Errorf("maestro: envelope %s already failed permanently (see queue): %s",
+			env.ID, record.Item.LastError)
+	}
+	if record.Item != nil && record.Item.Status == store.QueueQueued && s.mailbox != nil {
+		if _, err := s.ForwardPending(ctx); err != nil {
+			s.cfg.Logger.Warn("maestro mail queued, relay pending",
+				"id", id, "to", to, "error", err)
+		}
+	}
+	return env, true, nil
 }
 
 // mailboxID derives the relay message ID for a forwarded envelope:

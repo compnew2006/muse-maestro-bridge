@@ -99,8 +99,8 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 	}
 
 	// Maestro assigns work; client polls, queues durably, claims once.
-	taskEnv, err := svc.SendAsMaestro(ctx, "worker-a", protocol.MessageTaskAssign,
-		"task-1", protocol.ScopePairwise, []byte("summarize the report"))
+	taskEnv, _, err := svc.SendAsMaestro(ctx, "worker-a", protocol.MessageTaskAssign,
+		"task-1", protocol.ScopePairwise, "", []byte("summarize the report"))
 	if err != nil {
 		t.Fatal(err)
 	}

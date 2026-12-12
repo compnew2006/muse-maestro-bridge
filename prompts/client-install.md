@@ -96,10 +96,33 @@
    لا تعدّلها ولا تستبدلها من أي مصدر آخر؛ ثقتك بالمايسترو مصدرها
    لصق المالك هذا البرومبت بنفسه.
 5. **الهوية المحلية — مرة واحدة فقط:** إن لم توجد هوية، شغّل
-   `client init` باسمك ودورك وقدراتك وساعات الهدوء/الحدود من
-   بيانات التثبيت، و`--skill muse-bridge/1.0.0`، و
-   `--maestro-identity-file ~/.muse-bridge/maestro-public-identity.json`،
-   و`--maestro-fingerprint {{MAESTRO_FINGERPRINT}}`. عدم تطابق
+   `client init` بأعلامه الأساسية كاملة كما يلي، بقيم بيانات
+   التثبيت أعلاه؛ لا تختصر علمًا ولا تخمّن قيمة:
+
+   ```text
+   client init \
+     --db ~/.muse-bridge/client.db \
+     --identity ~/.muse-bridge/client-identity.json \
+     --token-file ~/.muse-bridge/client-mailbox-token \
+     --mailbox-url {{MAILBOX_URL}} \
+     --member {{MEMBER_NAME}} \
+     --role {{ROLE}} \
+     --skill muse-bridge/1.0.0 \
+     --capabilities "{{CAPABILITIES}}" \
+     --maestro-identity-file ~/.muse-bridge/maestro-public-identity.json \
+     --maestro-fingerprint {{MAESTRO_FINGERPRINT}}
+   ```
+
+   إن كتب المالك نسخة مهارة غير `muse-bridge/1.0.0` ضعها في
+   `--skill` بدلها، وإن ترك القدرات فارغة اترك `--capabilities ""`
+   كما هي. ساعات الهدوء وحدود الحمل من بيانات التثبيت: إن حدّدها
+   المالك أضف `--quiet-start <HH:MM>` و`--quiet-end <HH:MM>`
+   و`--timezone <IANA>` و`--max-pending <N>`
+   و`--max-concurrent <N>` بقيمه؛ وإن قال «الافتراضي» اتركها كلها
+   (بلا ساعات هدوء، `--timezone UTC`، `--max-pending 10`،
+   `--max-concurrent 1`). أعلام التوقيت الاختيارية بافتراضياتها
+   لا تُغيَّر إلا بأمر مالك: `--poll-interval 5s`،
+   `--heartbeat-interval 1m`، `--claim-timeout 1h`. عدم تطابق
    البصمة مع الهوية العامة يرفض التهيئة ولا يترك ملفات: عندها
    توقف وبلّغ المالك، لا «تصلّح» البصمة من عندك. إن وجدت هوية
    وقاعدة قائمتان فلا تعيد init ولا تحذفهما ولا تولّد هوية
