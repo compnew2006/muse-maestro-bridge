@@ -90,9 +90,9 @@ small interface, behaviour hidden behind it, tested through that interface.
 **Interfaces:** Produces two verdicts: (a) the mechanism by which a persistent client on a member account wakes that account's Muse immediately on message arrival, with measured latency, working while the owner sleeps and with no owner intervention; (b) how clients reach the maestro-hosted service inbound at a stable, authenticated, TLS-protected address from other Muse accounts. The owner supplies the second account at this gate, in his own time.
 
 - [x] Enumerate candidate wake mechanisms available on a Muse account (hooks, scheduled runs, side-chat injection, mail watch, other runtime surfaces); check GitHub/docs for prior art first — starting with usedhonda/muse-agent-bridge (MIT), whose wake hook polls a durable queue every 5 seconds to start a Muse turn
-  - Local part done 2026-12-12: usedhonda studied (its wake hook is assumed on the runtime, not supplied by the repo; offline tests only). Candidates ranked in `prototype/wake/NOTES.md`; most promising = official Muse hook polling a durable local queue every 5s. No live Muse wake claimed.
+  - Done 2026-12-12: usedhonda studied (its wake hook is assumed on the runtime, not supplied by the repo; offline tests only). Candidates ranked in `prototype/wake/NOTES.md`; chosen mechanism = official Muse hook polling a durable local queue every 5s, later proven live (ADR-0003).
 - [x] Build the smallest throwaway prototype for the most promising mechanism: external trigger → member Muse wakes → writes a visible receipt
-  - Local part done 2026-12-12: `prototype/wake/` (Go stdlib) — one-time-token HTTP intake → durable queue → polling watcher writes a visible receipt with send→receipt latency; restart/idempotency tested. The watcher is a measurement stand-in; a live member Muse waking is NOT yet proven (see open boxes below).
+  - Done 2026-12-12: `prototype/wake/` (Go stdlib) — one-time-token HTTP intake → durable queue → polling watcher writes a visible receipt with send→receipt latency; restart/idempotency tested. The watcher was a measurement stand-in; the live member wake itself was then proven on member-b (15.467s send→turn start, ADR-0003).
 - [x] Prove inbound transport in the same spike: second account connects to the maestro service, authenticates, exchanges one message each way; record address stability, TLS, and what happens on maestro restart
   - CLOSED LIVE 2026-12-12: owner-owned Cloudflare Worker mailbox (ADR-0005). member-b joined with one-time invite, invite reuse 401, two-way exchange with ack/duplicate/unauthenticated-refusal proven both sides. Cloudflare Tunnel candidate was egress-blocked; mailbox is the accepted transport.
 - [x] Run it against the owner's second account; record latency and failure modes
@@ -108,9 +108,11 @@ small interface, behaviour hidden behind it, tested through that interface.
 **Files:** Create `docs/threat-model.md`, `docs/adr/0006-trust-root.md`
 **Interfaces:** Produces the identity model every later task implements: key generation/distribution/rotation/revocation per member, how a member verifies an owner override is truly the owner's (not the maestro claiming so), update-signing trust root, invite delivery risk, audit-log sensitivity/retention, and the explicit list of protections that are skill-level agreements rather than technical guarantees.
 
-- [ ] Write threat model: assets, attackers (foreign message, compromised member, prompt injection via task/file/memory answer, stolen invite), and mitigations mapped to tasks
+- [x] Write threat model: assets, attackers (foreign message, compromised member, prompt injection via task/file/memory answer, stolen invite), and mitigations mapped to tasks
+  - Done 2026-12-12: `docs/threat-model.md` (also covers the owner-owned mailbox seeing plaintext today, compromised maestro, duplicate execution, audit-log leakage; explicit skill-agreement vs technical-guarantee list).
 - [ ] Decide and record trust root + owner-override authentication in ADR-0006; owner confirms the sensitive-action list here, not later
-- [ ] Commit
+  - Trust root + owner-override authentication decided and recorded in `docs/adr/0006-trust-root.md` 2026-12-12. Sensitive-action list and who classifies: written there as a proposal marked «مقترح بانتظار قرار المالك» — this box stays open until the owner confirms.
+- [x] Commit
 
 ### Task 2: Protocol envelope, identity, and invites
 
