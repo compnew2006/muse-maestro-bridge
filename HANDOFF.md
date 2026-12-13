@@ -2,8 +2,37 @@
 
 ## Current status (English summary, 2026-12-13)
 
-- **Agent Contract Protocol layer (2026-12-13, owner order, branch
-  `feat/agent-contract-layer`, not yet merged):** every assignment
+- **Contract-layer live trial (2026-12-13 afternoon, owner-approved
+  16:02 Cairo):** maestro binary rebuilt from `main` (post PR #24) and
+  `maestro serve` running. First poll exposed a live mailbox bug:
+  `GET /inbox` returned 500 (Worker error 1101) because a full
+  100-message page bound 101 parameters, over D1's 100 limit, with 568
+  unacked member-b heartbeats queued (oldest 04:24Z, newest current —
+  the member client was alive all along). Fixed by chunking the
+  delivered-marking update (PR #25, independent review green, merged),
+  and the hardened `mailbox/worker.js` was deployed over the live
+  Worker with the same D1 binding/compatibility settings (modified
+  14:06:15Z); backlog drained, member-b presence `present`
+  (heartbeat seconds old, skill still `muse-bridge/1.8.0`). The stuck
+  morning execution task was cancelled with reason. Task
+  `contract-trial-20261213` assigned 14:11:09Z with contract
+  `ctx-contract-trial-20261213`, required evidence
+  `execution_receipt`, two-step brief (submit without verification →
+  expect `returned_unverified` + false-commit log row → corrected
+  submission with evidence). Mailbox mail was acked by the member
+  client, but the member **agent** never accepted: `accept_timeout`
+  stuck at ~14:27Z, resumed 14:28:28Z with re-notification, plus a
+  `memory.ask` nudge (14:15:20Z), a `chat.open` request (14:21:26Z),
+  and an `escalate` notice — still `assigned`, `false_commits=0`, at
+  14:30Z with heartbeats continuing. So the gate's live two-step proof
+  is **not yet done**; the blocker is member-side agent wake/hook (or
+  its pre-1.10 client), not transport, presence, or the gate. Next:
+  owner nudges member-b in its own chat to check the wake hook and
+  update to skill/client 1.10.0, then the already-assigned task runs
+  the two steps; maestro service must be polling when results return.
+
+- **Agent Contract Protocol layer (2026-12-13, owner order, PR #24
+  merged):** every assignment
   (named, available-queue, project step) carries a contract — stable
   context handle, pre-declared file scope/tools/time budget/allowed
   actions, required verification evidence — with a deterministic
