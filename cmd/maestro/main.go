@@ -47,6 +47,10 @@ const usage = `usage: maestro <command> [flags]
   update-sign   sign a skill/client update manifest (announce to owner)
   update-verify verify a signed update against the pinned fingerprint
   members       list the roster
+  presence      roster freshness: confirmed/role, last announce/heartbeat
+                with ages, present|stale|absent, running tasks
+  chat-open     ask a member to open a new side chat on a topic
+                (--member --topic --purpose [--task])
   confirm       confirm a member fingerprint (owner channel)
   role          request owner approval for a role change; with --approval, execute
   revoke        revoke a member identity (reason required, audited)
@@ -118,6 +122,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"limits": c.cmdLimits, "update-keygen": c.cmdUpdateKeygen,
 		"update-public": c.cmdUpdatePublic, "update-sign": c.cmdUpdateSign,
 		"update-verify": c.cmdUpdateVerify, "members": c.cmdMembers,
+		"presence": c.cmdPresence, "chat-open": c.cmdChatOpen,
 		"confirm": c.cmdConfirm, "role": c.cmdRole, "revoke": c.cmdRevoke,
 		"send": c.cmdSend, "queue": c.cmdQueue, "alerts": c.cmdAlerts,
 		"task-assign": c.cmdTaskAssign, "tasks": c.cmdTasks,

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"muse-maestro-bridge/internal/chat"
 	"muse-maestro-bridge/internal/files"
 	"muse-maestro-bridge/internal/mailbox"
 	"muse-maestro-bridge/internal/memory"
@@ -406,6 +407,24 @@ func (c *Client) Send(ctx context.Context, params SendParams) (SendResult, error
 	if err := files.ValidatePayload(params.Type, params.Payload); err != nil {
 		return SendResult{}, err
 	}
+	if err := chat.ValidatePayload(params.Type, params.Payload); err != nil {
+		return SendResult{}, err
+	}
+	// Side-chat direction: only the maestro asks for a chat, and
+	// the opened/unavailable replies go to the maestro alone,
+	// bound to the envelope task.
+	if params.Type == protocol.MessageChatOpen {
+		return SendResult{}, fmt.Errorf("client: chat.open comes only from the maestro")
+	}
+	if params.Type == protocol.MessageChatOpened || params.Type == protocol.MessageChatUnavailable {
+		if params.To != c.maestroName {
+			return SendResult{}, fmt.Errorf("client: %s goes to the maestro only, not %q", params.Type, params.To)
+		}
+		if bound := chat.TaskIDOf(params.Type, params.Payload); bound != params.TaskID {
+			return SendResult{}, fmt.Errorf("client: %s envelope task %q != payload task %q",
+				params.Type, params.TaskID, bound)
+		}
+	}
 	// File direction (Task 10): uploads/requests to the maestro
 	// canonical home only; distribution comes from the maestro.
 	if (params.Type == protocol.MessageFileManifest || params.Type == protocol.MessageFileChunk ||
@@ -731,6 +750,15 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 	if err := files.ValidatePayload(env.Type, payload); err != nil {
 		return reject("invalid_file_payload", true)
 	}
+	if err := chat.ValidatePayload(env.Type, payload); err != nil {
+		return reject("invalid_chat_payload", true)
+	}
+	if env.Type == protocol.MessageChatOpen && env.From != c.maestroName {
+		return reject("chat_open_not_maestro", true)
+	}
+	if env.Type == protocol.MessageChatOpen && chat.TaskIDOf(env.Type, payload) != env.TaskID {
+		return reject("chat_task_mismatch", true)
+	}
 	if (env.Type == protocol.MessageFileManifest || env.Type == protocol.MessageFileChunk) &&
 		env.From != c.maestroName {
 		return reject("file_not_maestro", true)
@@ -764,6 +792,8 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 	case protocol.MessageTaskAccept, protocol.MessageTaskProgress, protocol.MessageTaskResult,
 		protocol.MessageReviewVerdict:
 		return reject("task_lifecycle_misdirected", true)
+	case protocol.MessageChatOpened, protocol.MessageChatUnavailable:
+		return reject("chat_reply_misdirected", true)
 	}
 
 	var outcome processOutcome
@@ -899,10 +929,10 @@ func (c *Client) acceptState(tx *sql.Tx, cfg config, env protocol.Envelope, now 
 		}
 		var work int
 		_ = tx.QueryRow(`SELECT COUNT(*) FROM inbound
-			WHERE state IN (?, ?) AND type IN (?, ?, ?)`,
+			WHERE state IN (?, ?) AND type IN (?, ?, ?, ?)`,
 			StatePending, StateClaimed,
 			string(protocol.MessageTaskAssign), string(protocol.MessageReviewRequest),
-			string(protocol.MessageMemoryAsk)).Scan(&work)
+			string(protocol.MessageMemoryAsk), string(protocol.MessageChatOpen)).Scan(&work)
 		if work >= cfg.maxPending {
 			return StateRefused, "load_cap", true
 		}

@@ -6,14 +6,15 @@ import (
 )
 
 // Skill versions are announced on every connect (member.announce /
-// heartbeat). Task 13 hardening: sensitive work — execution and
-// review seats — requires at least MinSensitiveSkillVersion, the
-// first version carrying the signed-update and operating-limit
+// heartbeat). Sensitive work — execution and review seats —
+// requires at least MinSensitiveSkillVersion, the current version:
+// 1.9.0 carries the presence and chat.open rules (owner addition
+// 2026-12-13) on top of the signed-update and operating-limit
 // rules. A stale member still receives normal work and can update;
 // it is never silently trusted with sensitive work (ADR-0006 §3).
 const (
-	CurrentSkillVersion      = "muse-bridge/1.8.0"
-	MinSensitiveSkillVersion = "muse-bridge/1.8.0"
+	CurrentSkillVersion      = "muse-bridge/1.9.0"
+	MinSensitiveSkillVersion = "muse-bridge/1.9.0"
 	skillVersionPrefix       = "muse-bridge/"
 )
 

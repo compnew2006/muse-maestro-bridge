@@ -84,6 +84,15 @@ const (
 	MessageFileManifest MessageType = "file.manifest"
 	MessageFileChunk    MessageType = "file.chunk"
 	MessageFileRequest  MessageType = "file.request"
+	// Side-chat opening (owner addition 2026-12-13): the maestro
+	// asks a member to open a new side chat in the member's own
+	// account on a named topic; the member answers opened (with
+	// the chat title/id when the surface exposes them) or
+	// unavailable (with a reason code). Shapes live in
+	// internal/chat; direction is enforced at both ends.
+	MessageChatOpen        MessageType = "chat.open"
+	MessageChatOpened      MessageType = "chat.opened"
+	MessageChatUnavailable MessageType = "chat.unavailable"
 )
 
 var allMessageTypes = []MessageType{
@@ -91,6 +100,7 @@ var allMessageTypes = []MessageType{
 	MessageReviewRequest, MessageReviewVerdict, MessageMemoryAsk, MessageMemoryAnswer,
 	MessageMemoryRefuse, MessageEscalate, MessageOwnerOverride, MessageMemberAnnounce,
 	MessageHeartbeat, MessageFileManifest, MessageFileChunk, MessageFileRequest,
+	MessageChatOpen, MessageChatOpened, MessageChatUnavailable,
 }
 
 // AllMessageTypes returns every valid message type.

@@ -10,7 +10,8 @@
   intervention, hybrid file transfer, long multi-step projects, an MCP
   interface for an awake agent, signed updates, operating limits/quotas,
   invite revocation, and named failure drills. The unified skill is
-  `muse-bridge/1.8.0`. Evidence per task is in the historical log below.
+  `muse-bridge/1.9.0` (presence reporting and `chat.open` side-chat
+  requests, PR #20). Evidence per task is in the historical log below.
 - **Proven live between two real accounts:** the double gate closed on the
   night of 2026-12-12 between the maestro account and `member-b` through
   the owner-owned Cloudflare Worker mailbox — one-time invite join with
@@ -2251,3 +2252,88 @@ pass 3 / fail 0
 أولًا» فيرد بأنه تثبّت تمامًا مع برومبتات عملاء مملوءة. على فرع
 `docs/english-readme-install-flow`، PR هدفه main، بلا دمج حتى
 مراجعة مستقلة.
+
+## تحديث 2026-12-13: حضور الأعضاء وفتح شات جانبي (chat.open)
+
+بأمر المالك 2026-12-13، على فرع `feat/presence-chat-open`؛
+كان مكدّسًا فوق `docs/english-readme-install-flow` (PR #19)،
+وبعد دمج PR #19 في `main` (`ecb3e06`) أُعيد بناء الفرع فوق
+`main` الحالي وحُلّت تعارضات التوثيق محافظةً على الترجمة
+الإنجليزية ودليل قيم التثبيت والأمثلة من PR #19، مع رفع كل
+الإشارات الحية لنسخة المهارة (بما فيها صفوف دليل القيم
+الجديدة) إلى `muse-bridge/1.9.0`. PR #20 هدفه `main` بلا
+دمج حتى مراجعة مستقلة. مهارة `muse-bridge/1.9.0` (الأرضية الحساسة رُفعت معها
+كالمعتاد؛ كل الإشارات الحية حُدّثت: المهارة وREADME وبرومبتا
+التثبيت وMCP).
+
+- **الحضور:** مخطط v8 يضيف `last_announce_at`/`last_heartbeat_at`
+  منفصلين (الصفوف القديمة NULL حتى إعلان/نبض جديد، بلا ختم
+  مختلق)؛ أي مغلّف موثّق من عضو يحدّث `last_seen_at` (لا التكرار
+  المُعاد). `maestro presence` يعرض لكل عضو: مؤكد؟ دور، نسخة
+  مهارة، آخر إعلان ونبض بحداثتهما، آخر ظهور، مهام جارية، وحالة
+  بعتبات مطبوعة وموثقة: present = شوهد خلال 15 دقيقة (نافذة
+  توزيع طابور المتاحين نفسها)، stale = خلال ساعة، absent =
+  أقدم/أبدًا/ملغى. التوزيع (`task-assign --available` و
+  `task-dispatch`) للحاضرين فقط — كان مشروطًا بالحداثة أصلًا
+  وصار الاسم والعتبة واحدًا؛ الإسناد الاسمي لغائب يبقى طابورًا
+  دائمًا مع تنبيه CLI صريح. غياب عضو بمهمة
+  assigned/running/repair يصعّدها `task-check-stuck` بسبب
+  `member_absent` وتنبيه محفوظ، ولا إعادة توزيع صامتة أبدًا:
+  إعادة التوزيع بعد التصعيد فقط بقرار `task-reassign` المسجل
+  (وnever-auto-retry يبقى outcome_unknown). تنبيه
+  `member_absent` لا يطلق على حاضر.
+- **chat.open:** ثلاثة أنواع في المجموعة المغلقة
+  (`chat.open`/`chat.opened`/`chat.unavailable`) بصيغ صارمة في
+  `internal/chat` كأنواع task/review (حقول topic/purpose/task_id
+  اختياري مربوط بمهمة المغلّف؛ الرد بعنوان/معرف شات إن وجد أو
+  reason_code مغلق القائمة). الاتجاه مفروض عند الطرفين:
+  المايسترو يطلب فقط، والردود للمايسترو فقط؛ generic send لا
+  يحملها. أوامر: `maestro chat-open --member --topic --purpose
+  [--task]` و`client chat-opened`/`client chat-unavailable`؛
+  عدم التوفر يرفع تنبيه `chat_unavailable` محفوظًا. `chat.open`
+  شغل جديد عند العضو (هدوء/حمل يرفضان مرئيًا). تعليمة المهارة
+  §17 بالإنجليزية: إن توفرت أداة فتح شات جانبي في حساب العضو
+  استخدمها بعنوان الموضوع وبلّغ، وإلا صرّح بالتعذر واعمل في
+  دور التصحية الحالي واطلب من المالك فتح الشات. الحد موثق
+  بصراحة في README والمهارة: وثائق Muse المحلية لا تصف API
+  لوكيل مصحّى/خلفي يفتح شاتًا جانبيًا (الشاتات الجانبية
+  موثقة كمحادثات ينظمها المستخدم)، فالقدرة تُثبت برد
+  `chat.opened` فقط ولا تُفترض.
+- اختبارات TDD لكل سلوك جديد (صيغ صارمة، اتجاهات، عتبات
+  حضور، تخطي stale في التوزيع، تصعيد غائب بلا إعادة توزيع،
+  نشاط يحدّث الحضور، CLI). ملحوظة سلوك: نتيجة العضو صارت
+  تحدّث حضوره فيُوزَّع له فورًا عند تحرره؛ حُدّث اختبار
+  التوزيع القديم ليعكس ذلك صراحة.
+- إصلاح عيب مانع من مراجعة PR #20 (2026-12-13): إعادة تشغيل
+  مغلّف heartbeat (أو announce) قديم مكرر كانت تحدّث
+  `last_heartbeat_at`/`last_announce_at` و`last_seen_at` فتُحيي
+  حضور عضو غائب وتمسح تنبيه `member_absent` وتطلق توزيعًا،
+  لأن `submitHeartbeat`/`submitAnnounce` تجاهلا
+  `accepted.Duplicate`. الآن التكرار بلا أي أثر جانبي للحضور
+  (إعادة عرض البريد غير المؤكد عند announce مكرر باقية كإعادة
+  عرض تأكيد accept)، واختبار regression
+  `TestReplayedHeartbeatDoesNotRevivePresence` يثبت أن replay
+  بعد ساعتين يبقي العضو absent بختمين بلا تغيير وتنبيه قائم،
+  وأن نبضًا جديدًا فعليًا يعيد الحضور.
+
+```text
+$ ~/go/bin/gofmt -l .            (نظيف)
+$ ~/go/bin/go vet ./...          (ناجح)
+$ ~/go/bin/go test ./... -count=1
+ok  (13 حزمة قلب + prototype + جذر بلا اختبارات)
+$ ~/go/bin/go test -race ./internal/chat/ ./internal/store/ \
+    ./internal/maestro/ ./internal/client/ ./cmd/maestro/ ./cmd/client/
+ok  (الحزم الست)
+$ cd internal/mcp && ~/go/bin/go vet ./... && ~/go/bin/go test ./... -count=1
+ok  muse-maestro-bridge/internal/mcp
+ok  muse-maestro-bridge/internal/mcp/cmd/bridge-mcp
+$ node --test mailbox/worker.test.mjs
+pass 3 / fail 0
+```
+
+بعد إعادة البناء فوق `main` (`ecb3e06`) أُعيد التشغيل
+2026-12-13: `gofmt -l .` نظيف، `go vet ./...` ناجح،
+`go test ./... -count=1` أخضر (13 حزمة + prototype)، وحدة
+MCP vet/test خضراء، و`node --test mailbox/worker.test.mjs`
+pass 3 / fail 0. كود Go مطابق حرفيًا لكوميت ما قبل إعادة
+البناء (`3a6dd24`)؛ الفروق توثيق فقط.

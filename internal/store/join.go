@@ -143,21 +143,23 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 			return reject("invite_used", protocol.ErrInviteUsed)
 		}
 		if ok {
+			// A join is a sealed member.announce: it stamps the
+			// announce presence signal, not the heartbeat one.
 			if _, err := tx.Exec(
 				`UPDATE members SET skill_version = ?, capabilities = ?,
-					last_seen_at = ?, updated_at = ? WHERE name = ?`,
-				join.SkillVersion, string(capsJSON), nanos(now), nanos(now),
+					last_seen_at = ?, last_announce_at = ?, updated_at = ? WHERE name = ?`,
+				join.SkillVersion, string(capsJSON), nanos(now), nanos(now), nanos(now),
 				join.Identity.Member); err != nil {
 				return err
 			}
 		} else {
 			if _, err := tx.Exec(
 				`INSERT INTO members (`+memberColumns+`)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`,
+				 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, NULL)`,
 				join.Identity.Member, join.Identity.Role, join.Identity.Role, join.Identity.Role,
 				join.Identity.SigningPublicKey, join.Identity.EncryptionPublicKey,
 				fingerprint, join.SkillVersion, string(capsJSON),
-				nanos(now), nanos(now), nanos(now)); err != nil {
+				nanos(now), nanos(now), nanos(now), nanos(now)); err != nil {
 				return err
 			}
 		}

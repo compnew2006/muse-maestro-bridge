@@ -114,6 +114,21 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 		return err
 	}
 	printTask(c, created)
+	// Named assignment queues durably for an absent member by
+	// design; say so instead of letting it look dispatched.
+	// Available-queue assignment already dispatches to present
+	// members only.
+	if *member != "" {
+		if rows, err := svc.Presence(); err == nil {
+			for _, row := range rows {
+				if row.Member.Name == *member && row.State != maestro.PresencePresent {
+					fmt.Fprintf(c.stderr,
+						"note: %s is %s (last seen %s); named task queues durably and delivers on return — use --available to dispatch to a present member instead\n",
+						*member, row.State, formatAge(row.SeenAge))
+				}
+			}
+		}
+	}
 	return nil
 }
 

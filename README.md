@@ -128,10 +128,75 @@ wait at an owner-approval gate even while the owner is asleep.
   invite, end-to-end owner intervention).
 
 The unified team skill, `skill/muse-bridge/SKILL.md`
-(`muse-bridge/1.8.0`), is the full operating constitution every member
+(`muse-bridge/1.9.0`), is the full operating constitution every member
 installs: roles, message shapes, task lifecycle, review, sensitivity,
 memory, owner intervention, secret ban, escalation, install/upgrade/
-rollback/revoke, files, projects, and MCP limits.
+rollback/revoke, files, projects, MCP limits, presence, and side
+chats (`chat.open`).
+
+## Presence and side chats (owner addition, 2026-12-13)
+
+**Presence.** `maestro presence` shows every roster member: confirmed or
+pending (or revoked), current role, skill version, last announce and last
+heartbeat as separate stamps with their ages, last seen, in-flight tasks,
+and a freshness state under documented thresholds printed with the report:
+
+- **present** — seen within 15 minutes, exactly the available-queue
+  dispatch window, so "present" and "dispatch-eligible on freshness"
+  always agree;
+- **stale** — seen within 1 hour but past the present window;
+- **absent** — unseen for over 1 hour, never seen, or revoked.
+
+"Seen" is the newest of last announce, last heartbeat, and any other
+authenticated envelope from the member (a duplicate redelivery never
+refreshes it). Announce and heartbeat stamps are recorded separately
+(schema v8); rows that predate v8 show `never` for both until the member
+next announces or heartbeats — no stamp is fabricated. Distribution
+follows presence: `task-assign --available` and `task-dispatch` dispatch
+only to present members (a stale or absent candidate is skipped and the
+task waits visibly in the available queue with an alert). Named
+assignment still queues durably for an absent member by design, and the
+CLI says so instead of letting it look dispatched. A member who goes
+absent while holding an assigned/running/repair task has that task
+escalated by `task-check-stuck` with reason `member_absent` and a
+persisted alert; it is never silently reassigned — reassignment happens
+only after that escalation, by the maestro's recorded `task-reassign`
+decision (and a `never-auto-retry` task still blocks at
+`outcome_unknown` until its fate is resolved). The `member_absent` alert
+never fires while a member is present.
+
+**Side chats (`chat.open`).** The maestro can ask a member to open a new
+side chat in the member's own account on a named topic:
+
+```sh
+maestro chat-open --member worker-a --topic "PrintFlow pricing" \
+  --purpose "verify the 9 pricing formulas" [--task task-1] \
+  [--idempotency-key chat-1]
+```
+
+This sends a sealed `chat.open` envelope (`topic`, `purpose`, optional
+`task_id` bound to the envelope task) in the closed message-type set,
+with strict payload shapes at both ends, like `task.*`/`review.*`.
+Direction is enforced: only the maestro originates `chat.open`, and the
+member answers exactly one of `chat.opened` (chat title/id when the
+surface exposes them) or `chat.unavailable` (a closed reason code —
+`no_side_chat_tool`, `owner_must_open`, or `other` with a detail) to the
+maestro only, via `client chat-opened` / `client chat-unavailable`.
+Unavailability raises a persisted `chat_unavailable` alert, because the
+owner may have to open the chat. `chat.open` counts as new work at the
+member: quiet hours and the load cap refuse it visibly, never silently.
+
+**Honest limit:** the bridge cannot open a chat inside another account,
+and no Muse documentation available locally describes an API by which a
+woken/background agent creates a side chat — side chats are documented
+as user-organized conversations. Some Muse surfaces expose a
+chat-creation tool to the agent in the account's own chat; when the
+member's turn has such a tool, the skill tells the member to use it with
+the topic as the title and report `chat.opened`. When it does not, the
+member must say so (`chat.unavailable`), work in the current wake turn
+as the practical fallback, and ask the owner to open the chat. Whether
+a given member account can open side chats is therefore proven only by
+its `chat.opened` reply, never assumed.
 
 ## Status: what is proven live, honestly
 
@@ -235,6 +300,12 @@ deployed over the live mailbox**; deploying it is an owner-approved step
   and mail from an unpinned peer is refused visibly until pinned and
   redelivered.
 - One running task per member in v1, enforced in the maestro registry.
+- **Side-chat opening is best-effort, not a bridge guarantee:** a woken
+  member agent may have no chat-creation tool in its turn (no such API
+  is documented locally for background agents). `chat.unavailable` with
+  the wake-turn fallback is the designed path, not a failure of the
+  protocol; see Presence and side chats above.
+
 
 ## Installing: maestro first, then members
 
@@ -365,11 +436,11 @@ install prompts and summarized in the skill (section 11).
    maestro prompt → filled client prompts. *Secrecy:* not secret;
    capabilities are declarations, not permissions, and a later role change
    is a sensitive action requiring owner approval before execution.
-8. **Skill version** — *Source/generator:* `muse-bridge/1.8.0` from
+8. **Skill version** — *Source/generator:* `muse-bridge/1.9.0` from
    `skill/muse-bridge/SKILL.md` in the repository at the installed commit,
    unless the owner writes another version. *Delivery:* repository →
    installed skill file on each account; announced by every member at
-   connect. *Secrecy:* not secret; a member below `muse-bridge/1.8.0` is
+   connect. *Secrecy:* not secret; a member below `muse-bridge/1.9.0` is
    blocked from sensitive work (execution and review) until updated.
 9. **Operating limits / quiet hours / load caps** — *Source/generator:*
    the owner's values, or "default". Maestro quotas are applied with
@@ -414,7 +485,7 @@ alternative of your own.
 - Maestro mailbox invite (one-time): `{{MAESTRO_MAILBOX_INVITE: or "already redeemed" if the install already exists}}`
 - Required team roster (name + default role per member, excluding the maestro):
   `{{ROSTER: e.g. worker-a=worker, reviewer-a=reviewer}}`
-- Required skill version: `muse-bridge/1.8.0` (unless the owner writes another: `{{SKILL_VERSION}}`)
+- Required skill version: `muse-bridge/1.9.0` (unless the owner writes another: `{{SKILL_VERSION}}`)
 - Required operating limits: `{{LIMITS: e.g. max-members 4, max-active-tasks 20 — or "default"}}`
 
 ## Where every install value comes from (read before filling or generating anything)
@@ -432,7 +503,7 @@ and how secret it is.
 | Protocol invite (per member) | Generated by you, the maestro, with `maestro invite --member <name> --role <worker\|reviewer> --ttl 4h` (maximum TTL 24h; shorter is better). Inviting is a sensitive action: it needs recorded owner approval before execution (`invite` creates the pending request; `invite --approval <id>` executes it). The secret is printed **once**; only its hash is stored at the maestro. | Maestro → owner in this chat → owner pastes it into that member's filled client prompt only. The member redeems it via the session-only `CLIENT_INVITE` environment variable; it travels sealed to the fingerprint-pinned maestro, never as plaintext in the mailbox. | **Secret, one-time, short-lived.** Never saved to memory, a file, or a log. Reissuing for a member cancels that member's previous invite only; a suspect invite is revoked at once (`maestro invite-revoke`) and replaced with owner approval. Warn the owner about the TTL so it is pasted in time or reissued. |
 | Member fingerprint confirmation | The member's identity is generated locally on the member account by `client init`; its fingerprint (covering name + both public keys) is printed by `client init` / `client status` in that member's own chat. | Member chat → owner reads it there → owner gives it to you in this chat → you run `maestro confirm --member <name> --fingerprint <fingerprint>`. Never confirm from the join announcement alone. | Public value, but the confirmation channel is the security control: until confirmed the member is pending and receives no sensitive work. |
 | Member name / role / capabilities | Chosen by the owner in the roster above (name in `[a-z0-9-]` form; role `worker` or `reviewer`; capabilities a comma-separated owner-declared list, possibly empty). You copy them into each filled client prompt; the member declares the same values at `client init`. | Owner → this prompt → filled client prompts. | Not secret. Changing a role later is a sensitive action requiring owner approval before execution; capabilities are declarations, not permissions. |
-| Skill version | `muse-bridge/1.8.0` from `skill/muse-bridge/SKILL.md` in the repository at the installed commit, unless the owner writes another version in `{{SKILL_VERSION}}`. | Repository → installed skill file on each account; announced by every member at connect. | Not secret. A member below `muse-bridge/1.8.0` is blocked from sensitive work (execution and review) until updated. |
+| Skill version | `muse-bridge/1.9.0` from `skill/muse-bridge/SKILL.md` in the repository at the installed commit, unless the owner writes another version in `{{SKILL_VERSION}}`. | Repository → installed skill file on each account; announced by every member at connect. | Not secret. A member below `muse-bridge/1.9.0` is blocked from sensitive work (execution and review) until updated. |
 | Operating limits / quiet hours / load caps | Owner's values in `{{LIMITS}}` (maestro quotas) and per-member quiet hours/caps in each client prompt, or "default". You apply maestro limits with `maestro limits --set …`; members apply quiet hours/caps at `client init`. | Owner → this prompt → you apply and report them; per-member values travel in the filled client prompts. | Not secret. Quota refusals are visible and audited; never silently raise a limit to get work through. |
 
 ## Owner authorization, and the approved flow: maestro first
@@ -565,7 +636,7 @@ binary at its fixed path above.
    (`go test ./...`); if they fail, stop and report — never install a
    build whose tests fail.
 4. **Identity and database — once only:** if no identity exists, run:
-   `maestro init --db ~/.muse-bridge/maestro.db --identity ~/.muse-bridge/maestro-identity.json --name {{MAESTRO_NAME}} --skill muse-bridge/1.8.0`
+   `maestro init --db ~/.muse-bridge/maestro.db --identity ~/.muse-bridge/maestro-identity.json --name {{MAESTRO_NAME}} --skill muse-bridge/1.9.0`
    If an identity and database already exist, **do not re-run init, delete
    them, or generate a new identity**; this is a repair/upgrade. Verify
    their permissions (0600) and that the name matches the required one; a
@@ -666,11 +737,11 @@ the owner requested a fresh invite:
   update repository, skill, and build (with `.prev` copies), restart the
   service, announce the new version to the owner before or at applying
   it, and never assign sensitive work to a member on a stale skill
-  version until that member updates (below `muse-bridge/1.8.0` is barred
+  version until that member updates (below `muse-bridge/1.9.0` is barred
   from sensitive work in your registry with a `stale_skill` alert).
   Member updates are signed with the update key:
   `maestro update-sign --update-key ~/.muse-bridge/maestro-update-key.json
-  --kind skill --version muse-bridge/1.8.0 --artifact
+  --kind skill --version muse-bridge/1.9.0 --artifact
   SKILL.md=<path> --out <manifest.json>`, and announce the manifest to the
   owner before members install it; never an unknown-source update.
 - **Rollback:** only on an explicit owner order and with a signed
@@ -761,7 +832,7 @@ Do not work around it with an alternative of your own.
 - Mailbox invite (one-time): `{{MAILBOX_INVITE: or "already redeemed"}}`
 - Bridge protocol invite (one-time): `{{PROTOCOL_INVITE: or "already redeemed"}}`
 - Quiet hours and load caps: `{{QUIET_AND_CAPS: e.g. quiet 23:00-07:00 Africa/Cairo, max-pending 10 — or "default"}}`
-- Required skill version: `muse-bridge/1.8.0` (unless the owner writes another: `{{SKILL_VERSION}}`)
+- Required skill version: `muse-bridge/1.9.0` (unless the owner writes another: `{{SKILL_VERSION}}`)
 
 ## Where every install value comes from (read before using any of them)
 
@@ -779,7 +850,7 @@ stop and report it; never substitute a value from another source.
 | Protocol invite `{{PROTOCOL_INVITE}}` | Generated by the maestro with `maestro invite --member {{MEMBER_NAME}} --role {{ROLE}} --ttl 4h` (maximum TTL 24h), behind recorded owner approval; printed once, stored hash-only at the maestro. | Maestro → owner → pasted by the owner into this prompt only. You redeem it via the session-only `CLIENT_INVITE` environment variable (`client join`); it travels sealed to the fingerprint-pinned maestro, never as plaintext in the mailbox. | **Secret, one-time, short-lived.** Never save it to memory, a file, or a log; clear the variable after joining. A network-failure retry resends the same sealed envelope — request a fresh invite only if it was explicitly rejected (expired / used / revoked). |
 | Your fingerprint (confirmation) | Your identity is generated locally on this account by `client init` (Ed25519 + X25519; private keys never leave this account, 0600 outside the repo). `client init` / `client status` print your fingerprint, covering your name and both public keys. | You report it verbatim to the owner in this chat; the owner reads it here and gives it to the maestro, who runs `maestro confirm --member {{MEMBER_NAME}} --fingerprint <fingerprint>`. | Public value; the owner-read channel is the security control. Until confirmed you are joined-pending: no sensitive work is assigned to you and you accept none. |
 | Name / role / capabilities | Chosen by the owner (`{{MEMBER_NAME}}` in `[a-z0-9-]` form, `{{ROLE}}` worker/reviewer, `{{CAPABILITIES}}` a comma-separated declaration, possibly empty); in the maestro-first flow the maestro copies them from the owner's roster into this prompt. | Owner → this prompt → you declare the same values at `client init`. | Not secret. Capabilities are declarations, not permissions; a later role change is a sensitive action requiring owner approval before execution. |
-| Skill version | `muse-bridge/1.8.0` from `skill/muse-bridge/SKILL.md` in the repository at the installed commit, unless the owner wrote another in `{{SKILL_VERSION}}`. | Repository → your installed skill file; announced at every connect. | Not secret. Below `muse-bridge/1.8.0` you are barred from sensitive work (execution and review) until you update and re-announce. |
+| Skill version | `muse-bridge/1.9.0` from `skill/muse-bridge/SKILL.md` in the repository at the installed commit, unless the owner wrote another in `{{SKILL_VERSION}}`. | Repository → your installed skill file; announced at every connect. | Not secret. Below `muse-bridge/1.9.0` you are barred from sensitive work (execution and review) until you update and re-announce. |
 | Quiet hours / load caps | Owner's values in `{{QUIET_AND_CAPS}}`, or "default" (no quiet hours, `--timezone UTC`, `--max-pending 10`, `--max-concurrent 1`). | Owner → this prompt → you apply them at `client init` (`--quiet-start`, `--quiet-end`, `--timezone`, `--max-pending`, `--max-concurrent`). | Not secret. New work over your cap or inside quiet hours is refused visibly with an escalation, never queued silently; never bypass that refusal by hand. |
 
 ## Owner authorization (full; do not ask permission by permission)
@@ -933,7 +1004,7 @@ path. Secrets enter variables only as in the join step.
      --mailbox-url {{MAILBOX_URL}} \
      --member {{MEMBER_NAME}} \
      --role {{ROLE}} \
-     --skill muse-bridge/1.8.0 \
+     --skill muse-bridge/1.9.0 \
      --capabilities "{{CAPABILITIES}}" \
      --maestro-identity-file ~/.muse-bridge/maestro-public-identity.json \
      --maestro-fingerprint {{MAESTRO_FINGERPRINT}} \
@@ -946,7 +1017,7 @@ path. Secrets enter variables only as in the join step.
    between its fingerprint and the pinned one refuses init with no files
    left: stop and report; never "fix" it.
 
-   If the owner wrote a skill version other than `muse-bridge/1.8.0`, put
+   If the owner wrote a skill version other than `muse-bridge/1.9.0`, put
    it in `--skill` instead, and if capabilities were left empty keep
    `--capabilities ""` as-is. Quiet hours and load caps from the install
    data: if the owner specified them, add `--quiet-start <HH:MM>`,
@@ -960,7 +1031,7 @@ path. Secrets enter variables only as in the join step.
    report to the owner; never "fix" the fingerprint yourself. If an
    identity and database already exist, do not re-run init, delete them,
    or generate a new identity; update version/configuration only as needed
-   with `client config` (e.g. `--skill muse-bridge/1.8.0`). If the update
+   with `client config` (e.g. `--skill muse-bridge/1.9.0`). If the update
    key is not pinned yet, pin it: `client update-pin --update-public-file
    ~/.muse-bridge/update-public-key.json --update-fingerprint
    {{UPDATE_FINGERPRINT}}`; replacing a different existing pinned
@@ -1075,7 +1146,7 @@ path. Secrets enter variables only as in the join step.
   <new version>`, restart the persistent client, `client announce`,
   verify with status, and announce it to the owner. Your identity, queue,
   and token are untouched. Never an unknown-source update, and no
-  sensitive work on a stale version (below `muse-bridge/1.8.0` is barred
+  sensitive work on a stale version (below `muse-bridge/1.9.0` is barred
   from sensitive work).
 - **Rollback:** only on an explicit owner order and with a signed
   `rollback` manifest that verifies with `update-verify`, for a specific
@@ -1156,7 +1227,7 @@ internal/mcp/         MCP interface for an awake agent (separate module;
 mailbox/              hardened Cloudflare Worker mailbox + node tests +
                       deploy/rollback guide (not yet deployed over live)
 prompts/              the two fixed install prompts (canonical copies)
-skill/muse-bridge/    the unified team skill (muse-bridge/1.8.0)
+skill/muse-bridge/    the unified team skill (muse-bridge/1.9.0)
 docs/adr/             architecture decision records 0001-0006
 docs/examples/        ready-to-use example task prompts (software, video,
                       YouTube channels, e-commerce) with sensitivity gates

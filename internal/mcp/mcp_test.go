@@ -118,7 +118,7 @@ func newMaestroFixture(t *testing.T) *maestroFixture {
 		reviewer: mustIdentity(t, "reviewer-a", protocol.RoleReviewer),
 	}
 	for _, id := range []*protocol.Identity{f.maestro, f.worker, f.reviewer} {
-		if _, err := st.RegisterMember(id.Public(), "muse-bridge/1.8.0", nil, "owner", t0); err != nil {
+		if _, err := st.RegisterMember(id.Public(), "muse-bridge/1.9.0", nil, "owner", t0); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.ConfirmFingerprint(id.Member(), id.Fingerprint(), "owner", t0); err != nil {
@@ -149,7 +149,7 @@ func newMemberClient(t *testing.T, name string, role protocol.Role) (*client.Cli
 		TokenPath:          filepath.Join(dir, "mailbox.token"),
 		Member:             name,
 		Role:               role,
-		SkillVersion:       "muse-bridge/1.8.0",
+		SkillVersion:       "muse-bridge/1.9.0",
 		MailboxURL:         server.URL,
 		Maestro:            maestroID.Public(),
 		MaestroFingerprint: maestroID.Fingerprint(),
