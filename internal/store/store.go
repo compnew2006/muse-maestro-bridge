@@ -44,13 +44,15 @@ import (
 // last-announce / last-heartbeat stamps on the roster (presence,
 // owner addition 2026-12-13) — pre-v8 rows keep NULL for both until
 // the member next announces/heartbeats, never a fabricated stamp.
+// v9 adds the false-commit log (Agent Contract Protocol,
+// ADR-0008): results the verification gate returned, append-only.
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
 // version stamp advances; no older data is touched, except that a
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 8
+const schemaVersion = 9
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -289,6 +291,30 @@ func (s *Store) migrate() error {
 		`CREATE TRIGGER IF NOT EXISTS task_results_no_delete
 			BEFORE DELETE ON task_results
 			BEGIN SELECT RAISE(ABORT, 'task result log is append-only'); END`,
+		// False-commit log (ADR-0008): every result the
+		// verification gate returned — missing/invalid evidence,
+		// context-handle mismatch, honest structured error —
+		// with its structured code. Append-only history like
+		// task_results; one row per returned envelope, so a
+		// duplicate redelivery cannot inflate the count.
+		`CREATE TABLE IF NOT EXISTS false_commits (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			task_id TEXT NOT NULL,
+			envelope_id TEXT NOT NULL UNIQUE,
+			from_member TEXT NOT NULL,
+			code TEXT NOT NULL,
+			detail TEXT NOT NULL DEFAULT '',
+			at INTEGER NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS false_commits_task
+			ON false_commits (task_id, seq)`,
+		`CREATE INDEX IF NOT EXISTS false_commits_member
+			ON false_commits (from_member, seq)`,
+		`CREATE TRIGGER IF NOT EXISTS false_commits_no_update
+			BEFORE UPDATE ON false_commits
+			BEGIN SELECT RAISE(ABORT, 'false-commit log is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS false_commits_no_delete
+			BEFORE DELETE ON false_commits
+			BEGIN SELECT RAISE(ABORT, 'false-commit log is append-only'); END`,
 		// Review loop (Task 8): one round per submitted result,
 		// assignments are the quorum seats. Metadata only — verdict
 		// findings stay in the sealed verdict envelope in the queue,

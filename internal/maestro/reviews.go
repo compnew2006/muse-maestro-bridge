@@ -95,12 +95,14 @@ func (s *Service) DispatchReview(ctx context.Context, taskID string, reviewers [
 	if err != nil {
 		return detail, err
 	}
+	contract, _ := store.EffectiveContract(t)
 	payload, err := json.Marshal(task.ReviewRequest{
 		ResultRef:   detail.Round.ResultEnvelopeID,
 		Criteria:    criteria,
 		Sensitivity: detail.Round.Sensitivity,
 		Round:       detail.Round.Round,
 		Result:      result,
+		Contract:    &contract,
 	})
 	if err != nil {
 		return detail, err
@@ -127,8 +129,14 @@ func reviewCriteria(t store.Task) string {
 	if err != nil {
 		return "Judge the result against the task deliverable; accept only on evidence."
 	}
-	return fmt.Sprintf("Deliverable owed: %s\nGoal: %s\nAccept only if the evidence proves the deliverable; otherwise repair with findings, or reject with findings.",
-		assign.Deliverable, assign.Goal)
+	contract, _ := store.EffectiveContract(t)
+	kinds := make([]string, len(contract.RequiredEvidence))
+	for i, kind := range contract.RequiredEvidence {
+		kinds[i] = string(kind)
+	}
+	return fmt.Sprintf("Deliverable owed: %s\nGoal: %s\nContract context_handle: %s; required verification evidence: %s.\nAccept only if the evidence proves the deliverable; otherwise repair with findings, or reject with findings.",
+		assign.Deliverable, assign.Goal, contract.ContextHandle,
+		strings.Join(kinds, ", "))
 }
 
 // resultUnderReview re-reads the sealed result envelope from the

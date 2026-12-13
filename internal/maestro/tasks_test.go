@@ -92,7 +92,7 @@ func TestAssignAcceptProgressResultLifecycle(t *testing.T) {
 		"task-1", []byte(`{"state":"running","done":"half","next":"rest","plan_revision":1}`))
 	f.now = t0.Add(20 * time.Minute)
 	result = f.submitFrom(t, f.worker, "env-result-1", protocol.MessageTaskResult,
-		"task-1", []byte(`{"outcome":"done","evidence":"tests green","open_risks":[],"plan_revision":1}`))
+		"task-1", []byte(`{"outcome":"done","evidence":"tests green","open_risks":[],"plan_revision":1,"context_handle":"ctx-task-1","verification":[{"kind":"execution_receipt","detail":"ran it"}]}`))
 	if result.TaskOutcome == nil || result.TaskOutcome.Disposition != store.ResultPendingReview {
 		t.Fatalf("result outcome = %+v", result.TaskOutcome)
 	}
@@ -177,7 +177,7 @@ func TestAvailableQueueDispatchesToAvailableMember(t *testing.T) {
 	// dispatch on result frees + assigns immediately (presence,
 	// 2026-12-13) — no separate heartbeat needed.
 	f.submitFrom(t, identity, "env-res-avail", protocol.MessageTaskResult,
-		"task-avail", []byte(`{"outcome":"done","evidence":"x","open_risks":[],"plan_revision":1}`))
+		"task-avail", []byte(`{"outcome":"done","evidence":"x","open_risks":[],"plan_revision":1,"context_handle":"ctx-task-avail","verification":[{"kind":"execution_receipt","detail":"ran it"}]}`))
 	dispatched, err := f.svc.DispatchAvailable(ctx)
 	if err != nil || dispatched != 0 {
 		t.Fatalf("dispatched = %d err=%v, want 0 (already dispatched on result)", dispatched, err)

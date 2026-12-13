@@ -531,6 +531,7 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 			event.Kind = "accept"
 			event.Accepted = accept.Accepted
 			event.Reason = accept.Reason
+			event.DeclineCode = accept.DeclineCode
 			event.PlanRevision = accept.PlanRevision
 		case protocol.MessageTaskProgress:
 			progress, err := task.ParseProgress(payload)
@@ -538,6 +539,7 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 				return opts, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
 			}
 			event.Kind = "progress"
+			event.BlockerCode = progress.BlockerCode
 			event.PlanRevision = progress.PlanRevision
 		case protocol.MessageTaskResult:
 			result, err := task.ParseResult(payload)
@@ -546,6 +548,9 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 			}
 			event.Kind = "result"
 			event.PlanRevision = result.PlanRevision
+			// The verification gate judges the parsed result
+			// inside the accept transaction (ADR-0008).
+			event.Result = &result
 			ids, _, err := memory.CitedInsights(payload)
 			if err != nil {
 				opts.CitationInvalid = true
@@ -577,6 +582,7 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 		opts.TaskEvent = &store.TaskEvent{
 			Kind: "verdict", Verdict: verdict.Verdict,
 			ResultRef: verdict.ResultRef, Round: verdict.Round,
+			FindingCodes: verdict.FindingCodes,
 		}
 	case protocol.MessageFileManifest, protocol.MessageFileChunk, protocol.MessageFileRequest:
 		payload, err := env.OpenPayload(s.identity)

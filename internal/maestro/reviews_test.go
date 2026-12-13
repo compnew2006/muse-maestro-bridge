@@ -45,7 +45,7 @@ func (f *fixture) driveToResult(t *testing.T, id string, sens task.Sensitivity) 
 		[]byte(`{"accepted":true,"plan_revision":1}`))
 	f.now = t0.Add(2 * time.Minute)
 	f.submitFrom(t, f.worker, "env-result-"+id, protocol.MessageTaskResult, id,
-		[]byte(`{"outcome":"done","evidence":"tests green","open_risks":[],"plan_revision":1}`))
+		[]byte(`{"outcome":"done","evidence":"tests green","open_risks":[],"plan_revision":1,"context_handle":"ctx-`+id+`","verification":[{"kind":"execution_receipt","detail":"ran it"}]}`))
 }
 
 func (f *fixture) mailboxBodies(member string) []string {
@@ -173,7 +173,7 @@ func TestNormalReviewRepairLoop(t *testing.T) {
 	// Resubmission opens round 2 with the same single reviewer.
 	f.now = t0.Add(2 * time.Hour)
 	f.submitFrom(t, f.worker, "env-result-2", protocol.MessageTaskResult, "task-n",
-		[]byte(`{"outcome":"done, race clean","evidence":"go test -race ok","open_risks":[],"plan_revision":1}`))
+		[]byte(`{"outcome":"done, race clean","evidence":"go test -race ok","open_risks":[],"plan_revision":1,"context_handle":"ctx-task-n","verification":[{"kind":"execution_receipt","detail":"ran it"}]}`))
 	got, _, _ = f.st.GetTask("task-n")
 	if got.State != store.TaskAwaitingReview || got.ResultEnvelopeID != "env-result-2" {
 		t.Fatalf("task after resubmit = %+v", got)

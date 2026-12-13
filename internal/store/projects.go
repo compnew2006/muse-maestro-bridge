@@ -292,6 +292,21 @@ func validateProjectSpec(params CreateProjectParams) ([]task.Assign, error) {
 // create: dependency/candidate order is not significant, step
 // order and briefs are.
 func projectSpecHash(params CreateProjectParams) string {
+	return projectSpecHashForm(params, false)
+}
+
+// legacyProjectSpecHash fingerprints the spec as pre-contract code
+// stored it: step payloads without the deterministic default
+// contract the maestro now fills (ADR-0008). A retry of a project
+// created before the contract layer matches this form and stays
+// idempotent instead of conflicting with itself. A step whose
+// contract is not the default keeps it in both forms, so a
+// genuinely different contract still conflicts.
+func legacyProjectSpecHash(params CreateProjectParams) string {
+	return projectSpecHashForm(params, true)
+}
+
+func projectSpecHashForm(params CreateProjectParams, legacy bool) string {
 	type stepSpec struct {
 		StepID     string   `json:"step_id"`
 		Member     string   `json:"member"`
@@ -312,12 +327,39 @@ func projectSpecHash(params CreateProjectParams) string {
 		spec.Steps = append(spec.Steps, stepSpec{
 			StepID: step.StepID, Member: step.Member,
 			Candidates: candidates, DependsOn: deps,
-			Payload: string(step.AssignPayload),
+			Payload: specPayload(params.ID, step, legacy),
 		})
 	}
 	raw, _ := json.Marshal(spec)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+func specPayload(projectID string, step ProjectStepParams, legacy bool) string {
+	if !legacy {
+		return string(step.AssignPayload)
+	}
+	assign, err := task.ParseAssign(step.AssignPayload)
+	if err != nil || assign.Contract == nil {
+		return string(step.AssignPayload)
+	}
+	normalized, err := assign.Contract.Normalize()
+	if err != nil || !contractsEqual(normalized,
+		task.DefaultContract(projectTaskID(projectID, step.StepID))) {
+		return string(step.AssignPayload)
+	}
+	assign.Contract = nil
+	raw, err := json.Marshal(assign)
+	if err != nil {
+		return string(step.AssignPayload)
+	}
+	return string(raw)
+}
+
+func contractsEqual(a, b task.Contract) bool {
+	rawA, errA := json.Marshal(a)
+	rawB, errB := json.Marshal(b)
+	return errA == nil && errB == nil && string(rawA) == string(rawB)
 }
 
 // CreateProject records the project, its steps, and the created
@@ -343,7 +385,8 @@ func (s *Store) CreateProject(params CreateProjectParams, now time.Time) (Projec
 		err := tx.QueryRow(`SELECT spec_hash FROM projects WHERE project_id = ?`,
 			params.ID).Scan(&existingHash)
 		if err == nil {
-			if existingHash != specHash {
+			if existingHash != specHash &&
+				existingHash != legacyProjectSpecHash(params) {
 				return &rejection{fmt.Errorf("%w: %s", ErrProjectExists, params.ID)}
 			}
 			detail, err = loadProjectTx(tx, params.ID)

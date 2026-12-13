@@ -45,7 +45,7 @@ func TestOwnerGateDirectionAtClient(t *testing.T) {
 
 	// Pending sensitive assign never queues as work.
 	f.deliverFromMaestro("assign-pending", protocol.MessageTaskAssign, "task-9",
-		[]byte(`{"title":"t","goal":"g","scope_of_work":"s","sensitivity":"sensitive","classification_reason":"money","sensitive_actions":["money"],"owner_approval":"pending","plan_revision":1,"side_effect_class":"never-auto-retry","deliverable":"d","assignment_mode":"named"}`))
+		[]byte(`{"title":"t","goal":"g","scope_of_work":"s","sensitivity":"sensitive","classification_reason":"money","sensitive_actions":["money"],"owner_approval":"pending","plan_revision":1,"side_effect_class":"never-auto-retry","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
 	f.deliverFromMaestro("override-good", protocol.MessageOwnerOverride, "task-1",
 		[]byte(`{"action":"narrow","detail":"owner narrowed","narrowed_scope":"summary only"}`))
 	if _, err := f.client.PollOnce(ctx); err != nil {

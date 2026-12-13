@@ -23,7 +23,7 @@ internal/mcp/         MCP interface for an awake agent (separate module;
 mailbox/              hardened Cloudflare Worker mailbox + node tests +
                       deploy/rollback guide (not yet deployed over live)
 prompts/              the two fixed install prompts (canonical copies)
-skill/muse-bridge/    the unified team skill (muse-bridge/1.9.0)
+skill/muse-bridge/    the unified team skill (muse-bridge/1.10.0)
 docs/adr/             architecture decision records 0001-0007
 docs/examples/        ready-to-use example task prompts (software, video,
                       YouTube channels, e-commerce) with sensitivity gates

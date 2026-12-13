@@ -9,6 +9,7 @@ import (
 	"muse-maestro-bridge/internal/maestro"
 	"muse-maestro-bridge/internal/memory"
 	"muse-maestro-bridge/internal/protocol"
+	"muse-maestro-bridge/internal/store"
 	"muse-maestro-bridge/internal/task"
 )
 
@@ -31,6 +32,10 @@ func (b *MaestroBridge) SendTask(ctx context.Context, in SendTaskInput) (SendTas
 	for _, action := range in.SensitiveActions {
 		actions = append(actions, task.SensitiveAction(action))
 	}
+	var evidence []task.EvidenceKind
+	for _, kind := range in.RequiredEvidence {
+		evidence = append(evidence, task.EvidenceKind(kind))
+	}
 	created, err := b.svc.AssignTask(ctx, maestro.AssignTaskParams{
 		TaskID:     in.TaskID,
 		Member:     in.Member,
@@ -45,6 +50,11 @@ func (b *MaestroBridge) SendTask(ctx context.Context, in SendTaskInput) (SendTas
 			SideEffectClass:      task.SideEffectClass(in.SideEffectClass),
 			Deliverable:          in.Deliverable,
 			Deadline:             in.Deadline,
+			Contract: &task.Contract{
+				ContextHandle: in.ContextHandle, FileScope: in.FileScope,
+				Tools: in.Tools, TimeBudgetSeconds: in.TimeBudgetSeconds,
+				AllowedActions: in.AllowedActions, RequiredEvidence: evidence,
+			},
 			// OwnerApproval and PlanRevision are deliberately not
 			// caller-settable: AssignTask records the gate state
 			// itself, so MCP cannot forge an approval.
@@ -57,13 +67,15 @@ func (b *MaestroBridge) SendTask(ctx context.Context, in SendTaskInput) (SendTas
 	if string(created.State) == "awaiting_owner_approval" {
 		note += " Sensitive work is parked at the owner gate; no envelope was sent."
 	}
+	contract, _ := store.EffectiveContract(created)
 	return SendTaskOutput{
-		TaskID:      created.ID,
-		State:       string(created.State),
-		Assignee:    created.Assignee,
-		Mode:        string(created.Mode),
-		Sensitivity: string(created.Sensitivity),
-		Note:        note,
+		TaskID:        created.ID,
+		State:         string(created.State),
+		Assignee:      created.Assignee,
+		Mode:          string(created.Mode),
+		Sensitivity:   string(created.Sensitivity),
+		ContextHandle: contract.ContextHandle,
+		Note:          note,
 	}, nil
 }
 
@@ -128,9 +140,13 @@ func (b *MaestroBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatus
 	}
 	for _, t := range tasks {
 		out.TaskCounts[string(t.State)]++
+		contract, _ := store.EffectiveContract(t)
+		falseCommits, _ := b.svc.CountFalseCommits(t.ID)
 		out.Tasks = append(out.Tasks, TaskStatus{
 			TaskID: t.ID, Title: t.Title, State: string(t.State),
 			Assignee: t.Assignee, Sensitivity: string(t.Sensitivity),
+			ContextHandle: contract.ContextHandle,
+			FalseCommits:  falseCommits,
 		})
 	}
 	if out.Members == nil {

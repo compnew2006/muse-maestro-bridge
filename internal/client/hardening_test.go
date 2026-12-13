@@ -51,7 +51,7 @@ func TestUpdateKeyPinVerifyAndDowngradeReplay(t *testing.T) {
 		t.Fatalf("downgrade replay err=%v", err)
 	}
 	// Unknown-source signer never verifies.
-	foreign, _ := update.NewManifest("skill", "muse-bridge/1.9.0", files, t0, t0.Add(24*time.Hour), false)
+	foreign, _ := update.NewManifest("skill", "muse-bridge/1.10.0", files, t0, t0.Add(24*time.Hour), false)
 	foreign, _ = update.Sign(other, foreign)
 	if err := f.client.VerifyUpdate(foreign, files); !errors.Is(err, update.ErrPinMismatch) {
 		t.Fatalf("foreign signer err=%v", err)

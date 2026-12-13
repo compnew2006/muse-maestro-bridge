@@ -73,6 +73,20 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 	} else {
 		params.Assign.OwnerApproval = task.OwnerApprovalNotRequired
 	}
+	taskID := params.TaskID
+	if taskID == "" {
+		taskID = "task-" + randomHex(8)
+	}
+	// Agent Contract Protocol (ADR-0008): no assignment goes out
+	// without a contract. A caller-declared contract wins field
+	// by field; omitted fields (or the whole contract) take the
+	// deterministic default for this task id, so a retry of the
+	// same brief reproduces the same payload.
+	contract, err := task.FillContract(params.Assign.Contract, taskID)
+	if err != nil {
+		return store.Task{}, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
+	}
+	params.Assign.Contract = &contract
 	payload, err := json.Marshal(params.Assign)
 	if err != nil {
 		return store.Task{}, err
@@ -88,17 +102,13 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 		}
 		deadline = &parsed
 	}
-	taskID := params.TaskID
-	if taskID == "" {
-		taskID = "task-" + randomHex(8)
-	}
 	if existing, found, err := s.store.GetTask(taskID); err != nil {
 		return store.Task{}, err
 	} else if found {
 		if existing.Title != params.Assign.Title || existing.Mode != mode ||
 			existing.Sensitivity != params.Assign.Sensitivity ||
 			existing.SideEffectClass != params.Assign.SideEffectClass ||
-			!bytes.Equal(existing.AssignPayload, payload) ||
+			!sameAssignPayload(existing.AssignPayload, payload, taskID) ||
 			(mode == task.ModeNamed && existing.Attempt == 1 && existing.Assignee != params.Member) {
 			return store.Task{}, fmt.Errorf("maestro: task %s already exists with different work", taskID)
 		}
@@ -162,6 +172,25 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 	return dispatched, nil
 }
 
+// sameAssignPayload reports whether a stored assign payload and a
+// retry's payload are the same brief. A legacy stored payload
+// without a contract matches the retry that only adds the
+// deterministic default contract (ADR-0008): upgrading the
+// maestro must not turn an idempotent retry into a conflict.
+func sameAssignPayload(stored, retry []byte, taskID string) bool {
+	if bytes.Equal(stored, retry) {
+		return true
+	}
+	assign, err := task.ParseAssign(stored)
+	if err != nil || assign.Contract != nil {
+		return false
+	}
+	contract := task.DefaultContract(taskID)
+	assign.Contract = &contract
+	filled, err := json.Marshal(assign)
+	return err == nil && bytes.Equal(filled, retry)
+}
+
 // sendAssign seals and routes the assign envelope for the task's
 // current attempt and plan revision. The payload is rebuilt from
 // the task record so gate state, classification, and revision on
@@ -211,6 +240,11 @@ func (s *Service) sendAssignScoped(ctx context.Context, t store.Task, narrowedSc
 		assign.OwnerApproval = task.OwnerApprovalNotRequired
 	}
 	assign.PlanRevision = t.PlanRevision
+	// The wire always carries the effective contract (ADR-0008):
+	// the declared one, or the deterministic default a legacy
+	// stored payload gates against.
+	contract, _ := store.EffectiveContract(t)
+	assign.Contract = &contract
 	if narrowedScope != "" {
 		assign.ScopeOfWork = narrowedScope
 	}
@@ -406,6 +440,17 @@ func (s *Service) CancelTask(ctx context.Context, taskID, reason string) (store.
 	return updated, nil
 }
 
+// FalseCommits returns the false-commit log (ADR-0008), one task
+// or all: results the verification gate returned, with codes.
+func (s *Service) FalseCommits(taskID string) ([]store.FalseCommit, error) {
+	return s.store.FalseCommits(taskID)
+}
+
+// CountFalseCommits counts returned false commits, one task or all.
+func (s *Service) CountFalseCommits(taskID string) (int, error) {
+	return s.store.CountFalseCommits(taskID)
+}
+
 // RecordAcceptedResult re-records the review-accepted winner
 // idempotently. There is no direct acceptance: a result wins only
 // through a completed review round (see reviews.go).
@@ -418,9 +463,23 @@ func (s *Service) RecordAcceptedResult(taskID, envelopeID, actor string) (store.
 // the transition already committed, and the idempotency key makes
 // a re-notice (duplicate redelivery) queue no second copy.
 func (s *Service) notifyMember(ctx context.Context, member, kind, taskID, detail, idempotencyKey string) {
-	payload, err := json.Marshal(map[string]any{
+	s.notifyMemberCoded(ctx, member, kind, taskID, detail, "", "", idempotencyKey)
+}
+
+// notifyMemberCoded is notifyMember plus the structured error
+// code (and contract context handle) of a verification-gate
+// return, so the member repairs against a code, not prose.
+func (s *Service) notifyMemberCoded(ctx context.Context, member, kind, taskID, detail string, code task.ErrorCode, contextHandle, idempotencyKey string) {
+	notice := map[string]any{
 		"kind": kind, "detail": detail, "task_id": taskID,
-	})
+	}
+	if code != "" {
+		notice["code"] = string(code)
+	}
+	if contextHandle != "" {
+		notice["context_handle"] = contextHandle
+	}
+	payload, err := json.Marshal(notice)
 	if err != nil {
 		return
 	}
@@ -484,6 +543,21 @@ func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, o
 			if _, err := s.DispatchAvailable(ctx); err != nil {
 				s.cfg.Logger.Warn("dispatch after result", "error", err)
 			}
+		case store.ResultReturnedUnverified:
+			// Verification gate return (ADR-0008): the member is
+			// told the structured code and the handle to echo,
+			// the false commit is in the durable log, and the
+			// task stays theirs to repair — no review opens.
+			s.notifyMemberCoded(ctx, env.From, "task_result_returned", env.TaskID,
+				fmt.Sprintf("result %s for task %s was returned unverified (%s: %s); the task stays %s — resubmit echoing context_handle %q with the contract's required verification evidence, or an honest structured error",
+					env.ID, env.TaskID, outcome.ErrorCode, outcome.ErrorDetail,
+					outcome.Task.State, outcome.ContextHandle),
+				outcome.ErrorCode, outcome.ContextHandle,
+				"task-notice:"+env.ID+":task_result_returned")
+			s.raiseAlert(ctx, "task_false_commit", env.From,
+				fmt.Sprintf("false commit: result %s for task %s from %s returned (%s: %s); logged in false_commits, task stays %s",
+					env.ID, env.TaskID, env.From, outcome.ErrorCode,
+					outcome.ErrorDetail, outcome.Task.State))
 		case store.ResultLate:
 			s.raiseAlert(ctx, "task_result_late", env.From,
 				fmt.Sprintf("late result %s for task %s from %s logged, not substituted (state %s, assignee %s)",

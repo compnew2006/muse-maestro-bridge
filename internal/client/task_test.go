@@ -39,9 +39,13 @@ func TestTaskPayloadValidatedAtBothEnds(t *testing.T) {
 	// Inbound: a well-formed assign from the maestro queues as work;
 	// a malformed one is rejected visibly.
 	f.deliverFromMaestro("assign-good", protocol.MessageTaskAssign, "task-1",
-		[]byte(`{"title":"t","goal":"g","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+		[]byte(`{"title":"t","goal":"g","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
 	f.deliverFromMaestro("assign-bad", protocol.MessageTaskAssign, "task-2",
 		[]byte(`{"title":"t","goal":"g"}`))
+	// A well-formed but contract-less assign (pre-contract
+	// maestro) is refused visibly: unbounded work does not queue.
+	f.deliverFromMaestro("assign-nocontract", protocol.MessageTaskAssign, "task-3",
+		[]byte(`{"title":"t","goal":"g","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
 	// Lifecycle replies addressed to a member are misdirected: the
 	// maestro is the lifecycle record.
 	f.deliverFromMaestro("result-misdirected", protocol.MessageTaskResult, "task-1",
@@ -56,6 +60,10 @@ func TestTaskPayloadValidatedAtBothEnds(t *testing.T) {
 	bad, ok := f.queueByID("assign-bad")
 	if !ok || bad.State != client.StateRejected || bad.Reason != "invalid_task_payload" {
 		t.Fatalf("malformed assign not visibly rejected: %+v ok=%v", bad, ok)
+	}
+	nc, ok := f.queueByID("assign-nocontract")
+	if !ok || nc.State != client.StateRejected || nc.Reason != "contract_missing" {
+		t.Fatalf("contract-less assign not visibly rejected: %+v ok=%v", nc, ok)
 	}
 	misdirected, ok := f.queueByID("result-misdirected")
 	if !ok || misdirected.State != client.StateRejected {

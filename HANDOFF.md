@@ -2,6 +2,29 @@
 
 ## Current status (English summary, 2026-12-13)
 
+- **Agent Contract Protocol layer (2026-12-13, owner order, branch
+  `feat/agent-contract-layer`, not yet merged):** every assignment
+  (named, available-queue, project step) carries a contract — stable
+  context handle, pre-declared file scope/tools/time budget/allowed
+  actions, required verification evidence — with a deterministic
+  maestro default when the caller omits one; the client refuses a
+  contract-less assign (`contract_missing`) and legacy stored
+  payloads still parse against the same default. Structured error
+  codes (closed set) in result errors, declines, blockers, findings,
+  and escalations. Executable verification gate in the store's
+  accept transaction: missing/invalid evidence, context-handle
+  mismatch, or an honest structured error returns the result
+  (`returned_unverified`), task stays running/repair, member
+  notified with the code, no review round opens. Durable
+  append-only false-commit log (`false_commits`, schema v9) with
+  audit event, surfaced in `task-show`/`tasks` and MCP
+  `team_status`. ADR-0008 records the design input
+  (arXiv:2612.16953) as a preprint/proof-of-concept with explicit
+  attribution limits. Skill `muse-bridge/1.10.0` (sensitive floor
+  moves with it). Honest limits: the gate checks evidence
+  presence/shape/handle, not truth (reviewers judge); declared
+  bounds are recorded, not enforced on the member's machine.
+
 - **README redesign (2026-12-13, PR #23):** the compact README was
   redesigned to a strong open-source front page (hero, real badges,
   role/capability tables, 3-step install, examples, honest status,

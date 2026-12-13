@@ -2,31 +2,34 @@
 name: muse-bridge
 description: >
   Operating constitution of the Muse–Muse team (the maestro and the
-  ensemble): roles, message shapes, RoMem-lite memory asks, review by
+  ensemble): roles, message shapes, the Agent Contract Protocol
+  (context handle, pre-declared bounds, verification gate), RoMem-lite
+  memory asks, review by
   sensitivity, escalation, owner intervention, the secret ban, long
   multi-step projects, the MCP interface for an awake agent, presence,
   and side-chat (chat.open) requests. Use it
   for any message arriving over the bridge (wake hook or client queue),
   when assigning/executing/reviewing a team task, asking another member a
   memory question, or installing/upgrading/rolling back/revoking a member.
-  Skill version: muse-bridge/1.9.0
-version: muse-bridge/1.9.0
+  Skill version: muse-bridge/1.10.0
+version: muse-bridge/1.10.0
 ---
 
 # Muse–Muse Bridge Skill — Operating Constitution
 
 This skill is installed at every team member at the same version. Its
-current version is **`muse-bridge/1.9.0`**, the value you announce in
+current version is **`muse-bridge/1.10.0`**, the value you announce in
 `member.announce` and `heartbeat` (the `skill_version` field) at every
 connection. If this file's version at your account differs from the
 announced version, correct the announcement before any new work
-(`client config --skill muse-bridge/1.9.0` on the client).
+(`client config --skill muse-bridge/1.10.0` on the client).
 
 Binding sources for this skill: the design document
 `docs/superpowers/specs/2026-12-12-muse-bridge-design.md` (historical
 record), `GLOSSARY.md` (one meaning per term), ADR-0002 (RoMem-lite),
 ADR-0006 (trust root and the sensitive-action list the owner approved on
-2026-12-12), and `docs/threat-model.md`. On an apparent conflict between
+2026-12-12), ADR-0008 (Agent Contract Protocol), and
+`docs/threat-model.md`. On an apparent conflict between
 this skill and those documents: stop sensitive work, escalate to the
 maestro, and do not guess.
 
@@ -109,16 +112,16 @@ invent a new message type; the types are a closed set:
 
 | Type | From → to | Mandatory payload fields |
 | --- | --- | --- |
-| `task.assign` | maestro → executor | `title`, `goal`, `scope_of_work`, `sensitivity`, `classification_reason`, `sensitive_actions` (list mandatory in presence even if empty, from the section 6 list), `owner_approval` (`not_required`/`pending`/`approved`), `plan_revision`, `side_effect_class`, `deliverable`, `assignment_mode`, `deadline` (optional) |
-| `task.accept` | executor → maestro | `accepted: true`, or `accepted: false` + `reason`, and the current `plan_revision` |
-| `task.progress` | executor → maestro | `state`, `done`, `next`, `blocker` (optional), current `plan_revision` |
-| `task.result` | executor → maestro | `outcome`, `evidence`, `files` (optional), `open_risks` (mandatory in presence even if empty), `cited_insights` (optional), current `plan_revision` |
-| `review.request` | maestro → reviewer | `result_ref`, `criteria`, `sensitivity`, `round`, `result` (the result itself: `outcome`/`evidence`/`open_risks`) |
-| `review.verdict` | reviewer → maestro only | `verdict` (`accept`/`repair`/`reject`), `reason`, `findings` (mandatory in presence, and non-empty with `repair`/`reject`), `result_ref`, `round`, `cited_insights` (optional) |
+| `task.assign` | maestro → executor | `title`, `goal`, `scope_of_work`, `sensitivity`, `classification_reason`, `sensitive_actions` (list mandatory in presence even if empty, from the section 6 list), `owner_approval` (`not_required`/`pending`/`approved`), `plan_revision`, `side_effect_class`, `deliverable`, `assignment_mode`, `contract` (mandatory on the wire: `context_handle`, `file_scope`, `tools`, `time_budget_seconds`, `allowed_actions`, `required_evidence`), `deadline` (optional) |
+| `task.accept` | executor → maestro | `accepted: true`, or `accepted: false` + `reason` + `decline_code` (structured code, e.g. `decline_busy`/`decline_capability`/`decline_out_of_scope`/`decline_sensitive`), and the current `plan_revision` |
+| `task.progress` | executor → maestro | `state`, `done`, `next`, `blocker` + `blocker_code` (optional; e.g. `blocker_dependency`/`blocker_owner_decision`/`blocker_access`/`blocker_external`), current `plan_revision` |
+| `task.result` | executor → maestro | `outcome`, `evidence`, `files` (optional), `open_risks` (mandatory in presence even if empty), `cited_insights` (optional), current `plan_revision`, `context_handle` (echoed from the contract), `verification` (evidence items of the contract's `required_evidence` kinds), or `error` (`{code, detail}` honest structured error instead of a completion claim) |
+| `review.request` | maestro → reviewer | `result_ref`, `criteria`, `sensitivity`, `round`, `result` (the result itself, with its `context_handle`/`verification`), `contract` (the bounds the result was produced under) |
+| `review.verdict` | reviewer → maestro only | `verdict` (`accept`/`repair`/`reject`), `reason`, `findings` (mandatory in presence, and non-empty with `repair`/`reject`), `finding_codes` (optional structured codes, at most one per finding), `result_ref`, `round`, `cited_insights` (optional) |
 | `memory.ask` | member → member | `question`, `why_needed`, `task_id` (optional) |
 | `memory.answer` | memory owner → asker | `ask_id` (the question envelope's id), `answer`, `source`, `date` (`YYYY-MM-DD`), `confidence` (`low`/`medium`/`high`), `scope`, `subteam` (member names; mandatory with `subteam` scope and forbidden with any other) |
 | `memory.refuse` | memory owner → asker | `ask_id`, `reason` (`sensitive`/`out_of_scope`/`unknown`/`owner_excluded` only, no free text) |
-| `escalate` | member → maestro, and maestro notices → member | Notice: `kind`, `detail`, `task_id` (optional), `needs`. Owner gate (member → maestro only, strict shape): `owner-approval` (`task_id`, `detail`, non-empty `sensitive_actions`), `owner-override-direct` (`task_id`, `action`, `detail`, `narrowed_scope`/`sensitivity` per action), `sensitivity-raise` (`task_id`, `detail`, optional `sensitive_actions`) |
+| `escalate` | member → maestro, and maestro notices → member | Notice: `kind`, `detail`, `task_id` (optional), `needs`, `code` + `context_handle` on a verification-gate return (`task_result_returned`). Owner gate (member → maestro only, strict shape): `owner-approval` (`task_id`, `detail`, non-empty `sensitive_actions`), `owner-override-direct` (`task_id`, `action`, `detail`, `narrowed_scope`/`sensitivity` per action), `sensitivity-raise` (`task_id`, `detail`, optional `sensitive_actions`) |
 | `owner.override` | maestro → member only, recorded before sending | `action` (`pause`/`narrow`/`escalate` only), `detail`, `narrowed_scope` (for `narrow` only) — limits in section 8 |
 | `member.announce` | member → maestro | Built by the client: identity/role/capabilities/skill version |
 | `heartbeat` | member → maestro | Built by the client: skill version + receipt acknowledgements |
@@ -149,6 +152,13 @@ Shape rules:
 - A message from an unpinned or revoked sender, or with a corrupt
   signature, is refused and escalated by the client; never try to "repair"
   it by hand and never reply to it outside the bridge.
+- The contract is enforced at both ends: an assign without a
+  `contract` is refused by the client (`contract_missing`) and never
+  queued as work; a contract with a malformed handle, an empty bound
+  list, an out-of-range time budget, or an unknown evidence kind is
+  refused at parse. Structured error codes are a closed set: an
+  unknown `decline_code`/`blocker_code`/`finding_codes`/`error.code`
+  is refused visibly, never free-texted around.
 - The `task.*` and `review.*` shapes are enforced technically at both
   reading ends, like memory: an out-of-shape field, a value over the caps,
   an acceptance without `accepted`, a refusal without a reason, a result
@@ -250,6 +260,61 @@ and recorded, and a reply on an old `plan_revision` is refused as
   the owner gate, so resolving the fate is not permission to retry; retry
   happens only after recorded owner approval. Your own result, if it
   arrives afterwards, resolves the fate with evidence and goes to review.
+
+### Agent Contract Protocol (ADR-0008)
+
+Every task travels under a contract declared **before** execution, so
+bounds and the bar for "done" are never negotiated after the fact:
+
+- **Contract:** `context_handle` (stable for the task's life, across
+  reassignment and repair; `plan_revision` versions the plan, the
+  handle binds the context), `file_scope`, `tools`,
+  `time_budget_seconds`, `allowed_actions`, and `required_evidence`
+  (kinds: `tests_passed`, `file_checksum` — with the file's SHA-256 —
+  `source_confirmed`, `qualified_review`, `execution_receipt`). The
+  maestro declares it at assignment (`maestro task-assign
+  --context-handle/--file-scope/--tools/--time-budget-seconds/
+  --allowed-actions/--required-evidence`, or the MCP `send_task`
+  fields); omitted fields take the maestro default (handle
+  `ctx-<task-id>`, scope of work as file scope, ordinary tools/actions,
+  4-hour budget, `execution_receipt`), so **no assignment goes out
+  without a contract**. The default is a floor: tighten it whenever
+  the deliverable allows a stronger check (code → `tests_passed`,
+  delivered files → `file_checksum`, research → `source_confirmed`).
+  Project steps carry contracts the same way.
+- **Executor:** work inside the declared bounds. Needing to exceed
+  them (another file scope, a tool or action not declared, more time)
+  is an escalation with a structured code, not a silent widening. Your
+  result echoes `context_handle` and carries `verification` evidence
+  of **every** required kind, each item stating what was checked and
+  its result. If you cannot complete, say so honestly with
+  `error: {code, detail}` (e.g. `blocked`, `execution_failed`,
+  `time_budget_exceeded`, `out_of_scope`) — an honest error is correct
+  behaviour and is never punished; claiming completion without the
+  evidence is the false commit.
+- **Verification gate (enforced in the maestro registry, in the
+  envelope-accept transaction):** a result does not enter review —
+  and can never be accepted — unless it echoes the contract handle
+  and carries well-formed evidence of every required kind. Missing
+  evidence (`missing_verification_evidence`), malformed evidence
+  (`invalid_verification_evidence`), a handle mismatch
+  (`context_handle_mismatch`), or an honest structured error
+  (`honest_error_reported`) returns the result
+  (`returned_unverified`): the task stays running/repair, you are
+  notified with the code and the handle to echo
+  (`task_result_returned`), no review round opens, and the return is
+  recorded in the durable **false-commit log** (`false_commits`,
+  visible in `maestro task-show`/`tasks` and MCP `team_status`) with
+  an audit event and a `task_false_commit` alert. Resubmit a corrected
+  result; the returned one replaces nothing.
+- **Structured codes, not free text:** declines, blockers, findings,
+  escalations, result errors, and gate returns all carry codes from
+  the closed set; detail text accompanies a code, never replaces it.
+- **Honest limit:** the gate checks presence, shape, and handle — it
+  cannot check that claimed evidence is *true*. That remains the
+  reviewers' judgment (section 5), which is why the review request
+  carries the contract: judge the evidence against the declared
+  requirement. Never present the gate as proof the work is correct.
 
 ## 5. Review by sensitivity
 
@@ -557,9 +622,9 @@ only; there is no web dashboard.
     declaration); copied into the filled client prompt and declared at
     `client init`. Not secret; capabilities are declarations, not
     permissions.
-  - *Skill version:* `muse-bridge/1.9.0` from the repository at the
+  - *Skill version:* `muse-bridge/1.10.0` from the repository at the
     installed commit unless the owner writes another; announced at every
-    connect. Below `muse-bridge/1.9.0` means no sensitive work.
+    connect. Below `muse-bridge/1.10.0` means no sensitive work.
   - *Limits / quiet hours / load caps:* the owner's values or "default";
     maestro quotas applied with `maestro limits --set …`, member quiet
     hours/caps at `client init`. Not secret; refusals are visible and
@@ -579,7 +644,7 @@ only; there is no web dashboard.
   applying it. The maestro signs with `maestro update-sign`, with a 0600
   key outside the repository that never travels over the bridge.
 - **Stale skill version:** announced at every connection; below
-  `muse-bridge/1.9.0`, the maestro bars you from sensitive work, execution
+  `muse-bridge/1.10.0`, the maestro bars you from sensitive work, execution
   and review (enforced in its registry, with a `stale_skill` alert), until
   you update and re-announce, and you refuse sensitive work on a stale
   version even if assigned. Ordinary work continues.
@@ -787,7 +852,10 @@ trusted operator surface), honest classification and review, not widening
 one's own permissions, and reporting readiness and blockers at install.
 What the bridge does enforce technically: the gate on named actions, the
 direction and limits of a relayed intervention, lowering by the owner
-alone, and pausing conflicting work in the registry. Never present a skill
+alone, pausing conflicting work in the registry, and the contract
+verification gate (handle + required-evidence presence/shape before a
+result may enter review, ADR-0008) — not the truth of the evidence
+claimed, which stays with the reviewers. Never present a skill
 obligation in a report as a system guarantee; say "skill obligation"
 explicitly where needed.
 

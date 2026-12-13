@@ -783,6 +783,15 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 			// Sensitive work reaches the member only approved.
 			return reject("owner_approval_pending", true)
 		}
+		if assign.Contract == nil {
+			// Agent Contract Protocol (ADR-0008): every task
+			// travels with its contract. A contract-less assign
+			// is a pre-contract maestro; refuse visibly rather
+			// than execute unbounded work. (Legacy stored
+			// payloads still parse at the maestro, which fills
+			// the default before sending.)
+			return reject("contract_missing", true)
+		}
 	}
 	if env.Type == protocol.MessageEscalate &&
 		task.IsOwnerEscalateKind(task.EscalateKind(payload)) {

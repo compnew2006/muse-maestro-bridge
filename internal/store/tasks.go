@@ -72,6 +72,12 @@ const (
 	ResultRejected        = "rejected"
 	ResultRepairRequested = "repair_requested"
 	ResultReviewRejected  = "review_rejected"
+	// ResultReturnedUnverified is a result the verification gate
+	// returned (ADR-0008): missing/invalid evidence, context
+	// mismatch, or an honest structured error. The task does not
+	// complete; it stays running/repair for a corrected result,
+	// and the return is logged in false_commits with its code.
+	ResultReturnedUnverified = "returned_unverified"
 )
 
 // OutcomeResolution is how a never-auto-retry unknown fate was
@@ -560,15 +566,22 @@ type TaskOutcome struct {
 	TaskID      string
 	Kind        string // accept | progress | result | verdict | owner_direct | owner_approval | sensitivity_raise
 	Found       bool
-	Accepted    bool         // accept only
-	Recorded    bool         // progress only
-	Refusal     string       // refusal code, "" when applied
-	Disposition string       // result only
-	Verdict     task.Verdict // verdict only
-	ReviewState string       // verdict only: round state after applying
-	Round       int          // verdict only
-	ApprovalID  string       // owner-gate kinds: the pending/decided request
-	Task        Task
+	Accepted    bool   // accept only
+	Recorded    bool   // progress only
+	Refusal     string // refusal code, "" when applied
+	Disposition string // result only
+	// ErrorCode/ErrorDetail/ContextHandle are the verification
+	// gate's structured return (result only, disposition
+	// returned_unverified): the code the member is notified
+	// with, why, and the contract handle the result must echo.
+	ErrorCode     task.ErrorCode
+	ErrorDetail   string
+	ContextHandle string
+	Verdict       task.Verdict // verdict only
+	ReviewState   string       // verdict only: round state after applying
+	Round         int          // verdict only
+	ApprovalID    string       // owner-gate kinds: the pending/decided request
+	Task          Task
 }
 
 // TaskEvent is the parsed lifecycle content of one envelope,
@@ -592,8 +605,15 @@ type TaskEvent struct {
 	// Owner-gate fields (Task 9): direct action reported by the
 	// member, approval-request detail/actions, narrowing scope,
 	// and the lower target for a direct lower.
-	OwnerAction      task.DirectAction
-	Detail           string
+	OwnerAction task.DirectAction
+	Detail      string
+	// Contract fields (ADR-0008): the parsed result the
+	// verification gate judges, and the structured codes a
+	// decline/blocker/verdict carried (audit metadata).
+	Result           *task.Result
+	DeclineCode      task.ErrorCode
+	BlockerCode      task.ErrorCode
+	FindingCodes     []task.ErrorCode
 	NarrowedScope    string
 	Sensitivity      task.Sensitivity
 	SensitiveActions []task.SensitiveAction
@@ -666,7 +686,8 @@ func applyAcceptTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 		outcome.Refusal = "declined"
 		_, err := appendAuditTx(tx, env.From, "task.declined", t.ID,
 			map[string]any{"envelope_id": env.ID, "attempt": t.Attempt,
-				"next_state": string(t.State)}, now)
+				"next_state":   string(t.State),
+				"decline_code": string(event.DeclineCode)}, now)
 		return outcome, err
 	}
 	// One occupying task per member in v1 (running, stuck from
@@ -748,7 +769,8 @@ func applyProgressTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, even
 	outcome.Task = t
 	outcome.Recorded = true
 	_, err := appendAuditTx(tx, env.From, "task.progress", t.ID,
-		map[string]any{"envelope_id": env.ID, "state": string(t.State)}, now)
+		map[string]any{"envelope_id": env.ID, "state": string(t.State),
+			"blocker_code": string(event.BlockerCode)}, now)
 	return outcome, err
 }
 
@@ -774,7 +796,51 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 			refusalCode = "stale_plan"
 		}
 	}
-	if found && refusalCode == "" {
+	// Verification gate (ADR-0008): a candidate result — the
+	// assignee's, from a state that could yield the pending
+	// result — completes only if it echoes the contract's
+	// context handle and carries well-formed evidence of every
+	// required kind, and does not honestly report an error.
+	// Otherwise it is returned: disposition returned_unverified,
+	// a false_commits row and audit event with the structured
+	// code, and the task stays running/repair (a stuck task
+	// returns to its pre-stuck state: the result proves life,
+	// it just does not prove completion). The gate applies
+	// whenever the task carries a contract (every assignment
+	// the maestro now sends) or the envelope carried a parsed
+	// result (legacy stored payloads gate against their
+	// deterministic default contract); the standalone
+	// RecordResult path over a pre-contract record has no
+	// result content to judge and stays the legacy path.
+	returned := false
+	if found && refusalCode == "" && env.From == t.Assignee &&
+		(t.State == TaskRunning || t.State == TaskRepair ||
+			t.State == TaskOutcomeUnknown ||
+			(t.State == TaskStuck && (t.StuckFrom == TaskRunning || t.StuckFrom == TaskRepair))) {
+		contract, hasContract := EffectiveContract(t)
+		if hasContract || event.Result != nil {
+			var result task.Result
+			if event.Result != nil {
+				result = *event.Result
+			}
+			if code, detail, ok := task.VerifyResult(contract, result); !ok {
+				returned = true
+				disposition = ResultReturnedUnverified
+				auditKind = "task.result_returned"
+				refusalCode = string(code)
+				outcome.ErrorCode = code
+				outcome.ErrorDetail = detail
+				outcome.ContextHandle = contract.ContextHandle
+				if t.State == TaskStuck {
+					t.State = t.StuckFrom
+					t.StuckAt = nil
+					t.StuckReason = ""
+					t.StuckFrom = ""
+				}
+			}
+		}
+	}
+	if found && refusalCode == "" && !returned {
 		switch {
 		case env.From == t.Assignee && (t.State == TaskRunning || t.State == TaskRepair ||
 			(t.State == TaskStuck && (t.StuckFrom == TaskRunning || t.StuckFrom == TaskRepair))):
@@ -838,7 +904,16 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 		env.TaskID, env.ID, env.From, disposition, nanos(now)); err != nil {
 		return outcome, err
 	}
-	if found && disposition == ResultPendingReview {
+	if returned {
+		if _, err := tx.Exec(
+			`INSERT INTO false_commits (task_id, envelope_id, from_member, code, detail, at)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			env.TaskID, env.ID, env.From, string(outcome.ErrorCode),
+			outcome.ErrorDetail, nanos(now)); err != nil {
+			return outcome, err
+		}
+	}
+	if found && (disposition == ResultPendingReview || returned) {
 		if err := updateTaskTx(tx, t, now); err != nil {
 			return outcome, err
 		}
@@ -848,8 +923,10 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 	outcome.Refusal = refusalCode
 	_, err = appendAuditTx(tx, env.From, auditKind, env.TaskID,
 		map[string]any{"envelope_id": env.ID, "disposition": disposition,
-			"reason": refusalCode,
-			"state":  string(t.State), "assignee": t.Assignee}, now)
+			"reason": refusalCode, "code": string(outcome.ErrorCode),
+			"detail": outcome.ErrorDetail, "false_commit": returned,
+			"context_handle": outcome.ContextHandle,
+			"state":          string(t.State), "assignee": t.Assignee}, now)
 	return outcome, err
 }
 
@@ -880,9 +957,22 @@ func (s *Store) RecordProgress(taskID, member, envelopeID string, now time.Time)
 	return s.recordTaskEvent(taskID, member, envelopeID, TaskEvent{Kind: "progress"}, now)
 }
 
-// RecordResult applies a task.result from member.
+// RecordResult applies a task.result from member without parsed
+// result content: the standalone/test path. Over a task carrying
+// a contract the verification gate still applies (no content is
+// missing evidence, returned and logged); over a pre-contract
+// record it is the legacy path. The envelope path always carries
+// the parsed result (TaskEvent.Result).
 func (s *Store) RecordResult(taskID, member, envelopeID string, now time.Time) (TaskOutcome, error) {
 	return s.recordTaskEvent(taskID, member, envelopeID, TaskEvent{Kind: "result"}, now)
+}
+
+// RecordResultContent is RecordResult with the parsed result, so
+// the verification gate judges handle and evidence exactly as on
+// the envelope path.
+func (s *Store) RecordResultContent(taskID, member, envelopeID string, result task.Result, now time.Time) (TaskOutcome, error) {
+	return s.recordTaskEvent(taskID, member, envelopeID,
+		TaskEvent{Kind: "result", PlanRevision: result.PlanRevision, Result: &result}, now)
 }
 
 // TaskResults returns every result submitted for a task, in order.

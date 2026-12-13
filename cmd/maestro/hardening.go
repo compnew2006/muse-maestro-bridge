@@ -210,7 +210,7 @@ func (c *cliEnv) cmdUpdateSign(args []string) error {
 	fs := c.flags("update-sign")
 	keyPath := c.updateKeyFlag(fs)
 	kind := fs.String("kind", "skill", "skill|client|maestro")
-	version := fs.String("version", "", "update version, e.g. muse-bridge/1.9.0")
+	version := fs.String("version", "", "update version, e.g. muse-bridge/1.10.0")
 	rollback := fs.Bool("rollback", false, "signed owner-announced rollback (only downgrade path)")
 	expires := fs.Duration("expires", 7*24*time.Hour, "manifest validity window")
 	out := fs.String("out", "", "manifest output file (default stdout)")

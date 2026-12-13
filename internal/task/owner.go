@@ -178,6 +178,7 @@ type Escalate struct {
 	TaskID           string            `json:"task_id"`
 	Detail           string            `json:"detail"`
 	Needs            string            `json:"needs,omitempty"`
+	Code             ErrorCode         `json:"code,omitempty"`
 	Action           DirectAction      `json:"action,omitempty"`
 	NarrowedScope    string            `json:"narrowed_scope,omitempty"`
 	Sensitivity      Sensitivity       `json:"sensitivity,omitempty"`
@@ -215,6 +216,7 @@ func ParseEscalate(payload []byte) (Escalate, error) {
 		TaskID           string             `json:"task_id"`
 		Detail           string             `json:"detail"`
 		Needs            string             `json:"needs,omitempty"`
+		Code             ErrorCode          `json:"code,omitempty"`
 		Action           DirectAction       `json:"action,omitempty"`
 		NarrowedScope    string             `json:"narrowed_scope,omitempty"`
 		Sensitivity      Sensitivity        `json:"sensitivity,omitempty"`
@@ -235,9 +237,12 @@ func ParseEscalate(payload []byte) (Escalate, error) {
 	if err := optionalText("needs", raw.Needs, MaxReasonBytes); err != nil {
 		return Escalate{}, err
 	}
+	if raw.Code != "" && !raw.Code.Valid() {
+		return Escalate{}, fmt.Errorf("task: unknown escalate code %q", raw.Code)
+	}
 	esc := Escalate{
 		Kind: raw.Kind, TaskID: raw.TaskID, Detail: raw.Detail,
-		Needs: raw.Needs, Action: raw.Action,
+		Needs: raw.Needs, Code: raw.Code, Action: raw.Action,
 		NarrowedScope: raw.NarrowedScope, Sensitivity: raw.Sensitivity,
 	}
 	if raw.SensitiveActions != nil {

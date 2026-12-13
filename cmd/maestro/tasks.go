@@ -36,6 +36,13 @@ func printTask(c *cliEnv, t store.Task) {
 	if t.StuckReason != "" {
 		fmt.Fprintf(c.stdout, " stuck=%s", t.StuckReason)
 	}
+	contract, _ := store.EffectiveContract(t)
+	kinds := make([]string, len(contract.RequiredEvidence))
+	for i, kind := range contract.RequiredEvidence {
+		kinds[i] = string(kind)
+	}
+	fmt.Fprintf(c.stdout, " context_handle=%s required_evidence=%s time_budget_seconds=%d",
+		contract.ContextHandle, strings.Join(kinds, ","), contract.TimeBudgetSeconds)
 	fmt.Fprintf(c.stdout, " plan_revision=%d classification=%q sensitive_actions=%s owner_approval=%s",
 		t.PlanRevision, t.ClassificationReason,
 		strings.Join(sensitiveActionNames(t.SensitiveActions), ","), t.OwnerApprovalState)
@@ -72,6 +79,12 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 	sensitiveActions := fs.String("sensitive-actions", "", "comma-separated approved-list actions: money,secrets_permissions,irreversible_delete_overwrite,external_send_publish,production_settings_deploy,disclosure_legal_commitment,never_auto_retry_unresolved")
 	sideEffect := fs.String("side-effect", "repeatable", "repeatable|idempotent-keyed|never-auto-retry")
 	deadline := fs.String("deadline", "", "optional RFC3339 deadline")
+	contextHandle := fs.String("context-handle", "", "contract context handle (default: ctx-<task-id>)")
+	fileScope := fs.String("file-scope", "", "contract file scope, comma-separated (default: scope_of_work)")
+	tools := fs.String("tools", "", "contract tools, comma-separated (default: exec,read,write)")
+	timeBudget := fs.Int("time-budget-seconds", 0, "contract time budget in seconds (default: 14400)")
+	allowedActions := fs.String("allowed-actions", "", "contract allowed actions, comma-separated (default: read,test,write)")
+	requiredEvidence := fs.String("required-evidence", "", "contract required evidence kinds, comma-separated: tests_passed,file_checksum,source_confirmed,qualified_review,execution_receipt (default: execution_receipt)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -94,6 +107,26 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 			}
 		}
 	}
+	split := func(value string) []string {
+		var out []string
+		for _, entry := range strings.Split(value, ",") {
+			if entry = strings.TrimSpace(entry); entry != "" {
+				out = append(out, entry)
+			}
+		}
+		return out
+	}
+	var evidence []task.EvidenceKind
+	for _, kind := range split(*requiredEvidence) {
+		evidence = append(evidence, task.EvidenceKind(kind))
+	}
+	// Declared contract fields win; the maestro fills the rest
+	// from the default, so the assignment always carries one.
+	contract := &task.Contract{
+		ContextHandle: *contextHandle, FileScope: split(*fileScope),
+		Tools: split(*tools), TimeBudgetSeconds: *timeBudget,
+		AllowedActions: split(*allowedActions), RequiredEvidence: evidence,
+	}
 	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
 	if err != nil {
 		return err
@@ -108,6 +141,7 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 			SensitiveActions:     actions,
 			SideEffectClass:      task.SideEffectClass(*sideEffect),
 			Deliverable:          *deliverable, Deadline: *deadline,
+			Contract: contract,
 		},
 	})
 	if err != nil {
@@ -147,6 +181,9 @@ func (c *cliEnv) cmdTasks(args []string) error {
 	tasks, err := st.ListTasks(store.TaskState(*state))
 	if err != nil {
 		return err
+	}
+	if total, err := st.CountFalseCommits(""); err == nil && total > 0 {
+		fmt.Fprintf(c.stdout, "false_commits=%d (results returned by the verification gate; see task-show)\n", total)
 	}
 	if len(tasks) == 0 {
 		fmt.Fprintln(c.stdout, "no tasks")
@@ -188,6 +225,16 @@ func (c *cliEnv) cmdTaskShow(args []string) error {
 	for _, rec := range results {
 		fmt.Fprintf(c.stdout, "result %s from=%s disposition=%s at=%s\n",
 			rec.EnvelopeID, rec.From, rec.Disposition, rec.At.Format(time.RFC3339))
+	}
+	falseCommits, err := st.FalseCommits(*taskID)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "false_commits=%d\n", len(falseCommits))
+	for _, commit := range falseCommits {
+		fmt.Fprintf(c.stdout, "false_commit %s from=%s code=%s detail=%q at=%s\n",
+			commit.EnvelopeID, commit.From, commit.Code, commit.Detail,
+			commit.At.Format(time.RFC3339))
 	}
 	rounds, err := st.ReviewRounds(*taskID)
 	if err != nil {
