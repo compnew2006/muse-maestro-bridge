@@ -59,7 +59,10 @@ func TestRevokedInviteRejectedAndAudited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	revoked, err := st.RevokeInvite("worker-b", "owner", t0)
+	if _, err := st.RevokeInvite("worker-b", "owner", "  ", t0); err == nil {
+		t.Fatal("invite revocation without a reason accepted")
+	}
+	revoked, err := st.RevokeInvite("worker-b", "owner", "suspected leak", t0)
 	if err != nil || !revoked {
 		t.Fatalf("revoke=%v err=%v", revoked, err)
 	}
@@ -74,6 +77,9 @@ func TestRevokedInviteRejectedAndAudited(t *testing.T) {
 	for _, e := range entries {
 		if e.Kind == "invite.revoked" && e.Subject == "worker-b" {
 			found = true
+			if !strings.Contains(e.Detail, `"reason":"suspected leak"`) {
+				t.Fatalf("invite.revoked audit detail lacks reason: %s", e.Detail)
+			}
 		}
 		if strings.Contains(e.Detail, issued.Secret) {
 			t.Fatal("invite secret in audit")

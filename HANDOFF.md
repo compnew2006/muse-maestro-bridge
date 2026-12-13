@@ -2118,3 +2118,15 @@ maestro limits يعرض الافتراضي. SMOKE-OK
 فحص Cloudflare قراءة فقط: توكن نشط؛ muse-bridge-mailbox
 ربط D1 وحيد ولا أسرار؛ لم يُنشر شيء فوق الحي.
 ```
+
+إصلاحات مراجعة PR #18 (2026-12-13، نفس الفرع، بلا دمج):
+`maestro limits --set` الجزئي يبذر من الحدود المحفوظة فلا يعيد
+الباقي للافتراضي (اختبار ضبط جزئي متتالٍ في CLI)؛ سبب
+`invite-revoke` يصل سجل التدقيق `invite.revoked` (المتجر يشترط
+سببًا غير فارغ ≤512)؛ و`update.Verify` يرفض مانيفست بلا ملفات
+أو بلا انتهاء ولو موقّعًا صحيحًا (`NewManifest` يرفض انتهاءً
+صفريًا أصلًا)، والنسخة الحالية غير القابلة للتحليل تُفشل مغلقًا
+`ErrDowngrade` بدل تجاوز فحص التخفيض (rollback الموقّع يمر).
+أدلة: gofmt نظيف؛ build/vet/test/race للوحدة الأساسية كلها
+خضراء، وحدة MCP build/vet/test/race خضراء، وWorker
+`node --test mailbox/worker.test.mjs` pass 3 / fail 0.

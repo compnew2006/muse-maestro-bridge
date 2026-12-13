@@ -123,7 +123,7 @@ type Manifest struct {
 	Version           string     `json:"version"`
 	Kind              string     `json:"kind"`
 	IssuedAt          time.Time  `json:"issued_at"`
-	ExpiresAt         time.Time  `json:"expires_at,omitempty"`
+	ExpiresAt         time.Time  `json:"expires_at"`
 	Rollback          bool       `json:"rollback,omitempty"`
 	Artifacts         []Artifact `json:"artifacts"`
 	SignerFingerprint string     `json:"signer_fingerprint"`
@@ -153,6 +153,9 @@ func NewManifest(kind, version string, files map[string][]byte, issued, expires 
 	if len(files) == 0 || len(files) > 64 {
 		return Manifest{}, fmt.Errorf("%w: %d artifacts", ErrInvalidManifest, len(files))
 	}
+	if expires.IsZero() {
+		return Manifest{}, fmt.Errorf("%w: no expiry (a manifest must expire)", ErrInvalidManifest)
+	}
 	names := make([]string, 0, len(files))
 	for name := range files {
 		if !validArtifactName(name) {
@@ -161,10 +164,7 @@ func NewManifest(kind, version string, files map[string][]byte, issued, expires 
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	m := Manifest{Version: version, Kind: kind, IssuedAt: issued.UTC(), Rollback: rollback}
-	if !expires.IsZero() {
-		m.ExpiresAt = expires.UTC()
-	}
+	m := Manifest{Version: version, Kind: kind, IssuedAt: issued.UTC(), ExpiresAt: expires.UTC(), Rollback: rollback}
 	for _, name := range names {
 		sum := sha256.Sum256(files[name])
 		m.Artifacts = append(m.Artifacts, Artifact{
@@ -227,9 +227,14 @@ func normalizeFP(fp string) string {
 	return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(fp))
 }
 
-// Verify checks, in order: pinned signer, signature, expiry,
-// downgrade rule, and exact artifact set/hashes. currentVersion
-// may be empty (fresh install). Nothing installs on any error.
+// Verify checks, in order: pinned signer, manifest shape (at
+// least one artifact, an expiry — an empty or never-expiring
+// manifest is invalid even when validly signed), signature,
+// expiry, downgrade rule, and exact artifact set/hashes.
+// currentVersion may be empty (fresh install); a non-empty
+// unparseable current version fails closed instead of skipping
+// the downgrade check (a signed rollback still passes: it is
+// the authorized downgrade path). Nothing installs on any error.
 func Verify(pub Public, pinnedFingerprint string, m Manifest, currentVersion string, files map[string][]byte, now time.Time) error {
 	if err := pub.Validate(); err != nil {
 		return err
@@ -244,18 +249,28 @@ func Verify(pub Public, pinnedFingerprint string, m Manifest, currentVersion str
 	if _, ok := protocol.ParseSkillVersion(m.Version); !ok {
 		return fmt.Errorf("%w: version %q", ErrInvalidManifest, m.Version)
 	}
+	if len(m.Artifacts) == 0 || len(m.Artifacts) > 64 {
+		return fmt.Errorf("%w: %d artifacts", ErrInvalidManifest, len(m.Artifacts))
+	}
+	if m.ExpiresAt.IsZero() {
+		return fmt.Errorf("%w: no expiry (a manifest must expire)", ErrInvalidManifest)
+	}
 	if len(m.Signature) != ed25519.SignatureSize ||
 		!ed25519.Verify(ed25519.PublicKey(pub.PublicKey), m.canonical(), m.Signature) {
 		return ErrBadSignature
 	}
-	if !m.ExpiresAt.IsZero() && !now.UTC().Before(m.ExpiresAt) {
+	if !now.UTC().Before(m.ExpiresAt) {
 		return ErrExpired
 	}
 	if m.IssuedAt.After(now.UTC().Add(24 * time.Hour)) {
 		return fmt.Errorf("%w: issued in the future", ErrInvalidManifest)
 	}
-	if currentVersion != "" {
-		if cmp, ok := protocol.CompareSkillVersions(m.Version, currentVersion); ok && cmp < 0 && !m.Rollback {
+	if currentVersion != "" && !m.Rollback {
+		cmp, ok := protocol.CompareSkillVersions(m.Version, currentVersion)
+		if !ok {
+			return fmt.Errorf("%w: current version %q unparseable, downgrade check cannot pass", ErrDowngrade, currentVersion)
+		}
+		if cmp < 0 {
 			return fmt.Errorf("%w: %s < %s", ErrDowngrade, m.Version, currentVersion)
 		}
 	}

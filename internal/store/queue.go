@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"muse-maestro-bridge/internal/protocol"
@@ -122,8 +123,17 @@ func memberOrUnknown(member string) string {
 	return member
 }
 
-// RevokeInvite revokes the member's live invite, if any.
-func (s *Store) RevokeInvite(member, actor string, now time.Time) (bool, error) {
+// RevokeInvite revokes the member's live invite, if any. The
+// reason is required and audited with the revocation, like
+// RevokeMember: an unexplained revocation is not a record the
+// owner can act on later.
+func (s *Store) RevokeInvite(member, actor, reason string, now time.Time) (bool, error) {
+	if strings.TrimSpace(reason) == "" {
+		return false, errors.New("store: invite revocation requires a reason")
+	}
+	if len(reason) > 512 {
+		return false, errors.New("store: invite revocation reason too long")
+	}
 	revoked := false
 	err := s.withTx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(
@@ -137,7 +147,8 @@ func (s *Store) RevokeInvite(member, actor string, now time.Time) (bool, error) 
 		if !revoked {
 			return nil
 		}
-		_, err = appendAuditTx(tx, actor, "invite.revoked", member, nil, now)
+		_, err = appendAuditTx(tx, actor, "invite.revoked", member,
+			map[string]any{"reason": reason}, now)
 		return err
 	})
 	return revoked, err

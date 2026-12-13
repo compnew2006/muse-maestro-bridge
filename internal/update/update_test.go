@@ -90,3 +90,56 @@ func TestKeyExportImportAndManifestStrictDecode(t *testing.T) {
 		t.Fatal("unknown manifest field accepted")
 	}
 }
+
+// Even a validly signed manifest is refused when it names no
+// artifacts or never expires, and an unparseable installed
+// version fails closed instead of skipping the downgrade check.
+func TestVerifyRejectsEmptyNoExpiryAndUnparseableCurrent(t *testing.T) {
+	key, _ := GenerateKey()
+	pub, fp := key.Public(), key.Public().Fingerprint()
+
+	empty, err := Sign(key, Manifest{
+		Version: "muse-bridge/1.8.0", Kind: "skill",
+		IssuedAt: t0, ExpiresAt: t0.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(pub, fp, empty, "muse-bridge/1.7.0", map[string][]byte{}, t0); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("empty-artifact manifest err=%v want ErrInvalidManifest", err)
+	}
+
+	files := map[string][]byte{"SKILL.md": []byte("skill")}
+	if _, err := NewManifest("skill", "muse-bridge/1.8.0", files, t0, time.Time{}, false); err == nil {
+		t.Fatal("NewManifest accepted zero expiry")
+	}
+	m, err := NewManifest("skill", "muse-bridge/1.8.0", files, t0, t0.Add(24*time.Hour), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ExpiresAt = time.Time{}
+	m, err = Sign(key, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(pub, fp, m, "muse-bridge/1.7.0", files, t0); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("no-expiry manifest err=%v want ErrInvalidManifest", err)
+	}
+
+	forward, forwardFiles := signedManifest(t, key, "muse-bridge/1.8.0", false)
+	for _, current := range []string{"garbage", "muse-bridge/latest", "1.8"} {
+		if err := Verify(pub, fp, forward, current, forwardFiles, t0); !errors.Is(err, ErrDowngrade) {
+			t.Fatalf("unparseable current %q err=%v want ErrDowngrade (fail closed)", current, err)
+		}
+	}
+	// Fresh install (no current) still passes, and a signed
+	// rollback — the authorized downgrade path — is not blocked
+	// by an unparseable current version.
+	if err := Verify(pub, fp, forward, "", forwardFiles, t0); err != nil {
+		t.Fatalf("fresh install rejected: %v", err)
+	}
+	rollback, rollbackFiles := signedManifest(t, key, "muse-bridge/1.7.0", true)
+	if err := Verify(pub, fp, rollback, "garbage", rollbackFiles, t0); err != nil {
+		t.Fatalf("signed rollback with unparseable current rejected: %v", err)
+	}
+}

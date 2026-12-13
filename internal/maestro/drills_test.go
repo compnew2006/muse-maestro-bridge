@@ -188,7 +188,7 @@ func TestDrillRevokedInviteRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	revoked, err := f.st.RevokeInvite("worker-a", "owner", t0)
+	revoked, err := f.st.RevokeInvite("worker-a", "owner", "drill: suspected leak", t0)
 	if err != nil || !revoked {
 		t.Fatalf("revoke=%v err=%v", revoked, err)
 	}

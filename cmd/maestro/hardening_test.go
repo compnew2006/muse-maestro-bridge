@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"muse-maestro-bridge/internal/store"
 )
 
 // Task 13 CLI: update keygen/sign/verify round-trip, invite
@@ -72,6 +74,20 @@ func TestHardeningCLI(t *testing.T) {
 	if !strings.Contains(out, `"max_members": 4`) || !strings.Contains(out, `"max_active_tasks": 20`) {
 		t.Fatalf("limits set output: %s", out)
 	}
+	// Sequential partial --set seeds from the stored limits: a
+	// later one-flag set must not reset the rest to defaults.
+	out = c.mustRun("limits", "--db", c.db, "--set", "--max-members", "5")
+	if !strings.Contains(out, `"max_members": 5`) ||
+		!strings.Contains(out, `"max_active_tasks": 20`) ||
+		!strings.Contains(out, `"max_queued_per_member": 1000`) {
+		t.Fatalf("partial limits set reset stored values: %s", out)
+	}
+	out = c.mustRun("limits", "--db", c.db, "--set", "--max-active-projects", "7")
+	if !strings.Contains(out, `"max_members": 5`) ||
+		!strings.Contains(out, `"max_active_tasks": 20`) ||
+		!strings.Contains(out, `"max_active_projects": 7`) {
+		t.Fatalf("second partial limits set reset stored values: %s", out)
+	}
 
 	// Invite then revoke: revoked invite cannot join (store-level
 	// drill covers redemption; here the CLI surface).
@@ -90,5 +106,25 @@ func TestHardeningCLI(t *testing.T) {
 		"--reason", "again")
 	if !strings.Contains(out, "no live invite") {
 		t.Fatalf("second invite-revoke output: %s", out)
+	}
+	// The CLI reason reaches the audit log, not just stdout.
+	st, err := store.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	entries, err := st.AuditEntries(0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if e.Kind == "invite.revoked" && e.Subject == "worker-a" &&
+			strings.Contains(e.Detail, `"reason":"suspected leak"`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("invite.revoked audit entry with CLI reason missing")
 	}
 }

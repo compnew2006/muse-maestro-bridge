@@ -2,13 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/store"
 	"muse-maestro-bridge/internal/update"
 )
 
@@ -57,7 +57,7 @@ func (c *cliEnv) cmdInviteRevoke(args []string) error {
 		return err
 	}
 	defer st.Close()
-	revoked, err := st.RevokeInvite(*member, "owner", time.Now().UTC())
+	revoked, err := st.RevokeInvite(*member, "owner", *reason, time.Now().UTC())
 	if err != nil {
 		return err
 	}
@@ -73,13 +73,15 @@ func (c *cliEnv) cmdLimits(args []string) error {
 	fs := c.flags("limits")
 	dbPath := c.dbFlag(fs)
 	set := fs.Bool("set", false, "persist the limits below (owner decision, audited)")
-	defaults := store.DefaultOperatingLimits()
-	maxMembers := fs.Int("max-members", defaults.MaxMembers, "non-maestro member cap")
-	maxTasks := fs.Int("max-active-tasks", defaults.MaxActiveTasks, "active task cap")
-	maxProjects := fs.Int("max-active-projects", defaults.MaxActiveProjects, "active project cap")
-	maxQueued := fs.Int("max-queued-per-member", defaults.MaxQueuedPerMember, "unacked queue cap per member")
-	maxInvites := fs.Int("max-invites-per-hour", defaults.MaxInvitesPerHour, "invite issuance cap per hour")
-	maxJoinFailures := fs.Int("max-join-failures-per-hour", defaults.MaxJoinFailuresPerHour, "rejected joins per hour before rate-limit")
+	// Partial --set: only flags actually given change; the rest
+	// keep their stored values (defaults only until first set),
+	// never reset to defaults behind the owner's back.
+	maxMembers := fs.Int("max-members", 0, "non-maestro member cap (unset keeps stored value)")
+	maxTasks := fs.Int("max-active-tasks", 0, "active task cap (unset keeps stored value)")
+	maxProjects := fs.Int("max-active-projects", 0, "active project cap (unset keeps stored value)")
+	maxQueued := fs.Int("max-queued-per-member", 0, "unacked queue cap per member (unset keeps stored value)")
+	maxInvites := fs.Int("max-invites-per-hour", 0, "invite issuance cap per hour (unset keeps stored value)")
+	maxJoinFailures := fs.Int("max-join-failures-per-hour", 0, "rejected joins per hour before rate-limit (unset keeps stored value)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -89,11 +91,26 @@ func (c *cliEnv) cmdLimits(args []string) error {
 	}
 	defer st.Close()
 	if *set {
-		limits := store.OperatingLimits{
-			MaxMembers: *maxMembers, MaxActiveTasks: *maxTasks, MaxActiveProjects: *maxProjects,
-			MaxQueuedPerMember: *maxQueued, MaxInvitesPerHour: *maxInvites,
-			MaxJoinFailuresPerHour: *maxJoinFailures,
+		limits, err := st.OperatingLimits()
+		if err != nil {
+			return err
 		}
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "max-members":
+				limits.MaxMembers = *maxMembers
+			case "max-active-tasks":
+				limits.MaxActiveTasks = *maxTasks
+			case "max-active-projects":
+				limits.MaxActiveProjects = *maxProjects
+			case "max-queued-per-member":
+				limits.MaxQueuedPerMember = *maxQueued
+			case "max-invites-per-hour":
+				limits.MaxInvitesPerHour = *maxInvites
+			case "max-join-failures-per-hour":
+				limits.MaxJoinFailuresPerHour = *maxJoinFailures
+			}
+		})
 		if err := st.SetOperatingLimits(limits, "owner", time.Now().UTC()); err != nil {
 			return err
 		}
