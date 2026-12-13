@@ -1228,9 +1228,11 @@ mailbox/              hardened Cloudflare Worker mailbox + node tests +
                       deploy/rollback guide (not yet deployed over live)
 prompts/              the two fixed install prompts (canonical copies)
 skill/muse-bridge/    the unified team skill (muse-bridge/1.9.0)
-docs/adr/             architecture decision records 0001-0006
+docs/adr/             architecture decision records 0001-0007
 docs/examples/        ready-to-use example task prompts (software, video,
                       YouTube channels, e-commerce) with sensitivity gates
+sidecar/              DSPy learning sidecar (maestro-only, offline
+                      experiment; see sidecar/README.md)
 docs/superpowers/     design spec and implementation plan (Tasks 0-13) —
                       historical record, kept as written (in Arabic); the
                       living documents above are the English source of truth
@@ -1248,7 +1250,8 @@ custom bridge, borrow A2A message shapes, no NATS),
 a durable queue, proven live), `0004-go-stack.md` (Go 1.26,
 standard-library-first), `0005-transport.md` (owner-owned Worker mailbox,
 proven live), `0006-trust-root.md` (identity, owner intervention, signed
-updates, and the owner-approved sensitive-action list).
+updates, and the owner-approved sensitive-action list),
+`0007-dspy-learning-sidecar.md` (offline template-learning experiment).
 
 ## Build and test
 
@@ -1278,6 +1281,20 @@ variables), then `client serve`, with a 5-second hook running
 Secrets come from 0600 files and environment variables only — never from
 flags, the database, memory, or this repository. In practice, install
 through the prompts above rather than by hand.
+
+## DSPy learning sidecar (experiment)
+
+`sidecar/` is an offline, maestro-only Python/DSPy experiment: export a
+metadata-only sample of assignment traces read-only from the maestro DB
+(no titles, brief text, or member names), measure first-pass acceptance,
+repair rounds, duration, and sensitivity-classification correctness, and
+compile a candidate for the one `task.assign` brief template under hard
+call/cost caps. Candidates return only via human review and the signed
+update path — never a silent in-place edit. There are not yet enough
+real labeled traces to claim learning; initial measurement is on
+labeled synthetic data, and the sample-size gate is documented in
+`sidecar/README.md` (architecture, operation, experiment limits, and
+the deferred dspy-go comparison).
 
 ## Security summary
 

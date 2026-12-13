@@ -1,0 +1,4 @@
+# Optional: only `optimize` needs DSPy. export/synth/measure and the
+# whole test suite's non-DSPy parts run on the Python 3.11+ standard
+# library alone. Install into a venv on the maestro account only.
+dspy>=3.0,<4.0

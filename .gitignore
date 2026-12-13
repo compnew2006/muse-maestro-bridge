@@ -47,3 +47,13 @@ token*.txt
 maestro-public.json
 *.db.manifest.json
 /backups/
+
+# DSPy learning sidecar: venv, caches, exports, candidate artifacts
+sidecar/.venv/
+__pycache__/
+*.pyc
+sidecar/examples/*.jsonl
+!sidecar/examples/synthetic_sample.jsonl
+candidate-*/
+examples.jsonl
+synthetic.jsonl
