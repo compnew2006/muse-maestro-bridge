@@ -211,13 +211,17 @@ async function handleInbox(env, member) {
   )
     .bind(member)
     .all();
-  if (results.length) {
-    const marks = results.map(() => "?").join(",");
+  // D1 allows at most 100 bound parameters per statement; a full
+  // 100-message page plus the timestamp would exceed it and throw
+  // (live 500 once a backlog reached 100). Mark delivered in chunks.
+  for (let i = 0; i < results.length; i += 50) {
+    const chunk = results.slice(i, i + 50);
+    const marks = chunk.map(() => "?").join(",");
     await env.DB.prepare(
       `UPDATE messages SET delivered_at = COALESCE(delivered_at, ?1)
        WHERE id IN (${marks})`,
     )
-      .bind(now(), ...results.map((r) => r.id))
+      .bind(now(), ...chunk.map((r) => r.id))
       .run();
   }
   return json({ member, messages: results });

@@ -15,7 +15,11 @@ class FakeDB {
     const db = this;
     return {
       args: [],
-      bind(...args) { this.args = args; return this; },
+      bind(...args) {
+        // Real D1 rejects statements with more than 100 bound parameters.
+        if (args.length > 100) throw new Error("too many SQL variables");
+        this.args = args; return this;
+      },
       async first() {
         if (sql.includes("FROM auth_log")) {
           const [claimed, since] = this.args;
@@ -38,6 +42,8 @@ class FakeDB {
         const [recipient] = this.args;
         const results = [...db.messages.values()]
           .filter((m) => m.recipient === recipient && !m.acked_at)
+          .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
+          .slice(0, 100) // LIMIT 100
           .map(({ id, sender, body, created_at }) => ({ id, sender, body, created_at }));
         return { results };
       },
@@ -148,4 +154,22 @@ test("send rate limit per sender", async () => {
   const res = await worker.fetch(
     req("/send", { token: "tok-a", body: { id: "m-new", to: "maestro", body: "hello" } }), env);
   assert.equal(res.status, 429);
+});
+
+test("inbox with a full 100-message page stays within D1 parameter limit", async () => {
+  const db = new FakeDB();
+  const env = { DB: db };
+  db.members.set("maestro", { token_hash: await sha256hex("tok-m"), revoked_at: null });
+  const base = Date.now();
+  for (let i = 0; i < 150; i++) {
+    db.messages.set("m" + i, {
+      id: "m" + i, sender: "worker-a", recipient: "maestro", body: "x",
+      created_at: new Date(base + i * 1000).toISOString(), acked_at: null,
+    });
+  }
+  const res = await worker.fetch(req("/inbox", { method: "GET", token: "tok-m" }), env);
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.messages.length, 100);
+  assert.equal(data.messages[0].id, "m0");
 });
