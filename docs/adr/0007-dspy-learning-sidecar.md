@@ -21,7 +21,12 @@ with no ML dependency in the runtime or member accounts.
    batches, never imported by the Go runtime, never at execution time.
 2. **Read-only, metadata-only export** from the maestro DB
    (`mode=ro`, column allowlist, hashed task refs). No titles, brief
-   text, member names, or other raw client records.
+   text, member names, or other raw client records. Outcome labels
+   derive from `review_rounds.state` (the column every decided round
+   writes); `review_rounds.decision` is tie-break/owner only and
+   stays `''` on unanimous decisions — deriving labels from it
+   produced zero labeled examples from a real-shaped DB (fixed
+   2026-12-13, regression-tested on verbatim-schema fixtures).
 3. **One template first**: `task.assign` brief composition.
    Demonstrations only from first-pass-accepted assignments; offline
    rubric proxy for compile, outcome metric for post-deployment

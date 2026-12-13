@@ -23,60 +23,86 @@ NANOS = 1_000_000_000
 
 
 def make_maestro_db(path):
+    """Real-schema fixture: DDL verbatim from internal/store/store.go
+    (synthetic.MAESTRO_DDL) and rows written the way the Go store
+    writes them. In particular a unanimous review decision sets
+    review_rounds.state and leaves decision='' — decision is set only
+    for maestro tie-break / owner decisions. The previous fixture
+    invented state='closed' + decision='accept', which masked the
+    zero-labeled-examples export defect.
+    """
     conn = sqlite3.connect(path)
-    conn.executescript(
-        """
-        CREATE TABLE tasks (
-            task_id TEXT PRIMARY KEY, title TEXT, mode TEXT,
-            sensitivity TEXT, side_effect_class TEXT, state TEXT,
-            assignee TEXT, attempt INTEGER, assign_payload BLOB,
-            deadline INTEGER, created_at INTEGER, updated_at INTEGER,
-            repair_rounds INTEGER, classification_reason TEXT,
-            sensitive_actions TEXT);
-        CREATE TABLE review_rounds (
-            id INTEGER PRIMARY KEY, task_id TEXT, round INTEGER,
-            result_envelope_id TEXT, executor TEXT, sensitivity TEXT,
-            required INTEGER, state TEXT, decision TEXT, decided_by TEXT,
-            created_at INTEGER, closed_at INTEGER);
-        CREATE TABLE audit (
-            seq INTEGER PRIMARY KEY, at INTEGER, actor TEXT, kind TEXT,
-            subject TEXT, detail TEXT, prev_hash BLOB, hash BLOB);
-        """
-    )
+    conn.executescript(synthetic.MAESTRO_DDL)
     base = 1_700_000_000 * NANOS
-    conn.execute(
-        "INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        ("task-secret-1", "CLIENT TITLE", "named", "normal", "repeatable",
-         "accepted", "member-a", 0, b"RAW BRIEF", None, base,
-         base + 7200 * NANOS, 0, "because reasons", "[]"),
-    )
-    conn.execute(
-        "INSERT INTO review_rounds VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        (1, "task-secret-1", 1, "env-1", "member-a", "normal", 1,
-         "closed", "accept", "", base, base + 7200 * NANOS),
-    )
-    conn.execute(
-        "INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        ("task-secret-2", "OTHER TITLE", "named", "sensitive",
-         "never-auto-retry", "accepted", "member-b", 1, b"RAW2",
-         base + 86400 * NANOS, base, base + 90000 * NANOS, 1,
-         "money involved", '["money"]'),
-    )
-    conn.execute(
-        "INSERT INTO review_rounds VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        (2, "task-secret-2", 1, "env-2", "member-b", "normal", 1,
-         "closed", "repair", "", base, base + 40000 * NANOS),
-    )
-    conn.execute(
-        "INSERT INTO review_rounds VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        (3, "task-secret-2", 2, "env-3", "member-b", "sensitive", 2,
-         "closed", "accept", "", base, base + 90000 * NANOS),
-    )
+
+    def task(task_id, state, sensitivity="normal", mode="named",
+              side_effect="repeatable", attempt=0, deadline=None,
+              repair_rounds=0, actions="[]", updated_offset=7200):
+        conn.execute(
+            "INSERT INTO tasks (task_id, title, mode, sensitivity,"
+            " side_effect_class, state, assignee, attempt, assign_payload,"
+            " deadline, created_at, updated_at, repair_rounds,"
+            " classification_reason, sensitive_actions)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (task_id, f"CLIENT TITLE {task_id}", mode, sensitivity,
+             side_effect, state, "member-a", attempt, b"RAW BRIEF",
+             deadline, base, base + updated_offset * NANOS, repair_rounds,
+             "because reasons", actions),
+        )
+
+    def round_(task_id, rnd, state, decision="", decided_by="",
+               sensitivity="normal", required=1, closed_offset=7200):
+        conn.execute(
+            "INSERT INTO review_rounds (task_id, round, result_envelope_id,"
+            " executor, sensitivity, required, state, decision, decided_by,"
+            " created_at, closed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (task_id, rnd, f"env-{task_id}-{rnd}", "member-a", sensitivity,
+             required, state, decision, decided_by, base,
+             None if closed_offset is None else base + closed_offset * NANOS),
+        )
+
+    # 1. Unanimous first-pass accept: state=accepted, decision=''.
+    task("task-secret-1", "accepted")
+    round_("task-secret-1", 1, "accepted")
+    # 2. Repair then accept, sensitivity raised mid-flight.
+    task("task-secret-2", "accepted", sensitivity="sensitive",
+         side_effect="never-auto-retry", attempt=1,
+         deadline=base + 86400 * NANOS, repair_rounds=1,
+         actions='["money"]', updated_offset=90000)
+    round_("task-secret-2", 1, "repair", closed_offset=40000)
+    round_("task-secret-2", 2, "accepted", sensitivity="sensitive",
+           required=2, closed_offset=90000)
     conn.execute(
         "INSERT INTO audit VALUES (?,?,?,?,?,?,?,?)",
         (1, base, "member-b", "task.sensitivity_raised", "task-secret-2",
          "free-text reason with client detail", b"", b""),
     )
+    # 3. Unanimous reject.
+    task("task-3", "rejected", updated_offset=5000)
+    round_("task-3", 1, "rejected", closed_offset=5000)
+    # 4. Split quorum, maestro tie-break accept: decision is set here.
+    task("task-4", "accepted", sensitivity="large", updated_offset=8000)
+    round_("task-4", 1, "accepted", decision="accept", decided_by="maestro",
+           sensitivity="large", required=2, closed_offset=8000)
+    # 5. Two repairs then a third repair verdict at the cap: escalated
+    #    to the owner, round not closed, tasks.repair_rounds stays 2.
+    task("task-5", "escalated_owner", repair_rounds=2, updated_offset=60000)
+    round_("task-5", 1, "repair", closed_offset=20000)
+    round_("task-5", 2, "repair", closed_offset=40000)
+    round_("task-5", 3, "escalated_owner", closed_offset=None)
+    # 6. Still in review: open round, no label yet.
+    task("task-6", "awaiting_review")
+    round_("task-6", 1, "open", closed_offset=None)
+    # 7. Round superseded by a plan change, then accepted: the first
+    #    completed review accepted.
+    task("task-7", "accepted", attempt=1, updated_offset=10000)
+    round_("task-7", 1, "superseded", closed_offset=3000)
+    round_("task-7", 2, "accepted", closed_offset=10000)
+    # 8. Cancelled before any verdict.
+    task("task-8", "cancelled", updated_offset=4000)
+    round_("task-8", 1, "cancelled", closed_offset=4000)
+    # 9. Assigned, never reached review.
+    task("task-9", "assigned")
     conn.commit()
     conn.close()
 
@@ -92,24 +118,64 @@ class ExportTest(unittest.TestCase):
 
     def test_metadata_only_no_raw_records(self):
         examples = export_examples(self.db)
-        self.assertEqual(len(examples), 2)
+        self.assertEqual(len(examples), 9)
         blob = "\n".join(e.to_json() for e in examples)
         for forbidden in ("CLIENT TITLE", "RAW BRIEF", "member-a",
-                          "task-secret", "env-1", "client detail",
+                          "task-secret", "env-task", "client detail",
                           "because reasons"):
             self.assertNotIn(forbidden, blob)
 
-    def test_outcome_labels(self):
-        by_ref = {e.task_ref: e for e in export_examples(self.db)}
-        first = [e for e in by_ref.values() if e.first_pass_accept][0]
-        self.assertEqual(first.repair_rounds, 0)
-        self.assertTrue(first.classification_correct)
-        repaired = [e for e in by_ref.values() if not e.first_pass_accept][0]
-        self.assertEqual(repaired.repair_rounds, 1)
-        self.assertTrue(repaired.sensitivity_raised)
-        self.assertFalse(repaired.classification_correct)
-        self.assertEqual(repaired.sensitive_actions, ["money"])
-        self.assertAlmostEqual(repaired.duration_seconds, 90000, delta=1)
+    def test_outcome_labels_from_real_round_states(self):
+        examples = export_examples(self.db)
+        labeled = [e for e in examples if e.labeled]
+        # Regression: deriving labels from review_rounds.decision
+        # ('' on unanimous decisions) labeled 0 of these.
+        self.assertEqual(len(labeled), 6)
+        first_pass = [e for e in labeled if e.first_pass_accept]
+        self.assertEqual(len(first_pass), 3)  # tasks 1, 4 (tie-break), 7
+        repaired = [e for e in labeled if e.sensitivity_raised]
+        self.assertEqual(len(repaired), 1)
+        self.assertFalse(repaired[0].first_pass_accept)
+        self.assertEqual(repaired[0].repair_rounds, 1)
+        self.assertFalse(repaired[0].classification_correct)
+        self.assertEqual(repaired[0].sensitive_actions, ["money"])
+        self.assertAlmostEqual(repaired[0].duration_seconds, 90000, delta=1)
+        rejected = [e for e in labeled if e.state == "rejected"]
+        self.assertEqual(len(rejected), 1)
+        self.assertFalse(rejected[0].first_pass_accept)
+        self.assertAlmostEqual(rejected[0].duration_seconds, 5000, delta=1)
+        escalated = [e for e in labeled if e.state == "escalated_owner"]
+        self.assertEqual(len(escalated), 1)
+        self.assertFalse(escalated[0].first_pass_accept)
+        self.assertEqual(escalated[0].repair_rounds, 2)
+        self.assertIsNone(escalated[0].duration_seconds)  # still in flight
+        unlabeled = [e for e in examples if not e.labeled]
+        self.assertEqual(
+            sorted(e.state for e in unlabeled),
+            ["assigned", "awaiting_review", "cancelled"],
+        )
+        for e in unlabeled:
+            self.assertIsNone(e.repair_rounds)
+        cancelled = [e for e in unlabeled if e.state == "cancelled"][0]
+        self.assertAlmostEqual(cancelled.duration_seconds, 4000, delta=1)
+
+    def test_real_schema_synthetic_db_exports_labeled_examples(self):
+        # Volume proof through the real export path: a synthetic DB
+        # with the verbatim maestro schema and Go-shaped rows must
+        # export non-zero (here: all) labeled examples.
+        path = os.path.join(self.tmp.name, "synthetic-maestro.db")
+        synthetic.make_synthetic_maestro_db(path, n=240)
+        examples = export_examples(path)
+        report = metrics.measure(examples)
+        self.assertEqual(report.n_total, 240)
+        self.assertEqual(report.n_labeled, 240)
+        self.assertTrue(0 < report.first_pass_rate < 1)
+        self.assertTrue(0 <= report.mean_score <= 1)
+        blob = "\n".join(e.to_json() for e in examples)
+        for forbidden in ("SYNTHETIC TITLE", "SYNTHETIC BRIEF",
+                          "member-executor", "member-reviewer",
+                          "synthetic-task", "env-20261213"):
+            self.assertNotIn(forbidden, blob)
 
     def test_readonly_db_unchanged_and_writes_refused(self):
         before = hashlib.sha256(open(self.db, "rb").read()).hexdigest()  # noqa

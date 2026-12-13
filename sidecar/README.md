@@ -135,7 +135,7 @@ always labeled `synthetic: true` in rows, reports, and manifests:
 PYTHONPATH=sidecar python3 -m dspy_learning.cli synth --n 240 --out synthetic.jsonl
 ```
 
-## Initial measurement (2026-12-13) and the blocker
+## Initial measurement (2026-12-13, updated) and the blocker
 
 There is no maestro database with real assignment traces in this
 workspace yet (the live trial proved transport/wake; task content
@@ -143,30 +143,66 @@ execution through the bridge is not yet proven, so labeled review
 outcomes do not exist). That is the blocker: **the pipeline is ready,
 the evidence is not.**
 
-Initial run on 240 labeled synthetic examples (seed 20261213) —
-plumbing proof only, no learning claim:
+**Export defect found and fixed in this update.** The first export
+derived first-pass acceptance from `review_rounds.decision`. In the
+real schema that column stays `''` for a unanimous-quorum decision —
+it is set only for a maestro tie-break, an owner decision, or a
+sensitivity-lowering re-decision (`internal/store/reviews.go`). The
+outcome of every decided round is in `review_rounds.state`
+(`accepted` / `repair` / `rejected` / `escalated_owner`). Export from
+a real-shaped database therefore produced **zero labeled examples**;
+the original test fixture invented `state='closed'` +
+`decision='accept'` rows the Go store never writes, which masked it.
+Labels now come from the first round that reached a verdict
+(undecided `open`/`tie_break` and verdict-less `cancelled`/
+`superseded` rounds are skipped), repair count is labeled only once
+a review has decided, and duration is created→final outcome (None
+while in flight, so a mid-repair task is not flattered). Tests now
+use the verbatim maestro DDL and Go-shaped rows, including a
+240-task synthetic DB exported through the real path.
+
+Updated initial run — 240 synthetic tasks (seed 20261213) written to
+a real-schema maestro DB (`synthetic.make_synthetic_maestro_db`),
+then exported and measured through the production export path.
+Plumbing proof only, no learning claim; note the exported rows carry
+`source="maestro-export"` because the DB is real-shaped, so this
+measurement must be cited as synthetic-DB, never as real traces:
 
 ```
-provenance: SYNTHETIC (labeled, not real traces)
 examples: 240 total, 240 labeled (reached review)
-first-pass accept rate: 0.596
-mean repair rounds: 0.717
-median duration seconds: 23497
-sensitivity classification accuracy (no later raise): 0.975
-mean composite score: 0.694
+first-pass accept rate: 0.592
+mean repair rounds: 0.617
+median duration seconds: 18955
+sensitivity classification accuracy (no later raise): 0.954
+mean composite score: 0.700
 ```
 
-Offline compile (DummyLM) bootstrapped 4 demonstrations from 143
-first-pass examples, 4 LM calls charged against the budget, candidate
-+ manifest written with synthetic provenance.
+(Repair mean is lower than the earlier direct-synthetic figure
+because the real store caps `tasks.repair_rounds` at 2 — a third
+repair verdict escalates to the owner — and escalated tasks have no
+final duration yet.)
+
+Offline compile (DummyLM) on the exported examples bootstrapped 4
+demonstrations from 142 first-pass examples, 4 LM calls charged
+against the budget, candidate + manifest written.
+
+Reproduce:
+
+```sh
+PYTHONPATH=sidecar python3 - <<'PY'
+from dspy_learning import metrics, synthetic
+from dspy_learning.export import export_examples
+synthetic.make_synthetic_maestro_db("/tmp/synth-maestro.db", n=240)
+print(metrics.measure(export_examples("/tmp/synth-maestro.db")).render())
+PY
+```
 
 **Sample size needed:** to detect a +10 percentage-point first-pass
-improvement (e.g. 0.60 → 0.70) at alpha 0.05, power 0.80, needs
-**≈358 labeled assignments per arm** (baseline and candidate). At a
-0.70 baseline the figure is ≈291/arm. Until real labeled volume is in
-that range, run the sidecar in measure-only mode and treat any
-candidate as unproven. `measure` prints the requirement for the
-observed baseline.
+improvement from the observed 0.592 baseline at alpha 0.05, power
+0.80, needs **≈360 labeled assignments per arm** (baseline and
+candidate). Until real labeled volume is in that range, run the
+sidecar in measure-only mode and treat any candidate as unproven.
+`measure` prints the requirement for the observed baseline.
 
 ## Experiment limits
 
