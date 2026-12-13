@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -131,6 +132,14 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 		AssignPayload:        payload, Deadline: deadline, Actor: s.cfg.Name,
 	}, s.now())
 	if err != nil {
+		if errors.Is(err, store.ErrStaleSkill) && params.Member != "" {
+			s.raiseAlert(ctx, "stale_skill", params.Member, fmt.Sprintf(
+				"sensitive task %s blocked: member %s skill is stale, needs %s (signed update required)",
+				taskID, params.Member, protocol.MinSensitiveSkillVersion))
+		}
+		if errors.Is(err, store.ErrQuotaExceeded) {
+			s.raiseAlert(ctx, "quota_exceeded", params.Member, err.Error())
+		}
 		return store.Task{}, err
 	}
 	if created.State == store.TaskAwaitingOwnerApproval {

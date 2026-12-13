@@ -182,6 +182,11 @@ func (s *Store) RegisterMember(pub protocol.PublicIdentity, skillVersion string,
 			member, _, err = getMemberTx(tx, pub.Member)
 			return err
 		}
+		if pub.Role != protocol.RoleMaestro {
+			if err := checkMemberQuotaTx(tx, actor, pub.Member, now); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(
 			`INSERT INTO members (`+memberColumns+`)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`,

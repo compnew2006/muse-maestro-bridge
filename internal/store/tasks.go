@@ -369,6 +369,10 @@ func eligibleMemberTx(tx *sql.Tx, name string, sensitivity task.Sensitivity, req
 	if requireConfirmed && sensitivity == task.SensitivitySensitive && !member.Confirmed {
 		return Member{}, fmt.Errorf("store: sensitive task cannot go to unconfirmed member %q", name)
 	}
+	if requireConfirmed && sensitivity == task.SensitivitySensitive && !protocol.SkillAllowsSensitive(member.SkillVersion) {
+		return Member{}, fmt.Errorf("%w: member %q announced %q, sensitive work needs %s",
+			ErrStaleSkill, name, member.SkillVersion, protocol.MinSensitiveSkillVersion)
+	}
 	return member, nil
 }
 
@@ -469,6 +473,9 @@ func createTaskTx(tx *sql.Tx, params CreateTaskParams, now time.Time) (Task, err
 		return Task{}, err
 	} else if exists {
 		return Task{}, &rejection{fmt.Errorf("%w: %s", ErrTaskExists, params.ID)}
+	}
+	if err := checkActiveTaskQuotaTx(tx, params.Actor, params.ID, now); err != nil {
+		return Task{}, err
 	}
 	created := Task{
 		ID: params.ID, Title: params.Title, Mode: params.Mode,
@@ -1117,7 +1124,8 @@ func (s *Store) AvailableMembers(t Task, now time.Time, seenWithin time.Duration
 		if containsName(t.Excluded, member.Name) {
 			continue
 		}
-		if t.Sensitivity == task.SensitivitySensitive && !member.Confirmed {
+		if t.Sensitivity == task.SensitivitySensitive &&
+			(!member.Confirmed || !protocol.SkillAllowsSensitive(member.SkillVersion)) {
 			continue
 		}
 		if member.LastSeenAt == nil || now.Sub(*member.LastSeenAt) > seenWithin {

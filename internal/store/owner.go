@@ -1350,6 +1350,20 @@ func (s *Store) IssueApprovedInvite(approvalID, actor string, now time.Time) (pr
 	}
 	var secret protocol.IssuedInvite
 	err := s.withTxAudited(func(tx *sql.Tx) error {
+		limits, err := limitsTx(tx)
+		if err != nil {
+			return err
+		}
+		issued, err := countTx(tx,
+			`SELECT COUNT(*) FROM audit WHERE kind = 'invite.issued' AND at > ?`,
+			nanos(now.Add(-time.Hour)))
+		if err != nil {
+			return err
+		}
+		if issued >= limits.MaxInvitesPerHour {
+			// Approval not consumed: retry after the window.
+			return quotaReject(tx, actor, "invite", "max_invites_per_hour", limits.MaxInvitesPerHour, now)
+		}
 		req, err := consumeApprovalTx(tx, approvalID, ApprovalKindInviteIssue, now)
 		if err != nil {
 			return err

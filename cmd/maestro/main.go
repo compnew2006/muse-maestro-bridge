@@ -40,6 +40,12 @@ const usage = `usage: maestro <command> [flags]
 
   init          create identity + database, register the maestro
   invite        request owner approval to invite; with --approval, issue (printed once)
+  invite-revoke revoke a member's live invite (reason required)
+  limits        show operating limits; --set persists owner-set caps
+  update-keygen create the separate update-signing key (0600, once)
+  update-public print update public key + fingerprint for install prompts
+  update-sign   sign a skill/client update manifest (announce to owner)
+  update-verify verify a signed update against the pinned fingerprint
   members       list the roster
   confirm       confirm a member fingerprint (owner channel)
   role          request owner approval for a role change; with --approval, execute
@@ -108,7 +114,10 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		return 2
 	}
 	commands := map[string]func([]string) error{
-		"init": c.cmdInit, "invite": c.cmdInvite, "members": c.cmdMembers,
+		"init": c.cmdInit, "invite": c.cmdInvite, "invite-revoke": c.cmdInviteRevoke,
+		"limits": c.cmdLimits, "update-keygen": c.cmdUpdateKeygen,
+		"update-public": c.cmdUpdatePublic, "update-sign": c.cmdUpdateSign,
+		"update-verify": c.cmdUpdateVerify, "members": c.cmdMembers,
 		"confirm": c.cmdConfirm, "role": c.cmdRole, "revoke": c.cmdRevoke,
 		"send": c.cmdSend, "queue": c.cmdQueue, "alerts": c.cmdAlerts,
 		"task-assign": c.cmdTaskAssign, "tasks": c.cmdTasks,

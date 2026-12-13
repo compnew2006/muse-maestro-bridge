@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"muse-maestro-bridge/internal/protocol"
@@ -122,8 +123,17 @@ func memberOrUnknown(member string) string {
 	return member
 }
 
-// RevokeInvite revokes the member's live invite, if any.
-func (s *Store) RevokeInvite(member, actor string, now time.Time) (bool, error) {
+// RevokeInvite revokes the member's live invite, if any. The
+// reason is required and audited with the revocation, like
+// RevokeMember: an unexplained revocation is not a record the
+// owner can act on later.
+func (s *Store) RevokeInvite(member, actor, reason string, now time.Time) (bool, error) {
+	if strings.TrimSpace(reason) == "" {
+		return false, errors.New("store: invite revocation requires a reason")
+	}
+	if len(reason) > 512 {
+		return false, errors.New("store: invite revocation reason too long")
+	}
 	revoked := false
 	err := s.withTx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(
@@ -137,7 +147,8 @@ func (s *Store) RevokeInvite(member, actor string, now time.Time) (bool, error) 
 		if !revoked {
 			return nil
 		}
-		_, err = appendAuditTx(tx, actor, "invite.revoked", member, nil, now)
+		_, err = appendAuditTx(tx, actor, "invite.revoked", member,
+			map[string]any{"reason": reason}, now)
 		return err
 	})
 	return revoked, err
@@ -327,6 +338,26 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 		}
 		if idCount > 0 {
 			return reject("envelope_id_conflict", protocol.ErrIdempotencyConflict)
+		}
+		// Operating limit (Task 13): a full recipient queue refuses
+		// new mail visibly instead of growing without bound.
+		// Duplicates above still report duplicate, and
+		// owner.override always passes — stopping work must never
+		// be blocked by the queue it is stopping.
+		if queue && env.Type != protocol.MessageOwnerOverride {
+			limits, err := limitsTx(tx)
+			if err != nil {
+				return err
+			}
+			depth, err := countTx(tx,
+				`SELECT COUNT(*) FROM queue WHERE to_member = ? AND acked_at IS NULL`, env.To)
+			if err != nil {
+				return err
+			}
+			if depth >= limits.MaxQueuedPerMember {
+				return reject("queue_quota", fmt.Errorf("%w: max_queued_per_member cap %d for %s",
+					ErrQuotaExceeded, limits.MaxQueuedPerMember, env.To))
+			}
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO dedup (from_member, idempotency_key, envelope_id, wire_hash, seen_at)

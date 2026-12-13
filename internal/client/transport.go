@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -332,6 +333,19 @@ func (c *Client) queueOutbound(env protocol.Envelope, purpose string, payload []
 	if len(wire) > mailbox.MaxBody {
 		return fmt.Errorf("%w: envelope %d bytes exceeds relay limit %d (file chunking is Task 10)",
 			mailbox.ErrTooLarge, len(wire), mailbox.MaxBody)
+	}
+	// Operating limit: pending outbound is hard-capped so a dead
+	// relay cannot fill the disk; the refusal is visible to the
+	// sender instead of silent unbounded queueing. Join mail is
+	// exempt (one envelope, needed to recover).
+	if purpose != "join" {
+		var pending int
+		if err := c.db.QueryRow(`SELECT COUNT(*) FROM outbound WHERE state = ?`, StatePending).Scan(&pending); err != nil {
+			return err
+		}
+		if pending >= hardPendingCap {
+			return fmt.Errorf("client: outbound queue full (%d pending, cap %d); relay unreachable or member offline too long", pending, hardPendingCap)
+		}
 	}
 	hashInput := payload
 	if hashInput == nil {
@@ -1125,6 +1139,11 @@ func (c *Client) Serve(ctx context.Context) error {
 			wait = cfg.pollInterval << shift
 			if wait > time.Minute {
 				wait = time.Minute
+			}
+			// Jitter so a relay outage does not synchronize every
+			// member's retry into the same second on recovery.
+			if wait > 0 {
+				wait += time.Duration(rand.Int64N(int64(wait/4) + 1))
 			}
 			c.logger.Warn("client cycle failed; backing off",
 				"failures", failures, "wait", wait.String(), "error", cycleErr)

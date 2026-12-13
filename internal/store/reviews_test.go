@@ -12,7 +12,7 @@ import (
 func addReviewer(t *testing.T, st *Store, name string) {
 	t.Helper()
 	id := mustIdentity(t, name, protocol.RoleReviewer)
-	if _, err := st.RegisterMember(id.Public(), "skill-1", nil, "owner", t0); err != nil {
+	if _, err := st.RegisterMember(id.Public(), protocol.CurrentSkillVersion, nil, "owner", t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.ConfirmFingerprint(name, id.Fingerprint(), "owner", t0); err != nil {
@@ -348,7 +348,7 @@ func TestReviewSeatReplacementAndBusyReviewer(t *testing.T) {
 func addUnconfirmedReviewer(t *testing.T, st *Store, name string) {
 	t.Helper()
 	id := mustIdentity(t, name, protocol.RoleReviewer)
-	if _, err := st.RegisterMember(id.Public(), "skill-1", nil, "owner", t0); err != nil {
+	if _, err := st.RegisterMember(id.Public(), protocol.CurrentSkillVersion, nil, "owner", t0); err != nil {
 		t.Fatal(err)
 	}
 }

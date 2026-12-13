@@ -149,6 +149,10 @@ func eligibleReviewerTx(tx *sql.Tx, t Task, name string) error {
 	if t.Sensitivity == task.SensitivitySensitive && !member.Confirmed {
 		return fmt.Errorf("store: sensitive review cannot go to unconfirmed member %q", name)
 	}
+	if t.Sensitivity == task.SensitivitySensitive && !protocol.SkillAllowsSensitive(member.SkillVersion) {
+		return fmt.Errorf("%w: reviewer %q announced %q, sensitive review needs %s",
+			ErrStaleSkill, name, member.SkillVersion, protocol.MinSensitiveSkillVersion)
+	}
 	if busyID, busy, err := occupyingTaskForTx(tx, name, t.ID); err != nil {
 		return err
 	} else if busy {
@@ -166,7 +170,7 @@ func confirmedReviewerTx(tx *sql.Tx, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return ok && member.Confirmed, nil
+	return ok && member.Confirmed && protocol.SkillAllowsSensitive(member.SkillVersion), nil
 }
 
 // unconfirmedSeatsTx names the seats whose holder is not

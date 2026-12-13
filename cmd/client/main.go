@@ -37,6 +37,7 @@ import (
 	"muse-maestro-bridge/internal/client"
 	"muse-maestro-bridge/internal/mailbox"
 	"muse-maestro-bridge/internal/protocol"
+	"muse-maestro-bridge/internal/update"
 )
 
 func main() {
@@ -64,6 +65,8 @@ const usage = `usage: client <command> [flags]
   peer-add      pin a peer identity by fingerprint
   peers         list pinned peers                peer-revoke  stop trusting a peer
   config        update skill/capabilities/quiet hours/load caps
+  update-pin    pin the separate update-signing key (owner prompt)
+  update-verify verify a signed update against the pinned key
   owner-direct-report    report direct owner intervention from your chat
   owner-approval-request park a task at the owner gate before a sensitive action
   sensitivity-raise      raise a task to sensitive (owner gate)
@@ -99,7 +102,8 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"release": c.cmdRelease, "touch": c.cmdTouch, "queue": c.cmdQueue,
 		"outbound": c.cmdOutbound, "status": c.cmdStatus,
 		"peer-add": c.cmdPeerAdd, "peers": c.cmdPeers, "peer-revoke": c.cmdPeerRevoke,
-		"config":                 c.cmdConfig,
+		"config":     c.cmdConfig,
+		"update-pin": c.cmdUpdatePin, "update-verify": c.cmdUpdateVerify,
 		"owner-direct-report":    c.cmdOwnerDirectReport,
 		"owner-approval-request": c.cmdOwnerApprovalRequest,
 		"sensitivity-raise":      c.cmdSensitivityRaise,
@@ -213,6 +217,8 @@ func (c *cliEnv) cmdInit(args []string) error {
 	capabilities := fs.String("capabilities", "", "comma-separated capabilities")
 	maestroFile := fs.String("maestro-identity-file", "", "maestro public identity JSON from the install prompt")
 	maestroFingerprint := fs.String("maestro-fingerprint", "", "pinned maestro fingerprint from the install prompt")
+	updatePublicFile := fs.String("update-public-file", "", "update public key JSON from the install prompt")
+	updateFingerprint := fs.String("update-fingerprint", "", "pinned update fingerprint from the install prompt")
 	quietStart := fs.String("quiet-start", "", "quiet hours start HH:MM (empty = none)")
 	quietEnd := fs.String("quiet-end", "", "quiet hours end HH:MM")
 	timezone := fs.String("timezone", "UTC", "quiet-hours timezone (IANA)")
@@ -234,11 +240,19 @@ func (c *cliEnv) cmdInit(args []string) error {
 	if err != nil {
 		return err
 	}
+	var updatePublic update.Public
+	if *updatePublicFile != "" {
+		updatePublic, err = readUpdatePublic(*updatePublicFile)
+		if err != nil {
+			return err
+		}
+	}
 	cl, err := client.Init(client.InitOptions{
 		DBPath: *dbPath, IdentityPath: *identityPath, TokenPath: *tokenPath,
 		Member: *member, Role: protocol.Role(*role), SkillVersion: *skill,
 		Capabilities: parseCapabilities(*capabilities), MailboxURL: *mailboxURL,
 		Maestro: maestro, MaestroFingerprint: *maestroFingerprint,
+		UpdatePublic: updatePublic, UpdateFingerprint: *updateFingerprint,
 		QuietStart: *quietStart, QuietEnd: *quietEnd, Timezone: *timezone,
 		MaxPending: *maxPending, MaxConcurrent: *maxConcurrent,
 		PollInterval: *pollInterval, HeartbeatInterval: *heartbeatInterval,
@@ -628,6 +642,8 @@ func (c *cliEnv) cmdStatus(args []string) error {
 	}
 	fmt.Fprintf(c.stdout, "quiet_hours=%s quiet_now=%v max_pending=%d max_concurrent=%d\n",
 		quiet, status.QuietNow, status.MaxPending, status.MaxConcurrent)
+	fmt.Fprintf(c.stdout, "update_fingerprint=%s verified_skill_update=%s verified_client_update=%s\n",
+		status.UpdateFingerprint, status.VerifiedSkillUpdate, status.VerifiedClientUpdate)
 	return nil
 }
 

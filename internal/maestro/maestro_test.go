@@ -215,7 +215,7 @@ func newFixture(t *testing.T, cfg Config) *fixture {
 	f.maestro = mustIdentity(t, "maestro", protocol.RoleMaestro)
 	f.worker = mustIdentity(t, "worker-a", protocol.RoleWorker)
 	f.reviewer = mustIdentity(t, "reviewer-a", protocol.RoleReviewer)
-	if _, err := st.RegisterMember(f.maestro.Public(), "skill-1", nil, "owner", t0); err != nil {
+	if _, err := st.RegisterMember(f.maestro.Public(), protocol.CurrentSkillVersion, nil, "owner", t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.ConfirmFingerprint("maestro", f.maestro.Fingerprint(), "owner", t0); err != nil {
@@ -273,7 +273,7 @@ func (f *fixture) sendViaMailbox(t *testing.T, env protocol.Envelope) {
 func (f *fixture) registerDirect(t *testing.T) {
 	t.Helper()
 	for _, id := range []*protocol.Identity{f.worker, f.reviewer} {
-		if _, err := f.st.RegisterMember(id.Public(), "skill-1", nil, "owner", t0); err != nil {
+		if _, err := f.st.RegisterMember(id.Public(), protocol.CurrentSkillVersion, nil, "owner", t0); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.st.ConfirmFingerprint(id.Member(), id.Fingerprint(), "owner", t0); err != nil {
@@ -703,10 +703,10 @@ func TestAlertsAbsenceQueueDepthAndAnchor(t *testing.T) {
 	})
 	f.registerDirect(t)
 	// Worker seen long ago with 3 queued; reviewer fresh.
-	if err := f.st.TouchMember("worker-a", "skill-1", nil, t0.Add(-time.Hour)); err != nil {
+	if err := f.st.TouchMember("worker-a", protocol.CurrentSkillVersion, nil, t0.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.st.TouchMember("reviewer-a", "skill-1", nil, t0); err != nil {
+	if err := f.st.TouchMember("reviewer-a", protocol.CurrentSkillVersion, nil, t0); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
@@ -743,7 +743,7 @@ func TestAlertsAbsenceQueueDepthAndAnchor(t *testing.T) {
 		t.Fatalf("re-alert spam: %+v %v", raised, err)
 	}
 	// Worker returns and queue drains: alerts clear.
-	if err := f.st.TouchMember("worker-a", "skill-1", nil, t0); err != nil {
+	if err := f.st.TouchMember("worker-a", protocol.CurrentSkillVersion, nil, t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.st.AckQueue("worker-a", []string{"m-0", "m-1", "m-2"}, t0); err != nil {
