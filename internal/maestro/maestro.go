@@ -1149,7 +1149,16 @@ func (s *Service) Run(ctx context.Context) error {
 		if _, err := s.ForwardPending(ctx); err != nil && ctx.Err() == nil {
 			s.cfg.Logger.Warn("forward pending", "error", err)
 		}
+		// Advance long projects from durable state: a step
+		// accepted while the maestro was down (or whose
+		// activation failed) releases its dependents here.
+		if _, err := s.ReconcileProjects(ctx); err != nil && ctx.Err() == nil {
+			s.cfg.Logger.Warn("project reconcile", "error", err)
+		}
 	}
+	// Resume after restart before the first cycle: re-offer
+	// stranded assigns/reviews, activate what acceptance freed.
+	s.projectResumeOnStart(ctx)
 	cycle()
 	if _, err := s.CheckAlerts(ctx); err != nil {
 		s.cfg.Logger.Warn("check alerts", "error", err)

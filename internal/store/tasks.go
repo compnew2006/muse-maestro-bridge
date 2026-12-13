@@ -438,6 +438,7 @@ func (s *Store) CreateTask(params CreateTaskParams, now time.Time) (Task, error)
 	if err != nil {
 		return Task{}, err
 	}
+	params.SensitiveActions = actions
 	if len(actions) > 0 {
 		params.Sensitivity = task.SensitivitySensitive
 	}
@@ -449,86 +450,99 @@ func (s *Store) CreateTask(params CreateTaskParams, now time.Time) (Task, error)
 	}
 	var created Task
 	err = s.withTxAudited(func(tx *sql.Tx) error {
-		if _, exists, err := getTaskTx(tx, params.ID); err != nil {
-			return err
-		} else if exists {
-			return &rejection{fmt.Errorf("%w: %s", ErrTaskExists, params.ID)}
-		}
-		created = Task{
-			ID: params.ID, Title: params.Title, Mode: params.Mode,
-			Sensitivity: params.Sensitivity, SideEffectClass: params.SideEffectClass,
-			ClassificationReason: params.ClassificationReason,
-			SensitiveActions:     actions,
-			OwnerApprovalState:   task.OwnerApprovalNotRequired,
-			PlanRevision:         1,
-			Candidates:           params.Candidates, AssignPayload: params.AssignPayload,
-			Deadline: params.Deadline, CreatedAt: now.UTC(), UpdatedAt: now.UTC(),
-		}
-		switch params.Mode {
-		case task.ModeNamed:
-			if _, err := eligibleMemberTx(tx, params.Assignee, params.Sensitivity, true); err != nil {
-				return &rejection{err}
-			}
-			created.State = TaskAssigned
-			created.Assignee = params.Assignee
-			created.Attempt = 1
-			assignedAt := now.UTC()
-			created.AssignedAt = &assignedAt
-		case task.ModeAvailable:
-			for _, candidate := range params.Candidates {
-				if _, err := eligibleMemberTx(tx, candidate, params.Sensitivity, false); err != nil {
-					return &rejection{err}
-				}
-			}
-			created.State = TaskAvailable
-		}
-		if created.Sensitivity == task.SensitivitySensitive {
-			created.PausedFrom = created.State
-			created.State = TaskAwaitingOwnerApproval
-			created.OwnerApprovalState = task.OwnerApprovalPending
-		}
-		if _, err := tx.Exec(
-			`INSERT INTO tasks (`+taskColumns+`)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			created.ID, created.Title, created.Mode, created.Sensitivity,
-			created.SideEffectClass, created.State, created.Assignee,
-			marshalNames(created.Candidates), marshalNames(created.Excluded),
-			marshalNames(created.PastAssignees), created.Attempt,
-			created.AssignPayload, timePtrNanos(created.Deadline),
-			nanos(created.CreatedAt), nanos(created.UpdatedAt),
-			timePtrNanos(created.AssignedAt), nil, nil, nil, "", "", "", "", "", 0,
-			created.ClassificationReason, marshalSensitiveActions(created.SensitiveActions),
-			string(created.OwnerApprovalState), "", string(created.PausedFrom),
-			"", "", "", created.PlanRevision); err != nil {
-			return err
-		}
-		if _, err := appendAuditTx(tx, params.Actor, "task.created", created.ID,
-			map[string]any{
-				"mode": string(created.Mode), "assignee": created.Assignee,
-				"candidates":            len(created.Candidates),
-				"sensitivity":           string(created.Sensitivity),
-				"classification_reason": created.ClassificationReason,
-				"sensitive_actions":     sensitiveActionNames(created.SensitiveActions),
-				"owner_approval":        string(created.OwnerApprovalState),
-				"side_effect_class":     string(created.SideEffectClass),
-			}, now); err != nil {
-			return err
-		}
-		if created.OwnerApprovalState == task.OwnerApprovalPending {
-			req, err := createApprovalTx(tx, ApprovalKindTaskSensitive, created.ID,
-				created.ID, "", created.SensitiveActions,
-				created.ClassificationReason, params.Actor, now)
-			if err != nil {
-				return err
-			}
-			created.OwnerApprovalID = req.ID
-			if err := updateTaskTx(tx, created, now); err != nil {
-				return err
-			}
-		}
-		return nil
+		var err error
+		created, err = createTaskTx(tx, params, now)
+		return err
 	})
 	return created, err
+}
+
+// createTaskTx is CreateTask's transaction body, shared with
+// project step activation (Task 11): the step task record and the
+// step's started mark commit together, so a crash cannot leave a
+// started step with no task or a task nobody recorded. params must
+// already be validated (CreateTask) or built from a validated
+// project step spec.
+func createTaskTx(tx *sql.Tx, params CreateTaskParams, now time.Time) (Task, error) {
+	actions := params.SensitiveActions
+	if _, exists, err := getTaskTx(tx, params.ID); err != nil {
+		return Task{}, err
+	} else if exists {
+		return Task{}, &rejection{fmt.Errorf("%w: %s", ErrTaskExists, params.ID)}
+	}
+	created := Task{
+		ID: params.ID, Title: params.Title, Mode: params.Mode,
+		Sensitivity: params.Sensitivity, SideEffectClass: params.SideEffectClass,
+		ClassificationReason: params.ClassificationReason,
+		SensitiveActions:     actions,
+		OwnerApprovalState:   task.OwnerApprovalNotRequired,
+		PlanRevision:         1,
+		Candidates:           params.Candidates, AssignPayload: params.AssignPayload,
+		Deadline: params.Deadline, CreatedAt: now.UTC(), UpdatedAt: now.UTC(),
+	}
+	switch params.Mode {
+	case task.ModeNamed:
+		if _, err := eligibleMemberTx(tx, params.Assignee, params.Sensitivity, true); err != nil {
+			return Task{}, &rejection{err}
+		}
+		created.State = TaskAssigned
+		created.Assignee = params.Assignee
+		created.Attempt = 1
+		assignedAt := now.UTC()
+		created.AssignedAt = &assignedAt
+	case task.ModeAvailable:
+		for _, candidate := range params.Candidates {
+			if _, err := eligibleMemberTx(tx, candidate, params.Sensitivity, false); err != nil {
+				return Task{}, &rejection{err}
+			}
+		}
+		created.State = TaskAvailable
+	}
+	if created.Sensitivity == task.SensitivitySensitive {
+		created.PausedFrom = created.State
+		created.State = TaskAwaitingOwnerApproval
+		created.OwnerApprovalState = task.OwnerApprovalPending
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO tasks (`+taskColumns+`)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		created.ID, created.Title, created.Mode, created.Sensitivity,
+		created.SideEffectClass, created.State, created.Assignee,
+		marshalNames(created.Candidates), marshalNames(created.Excluded),
+		marshalNames(created.PastAssignees), created.Attempt,
+		created.AssignPayload, timePtrNanos(created.Deadline),
+		nanos(created.CreatedAt), nanos(created.UpdatedAt),
+		timePtrNanos(created.AssignedAt), nil, nil, nil, "", "", "", "", "", 0,
+		created.ClassificationReason, marshalSensitiveActions(created.SensitiveActions),
+		string(created.OwnerApprovalState), "", string(created.PausedFrom),
+		"", "", "", created.PlanRevision); err != nil {
+		return Task{}, err
+	}
+	if _, err := appendAuditTx(tx, params.Actor, "task.created", created.ID,
+		map[string]any{
+			"mode": string(created.Mode), "assignee": created.Assignee,
+			"candidates":            len(created.Candidates),
+			"sensitivity":           string(created.Sensitivity),
+			"classification_reason": created.ClassificationReason,
+			"sensitive_actions":     sensitiveActionNames(created.SensitiveActions),
+			"owner_approval":        string(created.OwnerApprovalState),
+			"side_effect_class":     string(created.SideEffectClass),
+		}, now); err != nil {
+		return Task{}, err
+	}
+	if created.OwnerApprovalState == task.OwnerApprovalPending {
+		req, err := createApprovalTx(tx, ApprovalKindTaskSensitive, created.ID,
+			created.ID, "", created.SensitiveActions,
+			created.ClassificationReason, params.Actor, now)
+		if err != nil {
+			return Task{}, err
+		}
+		created.OwnerApprovalID = req.ID
+		if err := updateTaskTx(tx, created, now); err != nil {
+			return Task{}, err
+		}
+	}
+	return created, nil
 }
 
 // TaskOutcome reports what one lifecycle envelope did. Refusal and

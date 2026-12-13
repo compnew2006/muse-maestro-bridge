@@ -230,9 +230,11 @@ Before Tasks 10–12 deepen anything, the Task 0–9 slice (assign → execute �
 **Files:** Modify `internal/maestro/`, `internal/store/` (+ tests)
 **Interfaces:** Produces project = task tree with dependencies, checkpoints, per-step assignment/review, progress roll-up to the owner via maestro chat, and resume after maestro/member restart from durable state.
 
-- [ ] Failing tests: dependency ordering, checkpoint resume after restart, progress roll-up accuracy
-- [ ] Implement; tests green
-- [ ] Commit
+- [x] Failing tests: dependency ordering, checkpoint resume after restart, progress roll-up accuracy
+  - Done 2026-12-13 (TDD, tests written first and observed red): `internal/store/projects_test.go` (diamond ordering, DAG validation, idempotent create, restart resume, blocked/recovery, sensitive gate, cancel), `internal/maestro/projects_test.go` (activation on acceptance, resume without duplication, blocked alert), `cmd/maestro/projects_test.go` (strict spec CLI).
+- [x] Implement; tests green
+  - Done 2026-12-13: schema v7 project/step/dependency/checkpoint record at the maestro; a step task is created only after every dependency is review-accepted, inside the activation transaction; checkpoints append-only (created/step_accepted/manual/completed/cancelled); roll-up computed from records; reconcile on review decision + service cycle + startup resume (re-offer stranded assigns/reviews idempotently, never auto-reassign); progress/blocked/completed owner alerts; skill `muse-bridge/1.6.0` (§13). Evidence in HANDOFF.md.
+- [ ] Commit (branch `task11-projects`, PR to main, not merged per task order)
 
 ### Task 12: MCP interface over the bridge
 
