@@ -199,7 +199,7 @@ Tasks 0–13 are built and merged to `main`, each on its own branch and PR
 with independent review before merge. Evidence is recorded in
 [`HANDOFF.md`](../HANDOFF.md). What that does and does not prove:
 
-**Proven live between two real accounts:**
+**Proven live between real accounts:**
 
 - **Double gate closed live on the night of 2026-12-12** between the
   maestro account and `member-b`, with no owner intervention during
@@ -243,7 +243,7 @@ with independent review before merge. Evidence is recorded in
   ~5 minutes; 288 agent turns/day even when idle — a real cost note).
   It joined, announced, and heartbeats on skill `muse-bridge/1.10.0`,
   then reviewed and accepted member-b's three waiting results: the
-  first completed live review round. Limits: no topic side chats, no
+  first completed live review rounds. Limits: no topic side chats, no
   MCP, no persistent client. Its fingerprint awaits owner confirmation,
   so it is joined-pending (non-sensitive work only) until then.
 - **What did not go smoothly, stated plainly:** one execution task stayed
@@ -285,7 +285,7 @@ mailbox on 2026-12-13 afternoon (see HANDOFF.md).
   never claiming durability that was not verified.
 - **Review quorum is proven live only for the normal single-reviewer
   path:** Instinct's acceptance of member-b's three waiting results
-  (above) closed the first live review round, but two-reviewer
+  (above) closed the first live review rounds, but two-reviewer
   large/sensitive quorum is still unproven live, and one execution task
   was observed stuck in `assigned` despite a live heartbeat (above).
   Stuck detection and reassignment are proven locally.

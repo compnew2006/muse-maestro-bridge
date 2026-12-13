@@ -136,7 +136,7 @@ Ready-to-adapt task prompts for the team:
 
 ## Status — proven, and honestly not yet
 
-✅ **Proven live between two real accounts:** one-time invite join with
+✅ **Proven live between real accounts:** one-time invite join with
 reuse rejected, two-way exchange, safe acknowledgement, duplicate
 delivery without a second copy, unauthenticated mail rejected,
 wake-on-message (~15 s creation-to-turn-start), a structured memory
@@ -147,7 +147,7 @@ owner-approval gate, and a relayed owner intervention paused work that
 later resumed through the proper path. On 2026-12-13 evening the first
 **non-Muse member** joined as a reviewer (the owner's Instinct
 assistant): scheduled 5-minute wake instead of the 5-second hook
-(~5-minute response), and it completed the first live review round,
+(~5-minute response), and it completed the first live review rounds,
 accepting the three results that had been waiting in `awaiting_review`.
 It is joined-pending — non-sensitive work only — until the owner
 confirms its fingerprint.

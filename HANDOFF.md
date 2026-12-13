@@ -13,7 +13,7 @@
   ~5 minutes. It joined, announced, and heartbeats on skill
   `muse-bridge/1.10.0`, then reviewed member-b's three results that had
   been sitting in `awaiting_review` and accepted them — the first
-  completed live review round, unblocking the quorum gap recorded
+  completed live review rounds, unblocking the quorum gap recorded
   below. Honest limits: no topic side chats (`chat.open`), no MCP, no
   persistent client process. Its fingerprint still awaits owner
   confirmation, so it is **joined-pending: non-sensitive work only**
@@ -120,9 +120,10 @@
   installed officially from the client install prompt, joined the bridge
   protocol, and its fingerprint was confirmed by the owner from member-b's
   own chat. Memory, research, and code-review tasks were then executed by
-  member-b and their results arrived back at the maestro — but they are
-  sitting in `awaiting_review`, not accepted, because no qualified
-  reviewer was available to complete the review quorum. One execution task
+  member-b and their results arrived back at the maestro — but they sat
+  in `awaiting_review`, not accepted, because no qualified reviewer was
+  available to complete the review quorum, until Instinct accepted them
+  that evening (entry above). One execution task
   stayed stuck in `assigned` despite a continuing heartbeat, up to the time
   of the report. A sensitive task stopped at the owner-approval gate and a
   simulation of executing it anyway was refused. A relayed owner
