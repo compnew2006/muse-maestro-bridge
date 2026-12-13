@@ -80,6 +80,9 @@ func (s *Service) DecideOwnerApproval(ctx context.Context, approvalID string, ap
 		s.notifyMember(ctx, t.Assignee, "owner_rejected", t.ID, detail,
 			"task-notice:owner-rejected:"+approvalID)
 	}
+	// A rejected gate cancels the step task: its project
+	// dependents block visibly instead of waiting in silence.
+	s.reconcileProjectForTask(ctx, t.ID)
 	return req, t, nil
 }
 
@@ -260,6 +263,7 @@ func (s *Service) afterOwnerOutcome(ctx context.Context, env protocol.Envelope, 
 				s.cfg.Logger.Warn("review dispatch after direct intervention", "task", t.ID, "error", err)
 			}
 		case store.TaskCancelled:
+			s.reconcileProjectForTask(ctx, t.ID)
 			if t.Assignee != "" && t.Assignee != env.From {
 				s.notifyMember(ctx, t.Assignee, "owner_cancelled", t.ID,
 					fmt.Sprintf("task %s was cancelled by direct owner intervention; stop work on it", t.ID),

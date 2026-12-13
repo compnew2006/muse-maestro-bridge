@@ -269,6 +269,11 @@ func (s *Service) afterReviewDecision(ctx context.Context, t store.Task, round s
 				t.ID),
 			fmt.Sprintf("task-notice:escalated:%s:%d", t.ID, round.Round))
 	}
+	// A decided round may accept a project step (releasing its
+	// dependents) or reject it (blocking them visibly).
+	if round.State != store.ReviewOpen {
+		s.reconcileProjectForTask(ctx, t.ID)
+	}
 }
 
 // acceptedSummary is the owner-facing delivery: what won, who

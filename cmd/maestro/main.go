@@ -83,6 +83,12 @@ const usage = `usage: maestro <command> [flags]
   file-accept   make a version canonical (conflict accept = resolution)
   file-reject   close a non-canonical version (reason recorded)
   file-send     distribute a version (default canonical) to a member
+  project-create  create a long multi-step project from a strict JSON spec
+  projects        list projects with progress roll-up
+  project-show    one project: steps, checkpoints, roll-up
+  project-resume  crash/absence recovery: reconcile + re-offer stranded work
+  project-checkpoint  record a manual progress checkpoint
+  project-cancel  cancel a project (reason recorded; pending steps never start)
 
 common flags: --db (env MAESTRO_DB), --identity (env MAESTRO_IDENTITY),
 --mailbox-url (env MAESTRO_MAILBOX_URL); token env MAESTRO_MAILBOX_TOKEN.
@@ -124,7 +130,11 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"poll":            c.cmdPoll, "serve": c.cmdServe,
 		"file-list": c.cmdFileList, "file-show": c.cmdFileShow,
 		"file-accept": c.cmdFileDecide(true), "file-reject": c.cmdFileDecide(false),
-		"file-send": c.cmdFileSend,
+		"file-send":      c.cmdFileSend,
+		"project-create": c.cmdProjectCreate, "projects": c.cmdProjects,
+		"project-show": c.cmdProjectShow, "project-resume": c.cmdProjectResume,
+		"project-checkpoint": c.cmdProjectCheckpoint,
+		"project-cancel":     c.cmdProjectCancel,
 	}
 	fn, ok := commands[args[0]]
 	if !ok {

@@ -46,7 +46,7 @@ import (
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 6
+const schemaVersion = 7
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -410,6 +410,72 @@ func (s *Store) migrate() error {
 		`CREATE TRIGGER IF NOT EXISTS artifacts_no_delete
 			BEFORE DELETE ON artifacts
 			BEGIN SELECT RAISE(ABORT, 'artifact registry is append-only'); END`,
+		// Projects (Task 11): a durable DAG of steps. The step spec
+		// (brief, assignee/candidates, dependencies) rests here so
+		// resume after a maestro crash needs no one's memory; a
+		// step's lifecycle task is created only when every
+		// dependency is review-accepted, in the same transaction
+		// that marks the step started. Checkpoints are the
+		// append-only progress record. History like tasks: never
+		// retention-deleted.
+		`CREATE TABLE IF NOT EXISTS projects (
+			project_id TEXT PRIMARY KEY,
+			title TEXT NOT NULL,
+			goal TEXT NOT NULL,
+			state TEXT NOT NULL,
+			spec_hash TEXT NOT NULL,
+			created_by TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			completed_at INTEGER,
+			cancelled_reason TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS project_steps (
+			project_id TEXT NOT NULL,
+			step_id TEXT NOT NULL,
+			position INTEGER NOT NULL,
+			title TEXT NOT NULL,
+			member TEXT NOT NULL DEFAULT '',
+			candidates TEXT NOT NULL DEFAULT '[]',
+			assign_payload BLOB NOT NULL,
+			task_id TEXT NOT NULL UNIQUE,
+			state TEXT NOT NULL,
+			started_at INTEGER,
+			accepted_at INTEGER,
+			PRIMARY KEY (project_id, step_id))`,
+		`CREATE TABLE IF NOT EXISTS project_step_deps (
+			project_id TEXT NOT NULL,
+			step_id TEXT NOT NULL,
+			depends_on_step_id TEXT NOT NULL,
+			PRIMARY KEY (project_id, step_id, depends_on_step_id))`,
+		`CREATE TABLE IF NOT EXISTS project_checkpoints (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			project_id TEXT NOT NULL,
+			seq INTEGER NOT NULL,
+			kind TEXT NOT NULL,
+			step_id TEXT NOT NULL DEFAULT '',
+			accepted_count INTEGER NOT NULL,
+			total_count INTEGER NOT NULL,
+			detail TEXT NOT NULL DEFAULT '',
+			actor TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			UNIQUE (project_id, seq))`,
+		`CREATE INDEX IF NOT EXISTS project_checkpoints_project
+			ON project_checkpoints (project_id, seq)`,
+		`CREATE TRIGGER IF NOT EXISTS projects_no_delete
+			BEFORE DELETE ON projects
+			BEGIN SELECT RAISE(ABORT, 'project record is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS project_steps_no_delete
+			BEFORE DELETE ON project_steps
+			BEGIN SELECT RAISE(ABORT, 'project step record is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS project_step_deps_no_delete
+			BEFORE DELETE ON project_step_deps
+			BEGIN SELECT RAISE(ABORT, 'project dependency record is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS project_checkpoints_no_update
+			BEFORE UPDATE ON project_checkpoints
+			BEGIN SELECT RAISE(ABORT, 'project checkpoints are append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS project_checkpoints_no_delete
+			BEFORE DELETE ON project_checkpoints
+			BEGIN SELECT RAISE(ABORT, 'project checkpoints are append-only'); END`,
 	}
 	for _, stmt := range statements {
 		if _, err := s.db.Exec(stmt); err != nil {

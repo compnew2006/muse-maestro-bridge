@@ -318,6 +318,7 @@ func (s *Service) ReassignTask(ctx context.Context, taskID, member, reason strin
 			fmt.Sprintf("task-notice:reassign:%s:%d", taskID, updated.Attempt))
 	}
 	_, _ = s.store.ClearAlerts("task_stuck", before.Assignee, s.now())
+	s.reconcileProjectForTask(ctx, taskID)
 	return updated, nil
 }
 
@@ -344,6 +345,7 @@ func (s *Service) ResolveOutcome(taskID string, resolution store.OutcomeResoluti
 	if updated.State == store.TaskAwaitingOwnerApproval {
 		s.alertApprovalNeeded(context.Background(), updated)
 	}
+	s.reconcileProjectForTask(context.Background(), taskID)
 	return updated, nil
 }
 
@@ -358,6 +360,7 @@ func (s *Service) CancelTask(ctx context.Context, taskID, reason string) (store.
 			fmt.Sprintf("task %s was cancelled (%s); stop work on it", taskID, reason),
 			fmt.Sprintf("task-notice:cancel:%s:%d", taskID, updated.Attempt))
 	}
+	s.reconcileProjectForTask(ctx, taskID)
 	return updated, nil
 }
 
