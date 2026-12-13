@@ -75,7 +75,7 @@ func TestAllSpecMessageTypesAreValid(t *testing.T) {
 		MessageTaskAssign, MessageTaskAccept, MessageTaskProgress, MessageTaskResult,
 		MessageReviewRequest, MessageReviewVerdict, MessageMemoryAsk, MessageMemoryAnswer,
 		MessageMemoryRefuse, MessageEscalate, MessageOwnerOverride, MessageMemberAnnounce,
-		MessageHeartbeat,
+		MessageHeartbeat, MessageFileManifest, MessageFileChunk, MessageFileRequest,
 	}
 	if len(AllMessageTypes()) != len(want) {
 		t.Fatalf("AllMessageTypes len = %d, want %d", len(AllMessageTypes()), len(want))

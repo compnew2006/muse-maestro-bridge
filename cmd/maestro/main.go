@@ -78,6 +78,11 @@ const usage = `usage: maestro <command> [flags]
   health        check the mailbox relay
   poll          one mailbox poll + forward + alert check
   serve         run the service loop until interrupted
+  file-list     artifact registry + version history (canonical home)
+  file-show     one artifact + versions
+  file-accept   make a version canonical (conflict accept = resolution)
+  file-reject   close a non-canonical version (reason recorded)
+  file-send     distribute a version (default canonical) to a member
 
 common flags: --db (env MAESTRO_DB), --identity (env MAESTRO_IDENTITY),
 --mailbox-url (env MAESTRO_MAILBOX_URL); token env MAESTRO_MAILBOX_TOKEN.
@@ -117,6 +122,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"join-mailbox": c.cmdJoinMailbox, "health": c.cmdHealth,
 		"public-identity": c.cmdPublicIdentity,
 		"poll":            c.cmdPoll, "serve": c.cmdServe,
+		"file-list": c.cmdFileList, "file-show": c.cmdFileShow,
+		"file-accept": c.cmdFileDecide(true), "file-reject": c.cmdFileDecide(false),
+		"file-send": c.cmdFileSend,
 	}
 	fn, ok := commands[args[0]]
 	if !ok {

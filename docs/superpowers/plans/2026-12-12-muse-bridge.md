@@ -218,11 +218,11 @@ Before Tasks 10–12 deepen anything, the Task 0–9 slice (assign → execute �
 
 **Blocked by:** Task 7
 **Files:** Create `internal/files/` (+ tests)
-**Interfaces:** Produces artifact transfer through the bridge with size limits, versioning, and a canonical accepted copy; conflicting edits by two members surface as a conflict, never silent overwrite. **Decision gate:** owner confirms transfer-vs-reference, max size, and where the canonical copy lives before this task starts.
+**Interfaces:** Produces artifact transfer through the bridge with size limits, versioning, and a canonical accepted copy; conflicting edits by two members surface as a conflict, never silent overwrite. **Decision gate:** ~~owner confirms transfer-vs-reference, max size, and where the canonical copy lives before this task starts~~ — closed by owner delegation 2026-12-13: hybrid transfer ≤2MiB / reference above, canonical home at the maestro (skill §12, HANDOFF Task 10).
 
-- [ ] Failing tests: transfer integrity (hash), version history, conflict detection, oversize rejection
-- [ ] Implement; tests green
-- [ ] Commit
+- [x] Failing tests: transfer integrity (hash), version history, conflict detection, oversize rejection
+- [x] Implement; tests green
+- [ ] Commit (branch `task10-files`, PR to main, not merged per task order)
 
 ### Task 11: Long multi-step projects
 
@@ -259,6 +259,6 @@ Before Tasks 10–12 deepen anything, the Task 0–9 slice (assign → execute �
 
 1. ~~Sensitive-action list + who classifies sensitivity (at Task 1B, before protocol work)~~ — decided: owner approved the ADR-0006 list as written, 2026-12-12 23:39.
 2. Memory exclusions and audit retention (before Task 6 hardens).
-3. Files: transfer vs reference, max size, canonical copy home (before Task 10).
+3. ~~Files: transfer vs reference, max size, canonical copy home (before Task 10)~~ — delegated by the owner 2026-12-13; decided hybrid ≤2MiB transfer / reference above, canonical at the maestro (skill §12).
 4. Which account is maestro / workers / reviewers, and member names (before Task 13; two accounts suffice until then).
 5. Operating hours and load/cost limits (before the thin slice runs unattended; enforced from Task 4).

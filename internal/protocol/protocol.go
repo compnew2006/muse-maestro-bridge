@@ -77,13 +77,20 @@ const (
 	MessageOwnerOverride  MessageType = "owner.override"
 	MessageMemberAnnounce MessageType = "member.announce"
 	MessageHeartbeat      MessageType = "heartbeat"
+	// File transfer (Task 10): a manifest declares an artifact
+	// version, chunks carry its bytes sealed to the recipient, and
+	// a request asks the maestro for the canonical (or a named)
+	// version. Shapes and limits live in internal/files.
+	MessageFileManifest MessageType = "file.manifest"
+	MessageFileChunk    MessageType = "file.chunk"
+	MessageFileRequest  MessageType = "file.request"
 )
 
 var allMessageTypes = []MessageType{
 	MessageTaskAssign, MessageTaskAccept, MessageTaskProgress, MessageTaskResult,
 	MessageReviewRequest, MessageReviewVerdict, MessageMemoryAsk, MessageMemoryAnswer,
 	MessageMemoryRefuse, MessageEscalate, MessageOwnerOverride, MessageMemberAnnounce,
-	MessageHeartbeat,
+	MessageHeartbeat, MessageFileManifest, MessageFileChunk, MessageFileRequest,
 }
 
 // AllMessageTypes returns every valid message type.
