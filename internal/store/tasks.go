@@ -833,7 +833,13 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 				auditKind = "task.result_returned"
 				refusalCode = string(code)
 				outcome.ErrorCode = code
-				outcome.ErrorDetail = detail
+				// Cap at the record boundary too: this detail
+				// rides the false_commits row, the audit record
+				// (4096-byte cap), the member notice, and the
+				// alert, so an oversized echo must never roll
+				// back the accept transaction (VerifyResult
+				// already caps; this keeps the invariant local).
+				outcome.ErrorDetail = task.CapGateDetail(detail)
 				outcome.ContextHandle = contract.ContextHandle
 				if t.State == TaskStuck {
 					t.State = t.StuckFrom

@@ -152,6 +152,57 @@ func TestVerifyResultGate(t *testing.T) {
 	}
 }
 
+// Gate detail stays bounded whatever the member sent: an
+// invalid handle/kind/code longer than the 4096-byte audit cap
+// is echoed truncated (prefix + true length), and an honest
+// error's free-text detail is capped too, so the return can
+// always be logged, audited, and notified instead of rolling
+// back the accept transaction.
+func TestVerifyResultDetailBoundedForOversizedValues(t *testing.T) {
+	contract, _ := FillContract(nil, "task-1")
+	oversized := strings.Repeat("x", 5000)
+	cases := []struct {
+		name   string
+		result Result
+		code   ErrorCode
+	}{
+		{"oversized handle", Result{ContextHandle: oversized,
+			Verification: []VerificationEvidence{
+				{Kind: EvidenceExecutionReceipt, Detail: "ran"}}},
+			ErrCodeContextMismatch},
+		{"oversized kind", Result{ContextHandle: contract.ContextHandle,
+			Verification: []VerificationEvidence{
+				{Kind: EvidenceKind(oversized), Detail: "trust"}}},
+			ErrCodeInvalidEvidence},
+		{"oversized error code", Result{ContextHandle: contract.ContextHandle,
+			Error: &StructuredError{Code: ErrorCode(oversized), Detail: "broke"}},
+			ErrCodeInvalidEvidence},
+		// Escape-heavy honest detail: 1000 bytes of "<" would
+		// JSON-escape to 6000 in the audit record uncapped.
+		{"honest escape-heavy detail", Result{
+			ContextHandle: contract.ContextHandle,
+			Error: &StructuredError{Code: ErrCodeExecutionFailed,
+				Detail: strings.Repeat("<", MaxReasonBytes)}},
+			ErrCodeHonestError},
+	}
+	for _, tc := range cases {
+		code, detail, ok := VerifyResult(contract, tc.result)
+		if ok || code != tc.code {
+			t.Fatalf("%s: code=%s ok=%v, want %s", tc.name, code, ok, tc.code)
+		}
+		if len(detail) > MaxGateDetailBytes ||
+			strings.Contains(detail, oversized) {
+			t.Fatalf("%s: detail %d bytes, want <= %d without the oversized value",
+				tc.name, len(detail), MaxGateDetailBytes)
+		}
+	}
+	// The truncated echo still diagnoses: prefix and true length.
+	_, detail, _ := VerifyResult(contract, cases[0].result)
+	if !strings.Contains(detail, "5000 bytes total, truncated") {
+		t.Fatalf("handle detail %q lacks truncation marker", detail)
+	}
+}
+
 func TestStructuredCodesInPayloads(t *testing.T) {
 	// Result with honest structured error parses; unknown code refuses.
 	if _, err := ParseResult([]byte(

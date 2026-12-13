@@ -31,7 +31,64 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
+
+// Gate-detail bounds. A gate return's detail is echoed into the
+// false-commit log, the audit record (4096-byte detail cap), the
+// member notice, and alerts, so it must stay bounded no matter
+// what the member sent: the offending value in a validate/gate
+// message is truncated to a short echo (truncateEcho), and the
+// finished detail is capped outright (CapGateDetail). 512 bytes
+// keeps even a worst-case JSON-escaped detail (6x expansion for
+// control or <>& characters in an honest error's free text)
+// inside the audit cap alongside the record's other fields. An
+// unbounded echo of a >4KB invalid handle/kind/code previously
+// overflowed the audit cap and rolled back the accept
+// transaction, leaving no disposition, notice, or log row.
+const (
+	maxEchoBytes       = 128
+	MaxGateDetailBytes = 512
+)
+
+// truncateEcho bounds a member-supplied value echoed in a
+// validate/gate message: a short prefix for diagnosis plus the
+// true length, never the whole unbounded string.
+func truncateEcho(value string) string {
+	if len(value) <= maxEchoBytes {
+		return value
+	}
+	return truncateBytes(value, maxEchoBytes,
+		fmt.Sprintf("…[%d bytes total, truncated]", len(value)))
+}
+
+// CapGateDetail caps a gate return's detail at
+// MaxGateDetailBytes, marker included, so the log, audit,
+// notice, and alert that carry it cannot overflow their caps.
+// The store applies it again at the record boundary, so no
+// future detail source can reintroduce the overflow.
+func CapGateDetail(detail string) string {
+	if len(detail) <= MaxGateDetailBytes {
+		return detail
+	}
+	return truncateBytes(detail, MaxGateDetailBytes, "…[truncated]")
+}
+
+// truncateBytes cuts value so value+marker fits max bytes,
+// backing off to a rune boundary so valid UTF-8 stays valid.
+func truncateBytes(value string, max int, marker string) string {
+	cut := max - len(marker)
+	if cut < 0 {
+		cut = 0
+	}
+	if cut > len(value) {
+		cut = len(value)
+	}
+	for cut > 0 && cut < len(value) && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + marker
+}
 
 // ErrorCode is a structured failure signal. The set is closed
 // and categorised: each field that carries a code accepts only
@@ -168,7 +225,7 @@ func (e *StructuredError) Validate() error {
 		return nil
 	}
 	if !e.Code.IsResultErrorCode() {
-		return fmt.Errorf("task: error code %q is not a result error code", e.Code)
+		return fmt.Errorf("task: error code %q is not a result error code", truncateEcho(string(e.Code)))
 	}
 	return optionalText("error detail", e.Detail, MaxReasonBytes)
 }
@@ -212,7 +269,7 @@ var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func (v VerificationEvidence) Validate() error {
 	if !v.Kind.Valid() {
-		return fmt.Errorf("task: unknown verification evidence kind %q", v.Kind)
+		return fmt.Errorf("task: unknown verification evidence kind %q", truncateEcho(string(v.Kind)))
 	}
 	if err := requireText("verification detail", v.Detail, MaxReasonBytes); err != nil {
 		return err
@@ -285,7 +342,7 @@ func (c Contract) Normalize() (Contract, error) {
 	if !contextHandlePattern.MatchString(c.ContextHandle) {
 		return Contract{}, fmt.Errorf(
 			"task: contract context_handle %q must match [A-Za-z0-9][A-Za-z0-9._:/-]{2,127}",
-			c.ContextHandle)
+			truncateEcho(c.ContextHandle))
 	}
 	var err error
 	if c.FileScope, err = normalizeContractList("file_scope", c.FileScope); err != nil {
@@ -315,7 +372,7 @@ func (c Contract) Normalize() (Contract, error) {
 	kinds := []EvidenceKind{}
 	for _, kind := range c.RequiredEvidence {
 		if !kind.Valid() {
-			return Contract{}, fmt.Errorf("task: unknown required evidence kind %q", kind)
+			return Contract{}, fmt.Errorf("task: unknown required evidence kind %q", truncateEcho(string(kind)))
 		}
 		if !seen[kind] {
 			seen[kind] = true
@@ -418,8 +475,16 @@ func EffectiveContract(assign Assign, taskID string) Contract {
 // error code reaches this gate inside the accept transaction and
 // returns as returned_unverified — notified and logged — instead
 // of being parse-rejected pre-auth with no record. A malformed
-// handle simply does not match the contract handle.
+// handle simply does not match the contract handle. The detail
+// is capped (CapGateDetail) whatever path produced it, so an
+// oversized invalid value can never overflow the audit record
+// and roll back the return it was meant to explain.
 func VerifyResult(contract Contract, result Result) (code ErrorCode, detail string, ok bool) {
+	code, detail, ok = verifyResult(contract, result)
+	return code, CapGateDetail(detail), ok
+}
+
+func verifyResult(contract Contract, result Result) (code ErrorCode, detail string, ok bool) {
 	if result.Error != nil {
 		if err := result.Error.Validate(); err != nil {
 			return ErrCodeInvalidEvidence, err.Error(), false
@@ -433,7 +498,7 @@ func VerifyResult(contract Contract, result Result) (code ErrorCode, detail stri
 	if result.ContextHandle != contract.ContextHandle {
 		return ErrCodeContextMismatch, fmt.Sprintf(
 			"result context_handle %q does not match contract context_handle %q",
-			result.ContextHandle, contract.ContextHandle), false
+			truncateEcho(result.ContextHandle), contract.ContextHandle), false
 	}
 	if len(result.Verification) > MaxContractListEntries {
 		return ErrCodeInvalidEvidence, fmt.Sprintf(
@@ -461,7 +526,7 @@ func VerifyResult(contract Contract, result Result) (code ErrorCode, detail stri
 			if !bound {
 				return ErrCodeInvalidEvidence, fmt.Sprintf(
 					"task: file_checksum evidence ref %q does not match any of the result's files",
-					evidence.Ref), false
+					truncateEcho(evidence.Ref)), false
 			}
 		}
 		present[evidence.Kind] = true

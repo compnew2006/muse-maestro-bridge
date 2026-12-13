@@ -478,7 +478,7 @@ func parseResult(payload []byte, lenientContract bool) (Result, error) {
 		// the maestro envelope path (ParseResultForGate).
 		if raw.ContextHandle != "" &&
 			!contextHandlePattern.MatchString(raw.ContextHandle) {
-			return Result{}, fmt.Errorf("task: context_handle %q is malformed", raw.ContextHandle)
+			return Result{}, fmt.Errorf("task: context_handle %q is malformed", truncateEcho(raw.ContextHandle))
 		}
 		if len(raw.Verification) > MaxContractListEntries {
 			return Result{}, fmt.Errorf("task: verification has %d entries, cap is %d",

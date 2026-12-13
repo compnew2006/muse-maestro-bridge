@@ -246,6 +246,98 @@ func TestInvalidContractFieldsReturnThroughGateOnEnvelopePath(t *testing.T) {
 	}
 }
 
+// Regression (contract-layer review B1, residual): an invalid
+// contract field longer than the 4096-byte audit-detail cap must
+// still return through the gate on the sealed-envelope path. The
+// gate detail echoes the offending value, so an unbounded echo
+// overflowed encodeDetail, rolled back the accept transaction,
+// and left no disposition, notice, or false-commit row. The echo
+// is truncated instead: each oversized handle/kind/code returns
+// as returned_unverified, the member is notified, and the log
+// row carries a bounded detail.
+func TestOversizedInvalidContractFieldsReturnThroughGate(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	ctx := context.Background()
+	if _, err := f.svc.AssignTask(ctx, assignParams("task-1", "worker-a",
+		task.SideEffectRepeatable)); err != nil {
+		t.Fatal(err)
+	}
+	f.now = t0.Add(time.Minute)
+	f.submitFrom(t, f.worker, "env-accept-1", protocol.MessageTaskAccept,
+		"task-1", []byte(`{"accepted":true,"plan_revision":1}`))
+
+	oversized := func(ch string) string { return strings.Repeat(ch, 5000) }
+	cases := []struct {
+		name    string
+		payload string
+		code    task.ErrorCode
+		echo    string
+	}{
+		{"oversized handle", `{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1,` +
+			`"context_handle":"` + oversized("h") + `",` +
+			`"verification":[{"kind":"execution_receipt","detail":"ran it"}]}`,
+			task.ErrCodeContextMismatch, oversized("h")},
+		{"oversized kind", `{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1,` +
+			`"context_handle":"ctx-task-1",` +
+			`"verification":[{"kind":"` + oversized("k") + `","detail":"trust me"}]}`,
+			task.ErrCodeInvalidEvidence, oversized("k")},
+		{"oversized error code", `{"outcome":"failed","evidence":"e","open_risks":[],"plan_revision":1,` +
+			`"context_handle":"ctx-task-1","error":{"code":"` + oversized("c") + `","detail":"broke"}}`,
+			task.ErrCodeInvalidEvidence, oversized("c")},
+	}
+	for i, tc := range cases {
+		f.now = t0.Add(time.Duration(10+i) * time.Minute)
+		inboxBefore := f.mailbox.inboxCount("worker-a")
+		result := f.submitFrom(t, f.worker, "env-huge-"+string(rune('a'+i)),
+			protocol.MessageTaskResult, "task-1", []byte(tc.payload))
+		if result.TaskOutcome == nil ||
+			result.TaskOutcome.Disposition != store.ResultReturnedUnverified ||
+			result.TaskOutcome.ErrorCode != tc.code {
+			t.Fatalf("%s: outcome = %+v, want returned_unverified/%s",
+				tc.name, result.TaskOutcome, tc.code)
+		}
+		if detail := result.TaskOutcome.ErrorDetail; len(detail) > 512 ||
+			strings.Contains(detail, tc.echo) {
+			t.Fatalf("%s: gate detail %d bytes echoes the oversized value unbounded",
+				tc.name, len(detail))
+		}
+		if n := f.mailbox.inboxCount("worker-a"); n != inboxBefore+1 {
+			t.Fatalf("%s: worker inbox = %d, want %d (return notice with code)",
+				tc.name, n, inboxBefore+1)
+		}
+		got, _, _ := f.st.GetTask("task-1")
+		if got.State != store.TaskRunning {
+			t.Fatalf("%s: task state = %s, want running", tc.name, got.State)
+		}
+	}
+	if n, err := f.svc.CountFalseCommits("task-1"); err != nil || n != len(cases) {
+		t.Fatalf("false commits = %d err=%v, want %d", n, err, len(cases))
+	}
+	commits, err := f.svc.FalseCommits("task-1")
+	if err != nil || len(commits) != len(cases) {
+		t.Fatalf("log rows = %+v err=%v", commits, err)
+	}
+	for i, tc := range cases {
+		if commits[i].Code != tc.code || commits[i].Honest ||
+			len(commits[i].Detail) > 512 ||
+			strings.Contains(commits[i].Detail, tc.echo) {
+			t.Fatalf("log row %d (%s) = code %s detail %d bytes, want %s with bounded detail",
+				i, tc.name, commits[i].Code, len(commits[i].Detail), tc.code)
+		}
+	}
+	entries, err := f.st.AuditEntries(0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if len(entry.Detail) > 4096 {
+			t.Fatalf("audit %s detail %d bytes exceeds the 4096 cap",
+				entry.Kind, len(entry.Detail))
+		}
+	}
+}
+
 // Escalate codes (ADR-0008) travel into the TaskEvent and the
 // audit record for every owner-gate kind, not dropped at parse.
 func TestEscalateCodeCarriedIntoAudit(t *testing.T) {
