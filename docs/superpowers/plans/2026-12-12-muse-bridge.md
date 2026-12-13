@@ -242,9 +242,11 @@ Before Tasks 10–12 deepen anything, the Task 0–9 slice (assign → execute �
 **Files:** Create `internal/mcp/` (+ tests), connector doc
 **Interfaces:** Produces MCP tools an awake member agent calls (`send_task`, `ask_memory`, `submit_result`, `review_verdict`, `team_status`) via Muse's custom-connector path. MCP never wakes anyone; Task 4's client remains the notification path.
 
-- [ ] Failing tests: tool schemas, auth rejection, tool call produces the same envelope as the native path
-- [ ] Implement; verify `list-tools`/`call-tool` against a live maestro
-- [ ] Commit
+- [x] Failing tests: tool schemas, auth rejection, tool call produces the same envelope as the native path
+  - Done 2026-12-13 (TDD, tests written first and observed red): `internal/mcp/mcp_test.go` — exactly five tools with required fields and no sender/owner-approval field, HTTP bearer auth rejection (none/wrong/no-scheme 401, short token refuses startup), maestro send_task/ask_memory envelopes opened and parsed, sensitive assignment parks at the owner gate with no envelope, member submit_result/review_verdict dedup onto the native client.Send envelope under the same idempotency key, direction refusals both ways.
+- [x] Implement; verify `list-tools`/`call-tool` against a live maestro
+  - Done 2026-12-13: separate Go module `internal/mcp/` (official `modelcontextprotocol/go-sdk` v1.9.1 confined there; core module unchanged), `bridge-mcp` binary (stdio, or streamable HTTP loopback + bearer token), connector doc `internal/mcp/CONNECTOR.md`, skill `muse-bridge/1.7.0` §14. list-tools/call-tool verified in tests against the real maestro service and real member clients; the live two-account check stays with the owner. MCP never wakes anyone — no poll loop, no claim, no waiting for replies.
+- [ ] Commit (branch `task12-mcp`, PR to main, not merged per task order)
 
 ### Task 13: Hardening, updates, and full-team launch
 

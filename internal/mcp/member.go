@@ -1,0 +1,120 @@
+package bridgemcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"muse-maestro-bridge/internal/client"
+	"muse-maestro-bridge/internal/memory"
+	"muse-maestro-bridge/internal/protocol"
+	"muse-maestro-bridge/internal/task"
+)
+
+// MemberBridge adapts one member client. Every tool goes through
+// client.Send, so payload validation, direction rules, sealing,
+// durable queueing, and idempotency are the native path's own:
+// submit_result and review_verdict are addressed to the maestro by
+// construction (never reviewer-to-reviewer), ask_memory only to a
+// pinned peer, and send_task is refused because task.assign is
+// maestro-only.
+type MemberBridge struct {
+	client *client.Client
+}
+
+func NewMemberBridge(c *client.Client) *MemberBridge {
+	return &MemberBridge{client: c}
+}
+
+func (b *MemberBridge) SendTask(context.Context, SendTaskInput) (SendTaskOutput, error) {
+	return SendTaskOutput{}, fmt.Errorf("%w: send_task is maestro-only; members do not assign work", ErrForbidden)
+}
+
+func (b *MemberBridge) send(ctx context.Context, to string, typ protocol.MessageType,
+	taskID, scope string, payload []byte, idempotencyKey string) (EnvelopeOutput, error) {
+	result, err := b.client.Send(ctx, client.SendParams{
+		To: to, Type: typ, TaskID: taskID, Scope: protocol.Scope(scope),
+		Payload: payload, IdempotencyKey: idempotencyKey,
+	})
+	if err != nil {
+		return EnvelopeOutput{}, err
+	}
+	return EnvelopeOutput{
+		EnvelopeID: result.Envelope.ID, From: result.Envelope.From,
+		To: result.Envelope.To, Type: string(result.Envelope.Type),
+		TaskID: result.Envelope.TaskID, Sent: result.Sent,
+		Duplicate: result.Duplicate,
+		Note:      envelopeNote(result.Sent, result.Duplicate),
+	}, nil
+}
+
+func (b *MemberBridge) AskMemory(ctx context.Context, in AskMemoryInput) (EnvelopeOutput, error) {
+	scope, err := scopeOrDefault(in.Scope)
+	if err != nil {
+		return EnvelopeOutput{}, err
+	}
+	payload, err := json.Marshal(memory.Ask{
+		Question: in.Question, WhyNeeded: in.WhyNeeded, TaskID: in.TaskID,
+	})
+	if err != nil {
+		return EnvelopeOutput{}, err
+	}
+	return b.send(ctx, in.To, protocol.MessageMemoryAsk, in.TaskID, scope, payload, in.IdempotencyKey)
+}
+
+func (b *MemberBridge) SubmitResult(ctx context.Context, in SubmitResultInput) (EnvelopeOutput, error) {
+	payload, err := json.Marshal(task.Result{
+		Outcome: in.Outcome, Evidence: in.Evidence, Files: in.Files,
+		OpenRisks: in.OpenRisks, CitedInsights: in.CitedInsights,
+		PlanRevision: in.PlanRevision,
+	})
+	if err != nil {
+		return EnvelopeOutput{}, err
+	}
+	return b.send(ctx, b.client.MaestroName(), protocol.MessageTaskResult,
+		in.TaskID, "pairwise", payload, in.IdempotencyKey)
+}
+
+func (b *MemberBridge) ReviewVerdict(ctx context.Context, in ReviewVerdictInput) (EnvelopeOutput, error) {
+	payload, err := json.Marshal(task.ReviewVerdict{
+		Verdict: task.Verdict(in.Verdict), Reason: in.Reason,
+		Findings: in.Findings, ResultRef: in.ResultRef, Round: in.Round,
+		CitedInsights: in.CitedInsights,
+	})
+	if err != nil {
+		return EnvelopeOutput{}, err
+	}
+	return b.send(ctx, b.client.MaestroName(), protocol.MessageReviewVerdict,
+		in.TaskID, "pairwise", payload, in.IdempotencyKey)
+}
+
+func (b *MemberBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatusOutput, error) {
+	status, err := b.client.Status()
+	if err != nil {
+		return TeamStatusOutput{}, err
+	}
+	peers, err := b.client.Peers()
+	if err != nil {
+		return TeamStatusOutput{}, err
+	}
+	out := TeamStatusOutput{
+		Scope: "member", Self: status.Member, Role: string(status.Role),
+		Members: []MemberStatus{},
+		Queue: map[string]int{
+			"pending": status.Pending, "claimed": status.Claimed,
+			"refused": status.Refused, "rejected": status.Rejected,
+			"outbound_pending": status.OutboundPending,
+			"outbound_failed":  status.OutboundFailed,
+		},
+		Note: "Member scope: self, pinned peers, and own queue only; the roster and task record live at the maestro. " + noWake,
+	}
+	for _, peer := range peers {
+		out.Members = append(out.Members, MemberStatus{
+			// A pinned peer is not an owner-confirmation claim:
+			// confirmation lives on the maestro roster.
+			Name: peer.Identity.Member, Role: string(peer.Identity.Role),
+			Confirmed: false, Revoked: peer.Revoked,
+		})
+	}
+	return out, nil
+}
