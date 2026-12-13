@@ -46,7 +46,7 @@ func TestHardeningCLI(t *testing.T) {
 	}
 	manifestFile := filepath.Join(c.dir, "manifest.json")
 	c.mustRun("update-sign", "--update-key", keyPath, "--kind", "skill",
-		"--version", "muse-bridge/1.9.0", "--artifact", "SKILL.md="+skillFile,
+		"--version", "muse-bridge/1.10.0", "--artifact", "SKILL.md="+skillFile,
 		"--out", manifestFile)
 	out = c.mustRun("update-verify", "--update-public-file", pubFile,
 		"--update-fingerprint", fingerprint, "--manifest", manifestFile,

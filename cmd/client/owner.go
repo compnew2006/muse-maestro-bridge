@@ -43,6 +43,7 @@ func (c *cliEnv) cmdOwnerDirectReport(args []string) error {
 	detail := fs.String("detail", "", "what the owner ordered in your chat (recorded with you as reporter)")
 	narrowed := fs.String("narrowed-scope", "", "narrowed scope (narrow only)")
 	to := fs.String("to", "", "lower target normal|large (lower_sensitivity only)")
+	code := fs.String("code", "", "structured escalate code (result-error/blocker category; default blocked for action escalate)")
 	key := fs.String("idempotency-key", "", "retry-safe idempotency key")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -52,8 +53,8 @@ func (c *cliEnv) cmdOwnerDirectReport(args []string) error {
 		return err
 	}
 	defer cl.Close()
-	result, err := cl.ReportDirect(c.ctx, *taskID, task.DirectAction(*action),
-		*detail, *narrowed, task.Sensitivity(*to), *key)
+	result, err := cl.ReportDirectWithCode(c.ctx, *taskID, task.DirectAction(*action),
+		*detail, *narrowed, task.Sensitivity(*to), task.ErrorCode(*code), *key)
 	if err != nil {
 		return err
 	}
@@ -68,6 +69,7 @@ func (c *cliEnv) cmdOwnerApprovalRequest(args []string) error {
 	taskID := fs.String("task", "", "task id")
 	detail := fs.String("detail", "", "the sensitive action waiting (recorded)")
 	actions := fs.String("sensitive-actions", "", "comma-separated approved-list actions")
+	code := fs.String("code", "", "structured escalate code (result-error/blocker category; default permission_denied)")
 	key := fs.String("idempotency-key", "", "retry-safe idempotency key")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -77,8 +79,8 @@ func (c *cliEnv) cmdOwnerApprovalRequest(args []string) error {
 		return err
 	}
 	defer cl.Close()
-	result, err := cl.RequestOwnerApproval(c.ctx, *taskID, *detail,
-		parseSensitiveActions(*actions), *key)
+	result, err := cl.RequestOwnerApprovalWithCode(c.ctx, *taskID, *detail,
+		parseSensitiveActions(*actions), task.ErrorCode(*code), *key)
 	if err != nil {
 		return err
 	}
@@ -93,6 +95,7 @@ func (c *cliEnv) cmdSensitivityRaise(args []string) error {
 	taskID := fs.String("task", "", "task id")
 	detail := fs.String("detail", "", "why it is sensitive (recorded)")
 	actions := fs.String("sensitive-actions", "", "comma-separated approved-list actions (optional)")
+	code := fs.String("code", "", "structured escalate code (result-error/blocker category; default permission_denied)")
 	key := fs.String("idempotency-key", "", "retry-safe idempotency key")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -102,8 +105,8 @@ func (c *cliEnv) cmdSensitivityRaise(args []string) error {
 		return err
 	}
 	defer cl.Close()
-	result, err := cl.RaiseSensitivity(c.ctx, *taskID, *detail,
-		parseSensitiveActions(*actions), *key)
+	result, err := cl.RaiseSensitivityWithCode(c.ctx, *taskID, *detail,
+		parseSensitiveActions(*actions), task.ErrorCode(*code), *key)
 	if err != nil {
 		return err
 	}

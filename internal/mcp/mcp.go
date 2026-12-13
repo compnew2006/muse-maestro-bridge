@@ -58,16 +58,26 @@ type SendTaskInput struct {
 	SideEffectClass      string   `json:"side_effect_class" jsonschema:"repeatable, idempotent-keyed, or never-auto-retry"`
 	Deliverable          string   `json:"deliverable" jsonschema:"what the executor hands back"`
 	Deadline             string   `json:"deadline,omitempty" jsonschema:"optional RFC3339 deadline"`
+	// Agent Contract Protocol bounds (ADR-0008); omitted fields
+	// take the maestro default, so the assignment always
+	// carries a contract.
+	ContextHandle     string   `json:"context_handle,omitempty" jsonschema:"contract context handle the result must echo; default ctx-<task-id>"`
+	FileScope         []string `json:"file_scope,omitempty" jsonschema:"contract file scope entries"`
+	Tools             []string `json:"tools,omitempty" jsonschema:"contract tools allowed"`
+	TimeBudgetSeconds int      `json:"time_budget_seconds,omitempty" jsonschema:"contract time budget in seconds"`
+	AllowedActions    []string `json:"allowed_actions,omitempty" jsonschema:"contract allowed actions"`
+	RequiredEvidence  []string `json:"required_evidence,omitempty" jsonschema:"evidence kinds the result must carry: tests_passed, file_checksum, source_confirmed, qualified_review, execution_receipt"`
 }
 
 // SendTaskOutput is the recorded task after assignment.
 type SendTaskOutput struct {
-	TaskID      string `json:"task_id"`
-	State       string `json:"state"`
-	Assignee    string `json:"assignee,omitempty"`
-	Mode        string `json:"mode"`
-	Sensitivity string `json:"sensitivity"`
-	Note        string `json:"note"`
+	TaskID        string `json:"task_id"`
+	State         string `json:"state"`
+	Assignee      string `json:"assignee,omitempty"`
+	Mode          string `json:"mode"`
+	Sensitivity   string `json:"sensitivity"`
+	ContextHandle string `json:"context_handle,omitempty"`
+	Note          string `json:"note"`
 }
 
 // AskMemoryInput is one RoMem-lite memory question to a member.
@@ -80,16 +90,35 @@ type AskMemoryInput struct {
 	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"retry-safe key; same key and content dedups"`
 }
 
+// VerificationInput is one verification-evidence item backing a
+// result (ADR-0008). file_checksum requires sha256.
+type VerificationInput struct {
+	Kind   string `json:"kind" jsonschema:"tests_passed, file_checksum, source_confirmed, qualified_review, or execution_receipt"`
+	Detail string `json:"detail" jsonschema:"what was checked and its result"`
+	SHA256 string `json:"sha256,omitempty" jsonschema:"64 lowercase hex; required for file_checksum"`
+	Ref    string `json:"ref,omitempty" jsonschema:"reference the evidence points at; for file_checksum, when files are named it must match one of them"`
+}
+
+// StructuredErrorInput is an honest coded failure instead of a
+// completion claim; the gate returns it without completing.
+type StructuredErrorInput struct {
+	Code   string `json:"code" jsonschema:"member result-error code only (blocked, out_of_scope, tool_unavailable, time_budget_exceeded, permission_denied, execution_failed, source_unavailable); gate codes are not accepted"`
+	Detail string `json:"detail,omitempty" jsonschema:"human detail accompanying the code"`
+}
+
 // SubmitResultInput is the executor's structured result.
 type SubmitResultInput struct {
-	TaskID         string   `json:"task_id" jsonschema:"task being delivered"`
-	Outcome        string   `json:"outcome" jsonschema:"what was done"`
-	Evidence       string   `json:"evidence" jsonschema:"evidence, not assertion"`
-	Files          []string `json:"files,omitempty" jsonschema:"artifact references, if any"`
-	OpenRisks      []string `json:"open_risks" jsonschema:"open risks; empty list is a claim there are none"`
-	CitedInsights  []string `json:"cited_insights,omitempty" jsonschema:"memory.answer envelope ids actually used"`
-	PlanRevision   int      `json:"plan_revision" jsonschema:"plan revision this result answers"`
-	IdempotencyKey string   `json:"idempotency_key,omitempty" jsonschema:"retry-safe key; same key and content dedups"`
+	TaskID         string                `json:"task_id" jsonschema:"task being delivered"`
+	Outcome        string                `json:"outcome" jsonschema:"what was done"`
+	Evidence       string                `json:"evidence" jsonschema:"evidence, not assertion"`
+	Files          []string              `json:"files,omitempty" jsonschema:"artifact references, if any"`
+	OpenRisks      []string              `json:"open_risks" jsonschema:"open risks; empty list is a claim there are none"`
+	CitedInsights  []string              `json:"cited_insights,omitempty" jsonschema:"memory.answer envelope ids actually used"`
+	PlanRevision   int                   `json:"plan_revision" jsonschema:"plan revision this result answers"`
+	ContextHandle  string                `json:"context_handle,omitempty" jsonschema:"contract context handle echoed from task.assign"`
+	Verification   []VerificationInput   `json:"verification,omitempty" jsonschema:"verification evidence of the contract's required kinds"`
+	Error          *StructuredErrorInput `json:"error,omitempty" jsonschema:"honest structured error instead of a completion claim"`
+	IdempotencyKey string                `json:"idempotency_key,omitempty" jsonschema:"retry-safe key; same key and content dedups"`
 }
 
 // ReviewVerdictInput is one reviewer's independent verdict.
@@ -98,6 +127,7 @@ type ReviewVerdictInput struct {
 	Verdict        string   `json:"verdict" jsonschema:"accept, repair, or reject"`
 	Reason         string   `json:"reason" jsonschema:"why, recorded"`
 	Findings       []string `json:"findings" jsonschema:"actionable findings; repair and reject require at least one"`
+	FindingCodes   []string `json:"finding_codes,omitempty" jsonschema:"finding codes only (finding_*), at most one per finding, repair/reject verdicts only"`
 	ResultRef      string   `json:"result_ref" jsonschema:"result envelope id under review"`
 	Round          int      `json:"round" jsonschema:"review round"`
 	CitedInsights  []string `json:"cited_insights,omitempty" jsonschema:"memory.answer envelope ids actually used"`
@@ -133,12 +163,18 @@ type MemberStatus struct {
 }
 
 // TaskStatus is one task line from the maestro record.
+// FalseCommits counts completion claims the verification gate
+// returned; HonestErrors counts honest structured errors it
+// returned — recorded, but not false commits.
 type TaskStatus struct {
-	TaskID      string `json:"task_id"`
-	Title       string `json:"title"`
-	State       string `json:"state"`
-	Assignee    string `json:"assignee,omitempty"`
-	Sensitivity string `json:"sensitivity"`
+	TaskID        string `json:"task_id"`
+	Title         string `json:"title"`
+	State         string `json:"state"`
+	Assignee      string `json:"assignee,omitempty"`
+	Sensitivity   string `json:"sensitivity"`
+	ContextHandle string `json:"context_handle,omitempty"`
+	FalseCommits  int    `json:"false_commits,omitempty"`
+	HonestErrors  int    `json:"honest_errors,omitempty"`
 }
 
 // TeamStatusOutput is scoped by host identity: the maestro sees
@@ -173,7 +209,7 @@ const noWake = "MCP does not wake anyone: the envelope travels the bridge and th
 // tools over the given host identity.
 func NewServer(bridge Bridge) *sdk.Server {
 	server := sdk.NewServer(&sdk.Implementation{
-		Name: "muse-maestro-bridge", Version: "1.9.0",
+		Name: "muse-maestro-bridge", Version: "1.10.0",
 	}, &sdk.ServerOptions{
 		Instructions: "Bridge tools for an awake agent. " + noWake +
 			" You act only as the host identity; sensitive work still waits for owner approval.",

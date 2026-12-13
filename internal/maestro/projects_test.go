@@ -44,7 +44,7 @@ func (f *fixture) driveStepAccepted(t *testing.T, taskID, suffix string) {
 		[]byte(`{"accepted":true,"plan_revision":1}`))
 	f.now = f.now.Add(time.Minute)
 	f.submitFrom(t, f.worker, "env-res-"+suffix, protocol.MessageTaskResult, taskID,
-		[]byte(`{"outcome":"done","evidence":"tests green","open_risks":[],"plan_revision":1}`))
+		[]byte(`{"outcome":"done","evidence":"tests green","open_risks":[],"plan_revision":1,"context_handle":"ctx-`+taskID+`","verification":[{"kind":"execution_receipt","detail":"ran it"}]}`))
 	f.now = f.now.Add(time.Minute)
 	f.submitFrom(t, f.reviewer, "env-ver-"+suffix, protocol.MessageReviewVerdict, taskID,
 		[]byte(`{"verdict":"accept","reason":"evidence holds","findings":[],"result_ref":"env-res-`+suffix+`","round":1}`))
@@ -139,7 +139,12 @@ func TestProjectResumeAfterCrashActivatesOnce(t *testing.T) {
 	if _, err := f.st.RecordAccept("proj-1:a", "worker-a", true, "", "env-acc-a", at); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.RecordResult("proj-1:a", "worker-a", "env-res-a", at); err != nil {
+	if _, err := f.st.RecordResultContent("proj-1:a", "worker-a", "env-res-a", task.Result{
+		Outcome: "done", Evidence: "ran it", OpenRisks: []string{}, PlanRevision: 1,
+		ContextHandle: "ctx-proj-1:a",
+		Verification: []task.VerificationEvidence{
+			{Kind: task.EvidenceExecutionReceipt, Detail: "ran it"}},
+	}, at); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.st.OpenReview("proj-1:a", []string{"reviewer-a"}, "maestro", at); err != nil {
@@ -196,7 +201,7 @@ func TestProjectBlockedAlertsAndDependentWaits(t *testing.T) {
 	f.submitFrom(t, f.worker, "env-acc-a", protocol.MessageTaskAccept, "proj-1:a",
 		[]byte(`{"accepted":true,"plan_revision":1}`))
 	f.submitFrom(t, f.worker, "env-res-a", protocol.MessageTaskResult, "proj-1:a",
-		[]byte(`{"outcome":"done","evidence":"x","open_risks":[],"plan_revision":1}`))
+		[]byte(`{"outcome":"done","evidence":"x","open_risks":[],"plan_revision":1,"context_handle":"ctx-proj-1:a","verification":[{"kind":"execution_receipt","detail":"ran it"}]}`))
 	f.submitFrom(t, f.reviewer, "env-ver-a", protocol.MessageReviewVerdict, "proj-1:a",
 		[]byte(`{"verdict":"reject","reason":"not proven","findings":["no evidence"],"result_ref":"env-res-a","round":1}`))
 	if _, found, _ := f.st.GetTask("proj-1:b"); found {

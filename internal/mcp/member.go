@@ -63,10 +63,24 @@ func (b *MemberBridge) AskMemory(ctx context.Context, in AskMemoryInput) (Envelo
 }
 
 func (b *MemberBridge) SubmitResult(ctx context.Context, in SubmitResultInput) (EnvelopeOutput, error) {
+	var verification []task.VerificationEvidence
+	for _, item := range in.Verification {
+		verification = append(verification, task.VerificationEvidence{
+			Kind: task.EvidenceKind(item.Kind), Detail: item.Detail,
+			SHA256: item.SHA256, Ref: item.Ref,
+		})
+	}
+	var structuredError *task.StructuredError
+	if in.Error != nil {
+		structuredError = &task.StructuredError{
+			Code: task.ErrorCode(in.Error.Code), Detail: in.Error.Detail,
+		}
+	}
 	payload, err := json.Marshal(task.Result{
 		Outcome: in.Outcome, Evidence: in.Evidence, Files: in.Files,
 		OpenRisks: in.OpenRisks, CitedInsights: in.CitedInsights,
-		PlanRevision: in.PlanRevision,
+		PlanRevision: in.PlanRevision, ContextHandle: in.ContextHandle,
+		Verification: verification, Error: structuredError,
 	})
 	if err != nil {
 		return EnvelopeOutput{}, err
@@ -76,9 +90,14 @@ func (b *MemberBridge) SubmitResult(ctx context.Context, in SubmitResultInput) (
 }
 
 func (b *MemberBridge) ReviewVerdict(ctx context.Context, in ReviewVerdictInput) (EnvelopeOutput, error) {
+	var findingCodes []task.ErrorCode
+	for _, code := range in.FindingCodes {
+		findingCodes = append(findingCodes, task.ErrorCode(code))
+	}
 	payload, err := json.Marshal(task.ReviewVerdict{
 		Verdict: task.Verdict(in.Verdict), Reason: in.Reason,
-		Findings: in.Findings, ResultRef: in.ResultRef, Round: in.Round,
+		Findings: in.Findings, FindingCodes: findingCodes,
+		ResultRef: in.ResultRef, Round: in.Round,
 		CitedInsights: in.CitedInsights,
 	})
 	if err != nil {

@@ -58,6 +58,33 @@
   enforced technically at both reading ends; what cannot be enforced is
   raw text pasted inside the answer itself, so scope protection is also a
   skill obligation, stated as such (ADR-0002).
+- **Agent Contract Protocol (ADR-0008).** Every assignment carries a
+  contract declared before execution: a stable `context_handle`, file
+  scope, tools, time budget, allowed actions, and the verification
+  evidence kinds a result must carry (`tests_passed`, `file_checksum`
+  with SHA-256, `source_confirmed`, `qualified_review`,
+  `execution_receipt`). The maestro fills a deterministic default when
+  the caller omits one, so no assignment goes out without it, and the
+  client refuses a contract-less assign. Inside the envelope-accept
+  transaction the store's verification gate returns a result whose
+  handle mismatches, whose required evidence is missing or malformed,
+  or which honestly reports a structured error — disposition
+  `returned_unverified`, task stays running/repair, member notified
+  with the code, no review round opens — and logs it in the durable,
+  append-only `false_commits` table (schema v9) with an audit event.
+  A result's contract fields are parsed leniently on the envelope
+  path so invalid evidence reaches the gate and returns, rather
+  than being parse-rejected pre-auth. An honest structured error
+  is recorded in the same log but is not a false commit: excluded
+  from the headline count, counted as `honest_errors`, alerted as
+  `task_honest_error`. Declines, blockers, findings, and
+  escalations carry structured codes from a closed, categorised
+  set (each field only its own category) instead of free text
+  alone; the escalate code is carried into the audit record. The gate checks
+  presence, shape, and handle; the truth of claimed evidence remains
+  reviewer judgment, and declared bounds are recorded, not enforced
+  against the member's machine. Design input: arXiv:2612.16953, a
+  preprint/proof-of-concept — see ADR-0008 for attribution limits.
 - **Sensitivity and owner-approval gates.** The maestro classifies every
   task `normal` / `large` / `sensitive` with a recorded reason. Review
   quorum follows sensitivity (one reviewer for normal, two independent
@@ -95,8 +122,9 @@
   invite, end-to-end owner intervention).
 
 The unified team skill, `skill/muse-bridge/SKILL.md`
-(`muse-bridge/1.9.0`), is the full operating constitution every member
-installs: roles, message shapes, task lifecycle, review, sensitivity,
+(`muse-bridge/1.10.0`), is the full operating constitution every member
+installs: roles, message shapes, task lifecycle and contracts, review,
+sensitivity,
 memory, owner intervention, secret ban, escalation, install/upgrade/
 rollback/revoke, files, projects, MCP limits, presence, and side
 chats (`chat.open`).

@@ -745,9 +745,14 @@ func applyVerdictTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event
 	}
 	seat.Verdict = event.Verdict
 	seat.VerdictEnvelopeID = env.ID
+	findingCodes := make([]string, len(event.FindingCodes))
+	for i, code := range event.FindingCodes {
+		findingCodes[i] = string(code)
+	}
 	if _, err := appendAuditTx(tx, env.From, "review.verdict", t.ID,
 		map[string]any{"envelope_id": env.ID, "round": round.Round,
-			"verdict": string(event.Verdict), "result_ref": event.ResultRef}, now); err != nil {
+			"verdict": string(event.Verdict), "result_ref": event.ResultRef,
+			"finding_codes": findingCodes}, now); err != nil {
 		return outcome, err
 	}
 	recorded := 0

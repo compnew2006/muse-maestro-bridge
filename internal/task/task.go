@@ -150,14 +150,23 @@ type Assign struct {
 	Deliverable          string             `json:"deliverable"`
 	Deadline             string             `json:"deadline,omitempty"`
 	AssignmentMode       AssignmentMode     `json:"assignment_mode"`
+	// Contract is the Agent Contract Protocol bounds (ADR-0008):
+	// stable context handle, pre-declared file scope/tools/time
+	// budget/allowed actions, required verification evidence.
+	// The maestro fills a default when the caller omits it, so an
+	// assignment on the wire always carries one; the field stays
+	// optional at parse so legacy stored payloads still parse
+	// (their effective contract is the deterministic default).
+	Contract *Contract `json:"contract,omitempty"`
 }
 
 // Accept is a task.accept payload. Declining requires a reason: the
 // maestro reassigns on evidence, not silence.
 type Accept struct {
-	Accepted     bool   `json:"accepted"`
-	Reason       string `json:"reason,omitempty"`
-	PlanRevision int    `json:"plan_revision"`
+	Accepted     bool      `json:"accepted"`
+	Reason       string    `json:"reason,omitempty"`
+	DeclineCode  ErrorCode `json:"decline_code,omitempty"`
+	PlanRevision int       `json:"plan_revision"`
 }
 
 // Progress is a task.progress payload: where the work stands, what
@@ -165,11 +174,12 @@ type Accept struct {
 // half of the stuck definition (with heartbeat), so silence is
 // itself a signal.
 type Progress struct {
-	State        string `json:"state"`
-	Done         string `json:"done"`
-	Next         string `json:"next"`
-	Blocker      string `json:"blocker,omitempty"`
-	PlanRevision int    `json:"plan_revision"`
+	State        string    `json:"state"`
+	Done         string    `json:"done"`
+	Next         string    `json:"next"`
+	Blocker      string    `json:"blocker,omitempty"`
+	BlockerCode  ErrorCode `json:"blocker_code,omitempty"`
+	PlanRevision int       `json:"plan_revision"`
 }
 
 // Result is a task.result payload: outcome with evidence, not
@@ -183,6 +193,15 @@ type Result struct {
 	OpenRisks     []string `json:"open_risks"`
 	CitedInsights []string `json:"cited_insights,omitempty"`
 	PlanRevision  int      `json:"plan_revision"`
+	// Contract fields (ADR-0008): the context handle echoed from
+	// the assign contract, the verification evidence backing the
+	// outcome, or an honest structured error instead of a
+	// completion claim. The maestro gate returns a result whose
+	// handle mismatches, whose required evidence is missing or
+	// malformed, or which carries Error.
+	ContextHandle string                 `json:"context_handle,omitempty"`
+	Verification  []VerificationEvidence `json:"verification,omitempty"`
+	Error         *StructuredError       `json:"error,omitempty"`
 }
 
 func decodeStrict(payload []byte, into any) error {
@@ -233,6 +252,7 @@ func ParseAssign(payload []byte) (Assign, error) {
 		Deliverable          string             `json:"deliverable"`
 		Deadline             string             `json:"deadline,omitempty"`
 		AssignmentMode       AssignmentMode     `json:"assignment_mode"`
+		Contract             *Contract          `json:"contract,omitempty"`
 	}
 	if err := decodeStrict(payload, &raw); err != nil {
 		return Assign{}, err
@@ -243,6 +263,7 @@ func ParseAssign(payload []byte) (Assign, error) {
 		OwnerApproval: raw.OwnerApproval, PlanRevision: raw.PlanRevision,
 		SideEffectClass: raw.SideEffectClass, Deliverable: raw.Deliverable,
 		Deadline: raw.Deadline, AssignmentMode: raw.AssignmentMode,
+		Contract: raw.Contract,
 	}
 	for _, field := range []struct {
 		name  string
@@ -299,6 +320,13 @@ func ParseAssign(payload []byte) (Assign, error) {
 			return Assign{}, fmt.Errorf("task: deadline %q is not RFC3339", assign.Deadline)
 		}
 	}
+	if assign.Contract != nil {
+		normalized, err := assign.Contract.Normalize()
+		if err != nil {
+			return Assign{}, err
+		}
+		assign.Contract = &normalized
+	}
 	return assign, nil
 }
 
@@ -306,9 +334,10 @@ func ParseAssign(payload []byte) (Assign, error) {
 // field must be present — a missing field is not a decline.
 func ParseAccept(payload []byte) (Accept, error) {
 	var raw struct {
-		Accepted     *bool  `json:"accepted"`
-		Reason       string `json:"reason,omitempty"`
-		PlanRevision int    `json:"plan_revision"`
+		Accepted     *bool     `json:"accepted"`
+		Reason       string    `json:"reason,omitempty"`
+		DeclineCode  ErrorCode `json:"decline_code,omitempty"`
+		PlanRevision int       `json:"plan_revision"`
 	}
 	if err := decodeStrict(payload, &raw); err != nil {
 		return Accept{}, err
@@ -322,10 +351,19 @@ func ParseAccept(payload []byte) (Accept, error) {
 	if !*raw.Accepted && strings.TrimSpace(raw.Reason) == "" {
 		return Accept{}, fmt.Errorf("task: declining requires a reason")
 	}
+	if raw.DeclineCode != "" {
+		if *raw.Accepted {
+			return Accept{}, fmt.Errorf("task: decline_code is only for a decline")
+		}
+		if !raw.DeclineCode.IsDeclineCode() {
+			return Accept{}, fmt.Errorf("task: decline_code %q is not a decline code", raw.DeclineCode)
+		}
+	}
 	if raw.PlanRevision < 1 {
 		return Accept{}, fmt.Errorf("task: plan_revision must be >= 1")
 	}
-	return Accept{Accepted: *raw.Accepted, Reason: raw.Reason, PlanRevision: raw.PlanRevision}, nil
+	return Accept{Accepted: *raw.Accepted, Reason: raw.Reason,
+		DeclineCode: raw.DeclineCode, PlanRevision: raw.PlanRevision}, nil
 }
 
 // ParseProgress strictly decodes a task.progress payload.
@@ -350,23 +388,59 @@ func ParseProgress(payload []byte) (Progress, error) {
 	if err := optionalText("blocker", progress.Blocker, MaxBlockerBytes); err != nil {
 		return Progress{}, err
 	}
+	if progress.BlockerCode != "" {
+		if !progress.BlockerCode.IsBlockerCode() {
+			return Progress{}, fmt.Errorf("task: blocker_code %q is not a blocker code", progress.BlockerCode)
+		}
+		// A code classifies a blocker; it does not replace
+		// saying what is blocked.
+		if strings.TrimSpace(progress.Blocker) == "" {
+			return Progress{}, fmt.Errorf("task: blocker_code requires blocker text")
+		}
+	}
 	if progress.PlanRevision < 1 {
 		return Progress{}, fmt.Errorf("task: plan_revision must be >= 1")
 	}
 	return progress, nil
 }
 
-// ParseResult strictly decodes a task.result payload. open_risks
-// must be present (possibly empty): unstated risk is how a result
+// ParseResult strictly decodes a task.result payload, contract
+// fields included: this is the sender-side shape (client send,
+// review request), where a malformed handle, evidence item, or
+// error code is refused before sealing. open_risks must be
+// present (possibly empty): unstated risk is how a result
 // oversells itself.
 func ParseResult(payload []byte) (Result, error) {
+	return parseResult(payload, false)
+}
+
+// ParseResultForGate decodes a task.result payload for the
+// maestro's envelope-accept path: strict everywhere except the
+// contract fields (context_handle, verification entries, error
+// code), whose validation is deferred to the verification gate
+// inside the accept transaction (VerifyResult). A result with a
+// malformed handle, unknown evidence kind, bad checksum, or
+// unknown error code therefore reaches the gate and returns as
+// returned_unverified — member notified with the code, return
+// logged — instead of being parse-rejected pre-auth in
+// inspectLocalPayload with no disposition, notice, or log row.
+// Only the maestro receive path may use this; senders keep the
+// strict ParseResult.
+func ParseResultForGate(payload []byte) (Result, error) {
+	return parseResult(payload, true)
+}
+
+func parseResult(payload []byte, lenientContract bool) (Result, error) {
 	var raw struct {
-		Outcome       string    `json:"outcome"`
-		Evidence      string    `json:"evidence"`
-		Files         []string  `json:"files,omitempty"`
-		OpenRisks     *[]string `json:"open_risks"`
-		CitedInsights []string  `json:"cited_insights,omitempty"`
-		PlanRevision  int       `json:"plan_revision"`
+		Outcome       string                 `json:"outcome"`
+		Evidence      string                 `json:"evidence"`
+		Files         []string               `json:"files,omitempty"`
+		OpenRisks     *[]string              `json:"open_risks"`
+		CitedInsights []string               `json:"cited_insights,omitempty"`
+		PlanRevision  int                    `json:"plan_revision"`
+		ContextHandle string                 `json:"context_handle,omitempty"`
+		Verification  []VerificationEvidence `json:"verification,omitempty"`
+		Error         *StructuredError       `json:"error,omitempty"`
 	}
 	if err := decodeStrict(payload, &raw); err != nil {
 		return Result{}, err
@@ -399,10 +473,31 @@ func ParseResult(payload []byte) (Result, error) {
 	if raw.PlanRevision < 1 {
 		return Result{}, fmt.Errorf("task: plan_revision must be >= 1")
 	}
+	if !lenientContract {
+		// Contract fields: strict here, deferred to the gate on
+		// the maestro envelope path (ParseResultForGate).
+		if raw.ContextHandle != "" &&
+			!contextHandlePattern.MatchString(raw.ContextHandle) {
+			return Result{}, fmt.Errorf("task: context_handle %q is malformed", truncateEcho(raw.ContextHandle))
+		}
+		if len(raw.Verification) > MaxContractListEntries {
+			return Result{}, fmt.Errorf("task: verification has %d entries, cap is %d",
+				len(raw.Verification), MaxContractListEntries)
+		}
+		for _, evidence := range raw.Verification {
+			if err := evidence.Validate(); err != nil {
+				return Result{}, err
+			}
+		}
+		if err := raw.Error.Validate(); err != nil {
+			return Result{}, err
+		}
+	}
 	return Result{
 		Outcome: raw.Outcome, Evidence: raw.Evidence, Files: raw.Files,
 		OpenRisks: *raw.OpenRisks, CitedInsights: raw.CitedInsights,
-		PlanRevision: raw.PlanRevision,
+		PlanRevision: raw.PlanRevision, ContextHandle: raw.ContextHandle,
+		Verification: raw.Verification, Error: raw.Error,
 	}, nil
 }
 
@@ -436,6 +531,11 @@ type ReviewRequest struct {
 	Sensitivity Sensitivity `json:"sensitivity"`
 	Round       int         `json:"round"`
 	Result      Result      `json:"result"`
+	// Contract is the bounds the result was produced under
+	// (ADR-0008), so the reviewer judges evidence against the
+	// declared requirement, not taste. Optional at parse for
+	// legacy requests; the maestro always fills it.
+	Contract *Contract `json:"contract,omitempty"`
 }
 
 // ReviewVerdict is a review.verdict payload (reviewer → maestro,
@@ -443,12 +543,13 @@ type ReviewRequest struct {
 // round; repair and reject must carry findings the executor can
 // act on. CitedInsights is the RoMem-lite reuse instrument.
 type ReviewVerdict struct {
-	Verdict       Verdict  `json:"verdict"`
-	Reason        string   `json:"reason"`
-	Findings      []string `json:"findings"`
-	ResultRef     string   `json:"result_ref"`
-	Round         int      `json:"round"`
-	CitedInsights []string `json:"cited_insights,omitempty"`
+	Verdict       Verdict     `json:"verdict"`
+	Reason        string      `json:"reason"`
+	Findings      []string    `json:"findings"`
+	FindingCodes  []ErrorCode `json:"finding_codes,omitempty"`
+	ResultRef     string      `json:"result_ref"`
+	Round         int         `json:"round"`
+	CitedInsights []string    `json:"cited_insights,omitempty"`
 }
 
 // ParseReviewRequest strictly decodes a review.request payload,
@@ -460,6 +561,7 @@ func ParseReviewRequest(payload []byte) (ReviewRequest, error) {
 		Sensitivity Sensitivity     `json:"sensitivity"`
 		Round       int             `json:"round"`
 		Result      json.RawMessage `json:"result"`
+		Contract    *Contract       `json:"contract,omitempty"`
 	}
 	if err := decodeStrict(payload, &raw); err != nil {
 		return ReviewRequest{}, err
@@ -483,9 +585,17 @@ func ParseReviewRequest(payload []byte) (ReviewRequest, error) {
 	if err != nil {
 		return ReviewRequest{}, err
 	}
+	if raw.Contract != nil {
+		normalized, err := raw.Contract.Normalize()
+		if err != nil {
+			return ReviewRequest{}, err
+		}
+		raw.Contract = &normalized
+	}
 	return ReviewRequest{
 		ResultRef: raw.ResultRef, Criteria: raw.Criteria,
 		Sensitivity: raw.Sensitivity, Round: raw.Round, Result: result,
+		Contract: raw.Contract,
 	}, nil
 }
 
@@ -495,12 +605,13 @@ func ParseReviewRequest(payload []byte) (ReviewRequest, error) {
 // to review, not a verdict.
 func ParseReviewVerdict(payload []byte) (ReviewVerdict, error) {
 	var raw struct {
-		Verdict       Verdict   `json:"verdict"`
-		Reason        string    `json:"reason"`
-		Findings      *[]string `json:"findings"`
-		ResultRef     string    `json:"result_ref"`
-		Round         int       `json:"round"`
-		CitedInsights []string  `json:"cited_insights,omitempty"`
+		Verdict       Verdict     `json:"verdict"`
+		Reason        string      `json:"reason"`
+		Findings      *[]string   `json:"findings"`
+		FindingCodes  []ErrorCode `json:"finding_codes,omitempty"`
+		ResultRef     string      `json:"result_ref"`
+		Round         int         `json:"round"`
+		CitedInsights []string    `json:"cited_insights,omitempty"`
 	}
 	if err := decodeStrict(payload, &raw); err != nil {
 		return ReviewVerdict{}, err
@@ -525,6 +636,20 @@ func ParseReviewVerdict(payload []byte) (ReviewVerdict, error) {
 			return ReviewVerdict{}, err
 		}
 	}
+	if raw.Verdict == VerdictAccept && len(raw.FindingCodes) > 0 {
+		return ReviewVerdict{}, fmt.Errorf(
+			"task: finding_codes are only for a repair/reject verdict, not accept")
+	}
+	if len(raw.FindingCodes) > len(*raw.Findings) {
+		return ReviewVerdict{}, fmt.Errorf(
+			"task: finding_codes has %d entries for %d findings",
+			len(raw.FindingCodes), len(*raw.Findings))
+	}
+	for _, code := range raw.FindingCodes {
+		if !code.IsFindingCode() {
+			return ReviewVerdict{}, fmt.Errorf("task: finding code %q is not a finding code", code)
+		}
+	}
 	if err := requireText("result_ref", raw.ResultRef, 128); err != nil {
 		return ReviewVerdict{}, err
 	}
@@ -533,7 +658,8 @@ func ParseReviewVerdict(payload []byte) (ReviewVerdict, error) {
 	}
 	return ReviewVerdict{
 		Verdict: raw.Verdict, Reason: raw.Reason, Findings: *raw.Findings,
-		ResultRef: raw.ResultRef, Round: raw.Round, CitedInsights: raw.CitedInsights,
+		FindingCodes: raw.FindingCodes,
+		ResultRef:    raw.ResultRef, Round: raw.Round, CitedInsights: raw.CitedInsights,
 	}, nil
 }
 

@@ -214,7 +214,7 @@ func TestClientCLIEndToEnd(t *testing.T) {
 	env2, err := protocol.NewEnvelope(protocol.EnvelopeParams{
 		ID: "m-1", IdempotencyKey: "m-1", From: "maestro", To: "worker-a",
 		Type: protocol.MessageTaskAssign, TaskID: "task-1", Scope: protocol.ScopePairwise,
-		Payload: []byte(`{"title":"t","goal":"do it","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`), SentAt: time.Now().UTC(),
+		Payload: []byte(`{"title":"t","goal":"do it","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`), SentAt: time.Now().UTC(),
 	})
 	if err != nil {
 		t.Fatal(err)

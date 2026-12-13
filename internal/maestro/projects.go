@@ -50,7 +50,7 @@ type CreateProjectParams struct {
 // normalizeStepAssign applies the same brief normalization as
 // AssignTask: mode from member/candidates, listed sensitive
 // actions force sensitive, gate state recorded, strict parse.
-func normalizeStepAssign(step ProjectStepParams) ([]byte, error) {
+func normalizeStepAssign(step ProjectStepParams, taskID string) ([]byte, error) {
 	assign := step.Assign
 	mode := task.ModeAvailable
 	if step.Member != "" {
@@ -77,6 +77,13 @@ func normalizeStepAssign(step ProjectStepParams) ([]byte, error) {
 	} else {
 		assign.OwnerApproval = task.OwnerApprovalNotRequired
 	}
+	// Every step travels under a contract too (ADR-0008): the
+	// declared one completed from the step task's default.
+	contract, err := task.FillContract(assign.Contract, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: step %s: %v", task.ErrInvalidPayload, step.StepID, err)
+	}
+	assign.Contract = &contract
 	payload, err := json.Marshal(assign)
 	if err != nil {
 		return nil, err
@@ -97,7 +104,7 @@ func (s *Service) CreateProject(ctx context.Context, params CreateProjectParams)
 	}
 	steps := make([]store.ProjectStepParams, len(params.Steps))
 	for i, step := range params.Steps {
-		payload, err := normalizeStepAssign(step)
+		payload, err := normalizeStepAssign(step, projectID+":"+step.StepID)
 		if err != nil {
 			return store.ProjectDetail{}, err
 		}

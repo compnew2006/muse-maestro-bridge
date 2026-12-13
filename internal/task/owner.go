@@ -172,12 +172,16 @@ const (
 // Escalate is the strict shape for owner-gate escalations a member
 // sends the maestro: an approval request at the gate, a direct
 // owner intervention report, or a sensitivity raise. TaskID binds
-// it to the task record; the envelope task_id must match.
+// it to the task record; the envelope task_id must match. Code is
+// the optional structured reason (result-error or blocker
+// category, ADR-0008); the maestro carries it into the task
+// event and audit record.
 type Escalate struct {
 	Kind             string            `json:"kind"`
 	TaskID           string            `json:"task_id"`
 	Detail           string            `json:"detail"`
 	Needs            string            `json:"needs,omitempty"`
+	Code             ErrorCode         `json:"code,omitempty"`
 	Action           DirectAction      `json:"action,omitempty"`
 	NarrowedScope    string            `json:"narrowed_scope,omitempty"`
 	Sensitivity      Sensitivity       `json:"sensitivity,omitempty"`
@@ -215,6 +219,7 @@ func ParseEscalate(payload []byte) (Escalate, error) {
 		TaskID           string             `json:"task_id"`
 		Detail           string             `json:"detail"`
 		Needs            string             `json:"needs,omitempty"`
+		Code             ErrorCode          `json:"code,omitempty"`
 		Action           DirectAction       `json:"action,omitempty"`
 		NarrowedScope    string             `json:"narrowed_scope,omitempty"`
 		Sensitivity      Sensitivity        `json:"sensitivity,omitempty"`
@@ -235,9 +240,13 @@ func ParseEscalate(payload []byte) (Escalate, error) {
 	if err := optionalText("needs", raw.Needs, MaxReasonBytes); err != nil {
 		return Escalate{}, err
 	}
+	if raw.Code != "" && !raw.Code.IsEscalateCode() {
+		return Escalate{}, fmt.Errorf(
+			"task: escalate code %q is not a result-error or blocker code", raw.Code)
+	}
 	esc := Escalate{
 		Kind: raw.Kind, TaskID: raw.TaskID, Detail: raw.Detail,
-		Needs: raw.Needs, Action: raw.Action,
+		Needs: raw.Needs, Code: raw.Code, Action: raw.Action,
 		NarrowedScope: raw.NarrowedScope, Sensitivity: raw.Sensitivity,
 	}
 	if raw.SensitiveActions != nil {

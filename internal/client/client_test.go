@@ -514,7 +514,7 @@ func TestPollDurableBeforeAckAndDedup(t *testing.T) {
 	f.join()
 	ctx := context.Background()
 	// Envelope ID wider than the mailbox shape must still arrive.
-	env := f.deliverFromMaestro("task:1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"do the thing","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+	env := f.deliverFromMaestro("task:1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"do the thing","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
 	relayID := f.mailbox.inboxFor("worker-a")[0].ID
 
 	// Ack fails: the message must already be durably queued locally
@@ -570,8 +570,8 @@ func TestReconnectCatchUpMissedWithoutDuplicates(t *testing.T) {
 	f.join()
 	ctx := context.Background()
 	// Mail arrives while the client cannot reach the relay.
-	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"one","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
-	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte(`{"title":"t","goal":"two","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"one","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
+	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte(`{"title":"t","goal":"two","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
 	f.mailbox.setFail(true, false, false)
 	if _, err := f.client.PollOnce(ctx); err == nil {
 		t.Fatal("poll while relay down succeeded")
@@ -741,8 +741,8 @@ func TestLoadCapRefusesVisibly(t *testing.T) {
 	f := newFixture(t, func(o *client.InitOptions) { o.MaxPending = 1 })
 	f.join()
 	ctx := context.Background()
-	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"one","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
-	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte(`{"title":"t","goal":"two","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"one","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
+	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte(`{"title":"t","goal":"two","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
 	res, err := f.client.PollOnce(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -793,7 +793,7 @@ func TestLoadCapRefusesVisibly(t *testing.T) {
 	if err := f.client.Done("m-1"); err != nil {
 		t.Fatal(err)
 	}
-	f.deliverFromMaestro("m-4", protocol.MessageTaskAssign, "task-4", []byte(`{"title":"t","goal":"four","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+	f.deliverFromMaestro("m-4", protocol.MessageTaskAssign, "task-4", []byte(`{"title":"t","goal":"four","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
 	res, err = f.client.PollOnce(ctx)
 	if err != nil || res.Accepted != 1 || res.Refused != 0 {
 		t.Fatalf("work after space freed: %+v err=%v", res, err)
@@ -823,7 +823,7 @@ func TestQuietHoursRefusesWorkButOverrideWakes(t *testing.T) {
 	})
 	f.join() // f.now = 10:00 UTC, inside quiet hours
 	ctx := context.Background()
-	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"one","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"one","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
 	res, err := f.client.PollOnce(ctx)
 	if err != nil || res.Refused != 1 || res.Accepted != 0 {
 		t.Fatalf("quiet poll: %+v err=%v", res, err)
@@ -847,7 +847,7 @@ func TestQuietHoursRefusesWorkButOverrideWakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.now = time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC) // outside quiet
-	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte(`{"title":"t","goal":"two","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte(`{"title":"t","goal":"two","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
 	if res, err := f.client.PollOnce(ctx); err != nil || res.Accepted != 1 {
 		t.Fatalf("daytime poll: %+v err=%v", res, err)
 	}
@@ -1002,8 +1002,8 @@ func TestClaimConcurrencyTimeoutAndConcurrentCap(t *testing.T) {
 	f := newFixture(t, func(o *client.InitOptions) { o.ClaimTimeout = time.Hour })
 	f.join()
 	ctx := context.Background()
-	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"one","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
-	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte(`{"title":"t","goal":"two","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+	f.deliverFromMaestro("m-1", protocol.MessageTaskAssign, "task-1", []byte(`{"title":"t","goal":"one","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
+	f.deliverFromMaestro("m-2", protocol.MessageTaskAssign, "task-2", []byte(`{"title":"t","goal":"two","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
 	if _, err := f.client.PollOnce(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -257,7 +257,7 @@ func TestDrillEndToEndOwnerTaskWithIntervention(t *testing.T) {
 	f.submitFrom(t, f.worker, "env-e2e-acc2", protocol.MessageTaskAccept, "task-e2e",
 		[]byte(`{"accepted":true,"plan_revision":2}`))
 	f.submitFrom(t, f.worker, "env-e2e-res", protocol.MessageTaskResult, "task-e2e",
-		[]byte(`{"outcome":"summary done","evidence":"drill output","open_risks":[],"plan_revision":2}`))
+		[]byte(`{"outcome":"summary done","evidence":"drill output","open_risks":[],"plan_revision":2,"context_handle":"ctx-task-e2e","verification":[{"kind":"execution_receipt","detail":"ran it"}]}`))
 	f.submitFrom(t, f.reviewer, "env-e2e-ver", protocol.MessageReviewVerdict, "task-e2e",
 		[]byte(`{"verdict":"accept","reason":"evidence holds","findings":[],"result_ref":"env-e2e-res","round":1}`))
 	got, found, err := f.st.GetTask("task-e2e")

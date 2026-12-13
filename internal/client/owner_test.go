@@ -45,7 +45,7 @@ func TestOwnerGateDirectionAtClient(t *testing.T) {
 
 	// Pending sensitive assign never queues as work.
 	f.deliverFromMaestro("assign-pending", protocol.MessageTaskAssign, "task-9",
-		[]byte(`{"title":"t","goal":"g","scope_of_work":"s","sensitivity":"sensitive","classification_reason":"money","sensitive_actions":["money"],"owner_approval":"pending","plan_revision":1,"side_effect_class":"never-auto-retry","deliverable":"d","assignment_mode":"named"}`))
+		[]byte(`{"title":"t","goal":"g","scope_of_work":"s","sensitivity":"sensitive","classification_reason":"money","sensitive_actions":["money"],"owner_approval":"pending","plan_revision":1,"side_effect_class":"never-auto-retry","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"ctx-task-1","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"]}}`))
 	f.deliverFromMaestro("override-good", protocol.MessageOwnerOverride, "task-1",
 		[]byte(`{"action":"narrow","detail":"owner narrowed","narrowed_scope":"summary only"}`))
 	if _, err := f.client.PollOnce(ctx); err != nil {
@@ -58,5 +58,57 @@ func TestOwnerGateDirectionAtClient(t *testing.T) {
 	override, ok := f.queueByID("override-good")
 	if !ok || override.State != client.StatePending {
 		t.Fatalf("relayed override not queued: %+v ok=%v", override, ok)
+	}
+}
+
+// Escalate senders set the structured code where one applies
+// (ADR-0008): approval request and sensitivity raise default to
+// permission_denied, a direct escalate report to blocked, an
+// explicit code wins, and a wrong-category code is refused
+// before sealing.
+func TestOwnerEscalateCodesSetBySender(t *testing.T) {
+	f := newFixture(t, nil)
+	f.join()
+	ctx := context.Background()
+
+	if _, err := f.client.RequestOwnerApproval(ctx, "task-1",
+		"about to pay", []task.SensitiveAction{task.SensitiveMoney},
+		"approval-code-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.RaiseSensitivityWithCode(ctx, "task-1",
+		"touches payments", []task.SensitiveAction{task.SensitiveMoney},
+		task.ErrCodeBlockerOwner, "raise-code-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.ReportDirect(ctx, "task-1", task.DirectEscalate,
+		"owner said escalate", "", "", "direct-code-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.RequestOwnerApprovalWithCode(ctx, "task-1",
+		"about to pay", []task.SensitiveAction{task.SensitiveMoney},
+		task.ErrCodeHonestError, "approval-code-bad"); err == nil {
+		t.Fatal("gate code accepted as escalate code")
+	}
+
+	codes := map[string]task.ErrorCode{}
+	for _, env := range f.mailbox.envelopesFor(t, "maestro") {
+		if env.Type != protocol.MessageEscalate {
+			continue
+		}
+		plain, err := env.OpenPayload(f.maestro)
+		if err != nil {
+			t.Fatal(err)
+		}
+		esc, err := task.ParseEscalate(plain)
+		if err != nil {
+			continue // non-owner-gate escalate notices
+		}
+		codes[esc.Kind] = esc.Code
+	}
+	if codes[task.EscalateOwnerApproval] != task.ErrCodePermissionDenied ||
+		codes[task.EscalateSensitivityRaise] != task.ErrCodeBlockerOwner ||
+		codes[task.EscalateOwnerOverrideDirect] != task.ErrCodeBlocked {
+		t.Fatalf("escalate codes on the wire = %v", codes)
 	}
 }

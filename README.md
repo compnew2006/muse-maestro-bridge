@@ -8,7 +8,7 @@
 stops being the manual relay between chats.**
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
-[![Skill](https://img.shields.io/badge/skill-muse--bridge%2F1.9.0-6E56CF?style=flat-square)](skill/muse-bridge/SKILL.md)
+[![Skill](https://img.shields.io/badge/skill-muse--bridge%2F1.10.0-6E56CF?style=flat-square)](skill/muse-bridge/SKILL.md)
 [![Stars](https://img.shields.io/github/stars/compnew2006/muse-maestro-bridge?style=flat-square&logo=github&label=Stars)](https://github.com/compnew2006/muse-maestro-bridge/stargazers)
 [![Last commit](https://img.shields.io/github/last-commit/compnew2006/muse-maestro-bridge?style=flat-square&logo=github)](https://github.com/compnew2006/muse-maestro-bridge/commits/main)
 
@@ -48,6 +48,7 @@ service.
 | ⚡ **Wake-on-message** | A persistent client per member plus a 5-second wake hook. Proven live: ~15 s from message creation to turn start; missed mail is delivered on reconnect, deduplicated |
 | 🔐 **Signed, encrypted envelopes** | Ed25519 signatures, X25519 + HKDF-SHA256 + AES-256-GCM payloads, relayed through an owner-owned Cloudflare Worker mailbox that sees ciphertext and metadata only |
 | 🧠 **RoMem-lite memory** | Raw memory never leaves its owner. A memory question returns a scope-limited insight — answer + source + date + confidence — or a refusal |
+| 📜 **Agent Contract Protocol** | Every task carries a contract — stable context handle, pre-declared file scope/tools/time budget/allowed actions, required verification evidence. A result that misses the handle or evidence is returned with a structured code and logged as a false commit, never completed on assertion (ADR-0008) |
 | ⚖️ **Sensitivity-based review** | One reviewer for normal tasks, two independent reviewers for large or sensitive ones, no self-review, two repair rounds, then escalation to the owner |
 | 🛑 **Owner-approval gates** | Money, secrets/permissions, irreversible deletion, external publishing, production changes, data disclosure, and unresolved never-auto-retry actions wait for recorded owner approval |
 | 👑 **Owner override** | Intervene directly with any member at any time; it is recorded and the maestro is notified at once. Relayed overrides can only stop or narrow, never authorize |

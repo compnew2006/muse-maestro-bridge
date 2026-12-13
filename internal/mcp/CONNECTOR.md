@@ -12,11 +12,11 @@ waiting for a reply and no queue claiming.
 
 | Tool | Who | What |
 | --- | --- | --- |
-| `send_task` | maestro only | Assign a task to a named member or the available queue; sensitive work stops at the owner gate and no envelope is sent before approval |
+| `send_task` | maestro only | Assign a task to a named member or the available queue, under an Agent Contract Protocol contract (ADR-0008; omitted fields take the maestro default); sensitive work stops at the owner gate and no envelope is sent before approval |
 | `ask_memory` | maestro or member | A RoMem-lite memory question to a member (at a member: to a pinned peer only); the reply returns over the bridge later |
-| `submit_result` | member only | A structured result to the maestro |
-| `review_verdict` | member only | An independent review verdict to the maestro (never reviewer-to-reviewer) |
-| `team_status` | everyone, host-scoped | At the maestro: roster and tasks; at a member: self, pinned peers, and queue |
+| `submit_result` | member only | A structured result to the maestro: echoes the contract `context_handle` with `verification` evidence, or an honest structured `error`; the maestro gate returns an unverified result with a code |
+| `review_verdict` | member only | An independent review verdict to the maestro (never reviewer-to-reviewer), with optional structured `finding_codes` |
+| `team_status` | everyone, host-scoped | At the maestro: roster and tasks (with context handle and false-commit and honest-error counts per task); at a member: self, pinned peers, and queue |
 
 Identity is the host's identity only: there is no sender field in any
 schema, so impersonation is structurally impossible, the maestro cannot
