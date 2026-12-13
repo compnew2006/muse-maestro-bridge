@@ -1899,7 +1899,7 @@ $ ~/go/bin/go test -race ./... -count=1
 ok  (11 حزمة، السباق على الكل)
 ```
 
-## تحديث 2026-12-13: Task 12 — واجهة MCP فوق الجسر (فرع task12-mcp، لم تُدمج)
+## تحديث 2026-12-13: Task 12 — واجهة MCP فوق الجسر (PR #17، دُمجت)
 
 واجهة MCP لوكيل **مستيقظ** فقط: **MCP لا يصحّي أحدًا** — لا
 حلقة سحب، لا مطالبة طابور، لا انتظار رد؛ التوصيل والتصحية
@@ -1969,4 +1969,40 @@ bridge-mcp --role maestro عبر stdio: initialize يرد
 muse-maestro-bridge 1.7.0، tools/list = الأدوات الخمس،
 team_status يرجع القائمة، وsubmit_result عند المايسترو
 isError forbidden.
+```
+
+### مراجعة مستقلة ودمج PR #17 (2026-12-13)
+
+مراجع مستقل قرأ `internal/mcp/mcp.go` و`maestro.go` و
+`member.go` و`cmd/bridge-mcp/main.go` كاملة وdiff الخطة
+والمهارة والبرومبتين، وتحقق من حد الوحدة والهوية والبوابة
+ضد الخطة (Task 12) قبل التشغيل. لا مانع: الأدوات الخمس
+بالضبط (`send_task`/`ask_memory`/`submit_result`/
+`review_verdict`/`team_status`) ولا حقل مرسِل/فاعل/
+`owner_approval` في أي مخطط فالهوية هوية المضيف فقط؛
+`send_task` مايسترو فقط عبر `AssignTask` الذي يفرض حالة
+البوابة بنفسه (الحساس `awaiting_owner_approval` بلا مغلّف
+وتنبيهه محفوظ في القاعدة)، و`submit_result`/
+`review_verdict` عضو فقط وللمايسترو بالبناء عبر
+`client.Send`، و`ask_memory` عند العضو لقرين مثبّت،
+و`team_status` بنطاق المضيف بلا مفاتيح ولا بصمات؛ SDK
+الرسمي v1.9.1 محصور في وحدة `internal/mcp` المنفصلة
+و`go.mod`/`go.sum` القلب بلا تغيير ولا استيراد MCP خارجه؛
+HTTP برمز Bearer ≥32 بايت من البيئة ومقارنة ثابتة الزمن
+وربط loopback افتراضيًا؛ لا حلقة سحب ولا مطالبة ولا انتظار
+رد — MCP لا يصحّي أحدًا. دُمج PR #17 في `main` بكوميت
+الدمج `b0b3e02` (2026-12-13T01:02:45Z).
+
+```text
+$ ~/go/bin/gofmt -l .            (نظيف، القلب والوحدة)
+$ ~/go/bin/go build ./... && ~/go/bin/go vet ./...   (القلب، ناجح)
+$ ~/go/bin/go test ./... -count=1
+ok  (11 حزمة قلب)
+$ ~/go/bin/go test -race ./... -count=1
+ok  (11 حزمة قلب، السباق على الكل)
+$ cd internal/mcp && ~/go/bin/go build ./... && ~/go/bin/go vet ./...
+(ناجح) && ~/go/bin/go test ./... -count=1 -v
+ok  muse-maestro-bridge/internal/mcp            (6 اختبارات)
+ok  muse-maestro-bridge/internal/mcp/cmd/bridge-mcp  (اختباران)
+$ ~/go/bin/go test -race ./... -count=1   (وحدة MCP: الحزمتان ok)
 ```
