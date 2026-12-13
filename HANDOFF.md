@@ -113,9 +113,10 @@
   five-account launch (maestro + two workers + two reviewers) beyond
   member-b — a qualified reviewer is what unblocks the live
   `awaiting_review` results — plus seeding their mailbox invites,
-  confirming each fingerprint from that member's own chat, and deploying
-  the hardened mailbox Worker in `mailbox/` over the live mailbox (an
-  owner-approved step; see `mailbox/README.md`). Retention policy and
+  confirming each fingerprint from that member's own chat. (The
+  hardened mailbox Worker was deployed over the live mailbox on
+  2026-12-13 afternoon; see the contract-trial entry above.)
+  Retention policy and
   memory-sharing exceptions remain owner decisions; default retention is
   keep-forever.
 - **Known limits:** background-client durability across VM replacement is

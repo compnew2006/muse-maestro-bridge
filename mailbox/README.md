@@ -43,13 +43,12 @@ memory, or logs.
 
 ## Live deployment status
 
-Read-only check through the Cloudflare connector on 2026-12-13: the
-`muse-bridge-mailbox` script exists, its only binding is D1 named `DB`, and
-it has no secrets. **This file was not deployed over the live service in
-Task 13**: the live script text cannot be fetched through the connector in
-a comparable form, so there is no evidence the live copy matches the
-repository prototype verbatim, and a blind deploy could touch a running
-service. Deploying is an owner-approved step:
+**Deployed live 2026-12-13 14:06Z** during the contract-layer trial,
+after the prototype's `/inbox` returned 500 on a full 100-message page
+(101 bound parameters over D1's 100 limit; fixed in PR #25). Settings
+were read first (compatibility_date 2026-12-01, single D1 binding
+`DB`, no secrets) and preserved; `healthz` 200 and a 568-message
+backlog drained through the new code. Redeploy/rollback procedure:
 
 1. Save the script's current settings (compatibility_date and bindings)
    from the Cloudflare dashboard or the read API.
