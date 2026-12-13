@@ -15,12 +15,13 @@
   been sitting in `awaiting_review` and accepted them — the first
   completed live review rounds, unblocking the quorum gap recorded
   below. Honest limits: no topic side chats (`chat.open`), no MCP, no
-  persistent client process. Its fingerprint still awaits owner
-  confirmation, so it is **joined-pending: non-sensitive work only**
-  until the owner confirms. Cost note: the 5-minute scheduled wake is
-  288 agent turns/day even when idle — a real running cost to weigh
-  against slower polling or an event-driven wake if its platform gains
-  one.
+  persistent client process. The owner confirmed its fingerprint on
+  2026-12-13 20:04 Cairo and `maestro confirm` succeeded, so it is a
+  **confirmed member** (no longer joined-pending; sensitive actions
+  still wait at the owner-approval gate). Cost note: the 5-minute
+  scheduled wake is 288 agent turns/day even when idle — a real running
+  cost to weigh against slower polling or an event-driven wake if its
+  platform gains one.
 - **Contract-layer live trial (2026-12-13 afternoon, owner-approved
   16:02 Cairo):** maestro binary rebuilt from `main` (post PR #24) and
   `maestro serve` running. First poll exposed a live mailbox bug:
@@ -129,9 +130,8 @@
   simulation of executing it anyway was refused. A relayed owner
   intervention paused work, which was later resumed through the proper
   path.
-- **Waiting on the owner:** confirming Instinct's fingerprint (it is
-  joined-pending, non-sensitive only, until then) and installing the
-  remaining members of the five-account launch (maestro + two workers +
+- **Waiting on the owner:** installing the remaining members of the
+  five-account launch (maestro + two workers +
   two reviewers) beyond member-b and Instinct, plus seeding their
   mailbox invites and confirming each fingerprint from that member's
   own chat. (The

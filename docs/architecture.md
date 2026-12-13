@@ -244,8 +244,10 @@ with independent review before merge. Evidence is recorded in
   It joined, announced, and heartbeats on skill `muse-bridge/1.10.0`,
   then reviewed and accepted member-b's three waiting results: the
   first completed live review rounds. Limits: no topic side chats, no
-  MCP, no persistent client. Its fingerprint awaits owner confirmation,
-  so it is joined-pending (non-sensitive work only) until then.
+  MCP, no persistent client. The owner confirmed its fingerprint on
+  2026-12-13 20:04 Cairo (`maestro confirm` succeeded), so it is a
+  confirmed member; sensitive actions still wait at the owner-approval
+  gate.
 - **What did not go smoothly, stated plainly:** one execution task stayed
   stuck in `assigned` despite member-b's heartbeat continuing, up to the
   time of the report — assigned-but-not-progressing is a real observed
@@ -262,9 +264,8 @@ with independent review before merge. Evidence is recorded in
 → result → review → acknowledgement), the failure drills, and the whole
 test suite (see Build and test). The live mailbox `healthz` returns 200.
 
-**Not yet done / waiting on the owner:** confirming Instinct's
-fingerprint (joined-pending, non-sensitive only, until then) and the
-remaining members of the full five-account launch (maestro + two
+**Not yet done / waiting on the owner:** the remaining members of the
+full five-account launch (maestro + two
 workers + two reviewers) beyond member-b and Instinct — pasting the
 install prompts in each remaining account, seeding their mailbox
 invites, confirming each member's fingerprint from that member's own
