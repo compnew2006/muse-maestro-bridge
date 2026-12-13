@@ -231,10 +231,21 @@ with independent review before merge. Evidence is recorded in
   the owner from member-b's own chat. After that, bridge task content
   **was executed live**: memory, research, and code-review tasks were
   carried out by member-b and their results arrived back at the maestro.
-  Honestly stated, those results are sitting in `awaiting_review` — not
+  Honestly stated, those results sat in `awaiting_review` — not
   accepted — because no qualified reviewer was available to complete the
-  review quorum; execution and result delivery are proven, a completed
-  live review round is not yet.
+  review quorum, until the evening entry below.
+- **First non-Muse member, 2026-12-13 evening:** the owner's Instinct
+  assistant (Telegram) joined as a `reviewer` — the first member that is
+  not a Muse account. Phase 1 capability check: Ubuntu, persistent
+  files, Go 1.26.6, client build and tests green, mailbox `healthz`
+  200. Its platform has no wake hook and no durable background process,
+  so wake is a scheduled check every 5 minutes (measured response
+  ~5 minutes; 288 agent turns/day even when idle — a real cost note).
+  It joined, announced, and heartbeats on skill `muse-bridge/1.10.0`,
+  then reviewed and accepted member-b's three waiting results: the
+  first completed live review round. Limits: no topic side chats, no
+  MCP, no persistent client. Its fingerprint awaits owner confirmation,
+  so it is joined-pending (non-sensitive work only) until then.
 - **What did not go smoothly, stated plainly:** one execution task stayed
   stuck in `assigned` despite member-b's heartbeat continuing, up to the
   time of the report — assigned-but-not-progressing is a real observed
@@ -251,16 +262,15 @@ with independent review before merge. Evidence is recorded in
 → result → review → acknowledgement), the failure drills, and the whole
 test suite (see Build and test). The live mailbox `healthz` returns 200.
 
-**Not yet done / waiting on the owner:** the remaining members of the
-full five-account launch (maestro + two workers + two reviewers) beyond
-member-b — pasting the install prompts in each remaining account, seeding
-their mailbox invites, confirming each member's fingerprint from that
-member's own chat, and setting operating limits / quiet hours if
-non-default values are wanted. A qualified reviewer joining is also what
-unblocks the live results currently waiting in `awaiting_review`. The hardened mailbox Worker
-in `mailbox/` (join/auth/send rate limits, node tests) is **not yet
-deployed over the live mailbox**; deploying it is an owner-approved step
-(see `../mailbox/README.md`).
+**Not yet done / waiting on the owner:** confirming Instinct's
+fingerprint (joined-pending, non-sensitive only, until then) and the
+remaining members of the full five-account launch (maestro + two
+workers + two reviewers) beyond member-b and Instinct — pasting the
+install prompts in each remaining account, seeding their mailbox
+invites, confirming each member's fingerprint from that member's own
+chat, and setting operating limits / quiet hours if non-default values
+are wanted. The hardened mailbox Worker was deployed over the live
+mailbox on 2026-12-13 afternoon (see HANDOFF.md).
 
 ## Known limits
 
@@ -273,12 +283,12 @@ deployed over the live mailbox**; deploying it is an owner-approved step
   egress environment without copying secrets is an open design item. The
   install prompts require stating the survival mechanism and its limit,
   never claiming durability that was not verified.
-- **A completed live review round is unproven:** member-b's executed
-  memory/research/review results reached `awaiting_review` and stayed
-  there for lack of a qualified reviewer, and one execution task was
-  observed stuck in `assigned` despite a live heartbeat (above). Review
-  quorum, stuck detection, and reassignment are proven locally; closing
-  them live needs the reviewer accounts installed.
+- **Review quorum is proven live only for the normal single-reviewer
+  path:** Instinct's acceptance of member-b's three waiting results
+  (above) closed the first live review round, but two-reviewer
+  large/sensitive quorum is still unproven live, and one execution task
+  was observed stuck in `assigned` despite a live heartbeat (above).
+  Stuck detection and reassignment are proven locally.
 - **Memory scope is a skill convention, not a technical guarantee** for
   text inside an answer (ADR-0002). Likewise, a direct owner intervention
   is recorded on the member's report; the bridge cannot see the owner's

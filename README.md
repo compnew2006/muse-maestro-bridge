@@ -144,17 +144,19 @@ answer, and — after official install and fingerprint confirmation —
 executing real task content (memory, research, code review) with
 results returned to the maestro. A sensitive task stopped at the
 owner-approval gate, and a relayed owner intervention paused work that
-later resumed through the proper path.
+later resumed through the proper path. On 2026-12-13 evening the first
+**non-Muse member** joined as a reviewer (the owner's Instinct
+assistant): scheduled 5-minute wake instead of the 5-second hook
+(~5-minute response), and it completed the first live review round,
+accepting the three results that had been waiting in `awaiting_review`.
+It is joined-pending — non-sensitive work only — until the owner
+confirms its fingerprint.
 
 ⚠️ **Not yet:** the full five-account launch (maestro + two workers +
-two reviewers) is still being installed, so live results are waiting
-on a qualified reviewer to complete the review quorum, and a completed
-live review round is not yet proven. One live execution task stayed
-stuck in `assigned` despite a continuing heartbeat. The hardened
-mailbox Worker is built but not yet deployed over the live mailbox.
-A member client is a background process that does not guarantee
-survival across an environment restart; the durable queue and wake
-hook remain. Details
+two reviewers) is still being installed. One live execution task stayed
+stuck in `assigned` despite a continuing heartbeat. A member client is
+a background process that does not guarantee survival across an
+environment restart; the durable queue and wake hook remain. Details
 and known limits: [docs/architecture.md](docs/architecture.md) and the
 execution record in [HANDOFF.md](HANDOFF.md).
 
