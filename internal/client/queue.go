@@ -44,7 +44,8 @@ type Outbound struct {
 // are never refused as new work.
 func isWork(typ protocol.MessageType) bool {
 	switch typ {
-	case protocol.MessageTaskAssign, protocol.MessageReviewRequest, protocol.MessageMemoryAsk:
+	case protocol.MessageTaskAssign, protocol.MessageReviewRequest, protocol.MessageMemoryAsk,
+		protocol.MessageChatOpen:
 		return true
 	}
 	return false

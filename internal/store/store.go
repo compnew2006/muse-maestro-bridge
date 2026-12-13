@@ -39,14 +39,18 @@ import (
 // v3 adds the task lifecycle record (Task 7); v4 adds the review
 // loop record (Task 8: rounds, assignments, repair count); v5 adds
 // owner approval gates and override events (Task 9); v6 adds the
-// artifact registry (Task 10: versions, chunks, canonical copy).
+// artifact registry (Task 10: versions, chunks, canonical copy);
+// v7 adds the long-project record (Task 11); v8 adds separate
+// last-announce / last-heartbeat stamps on the roster (presence,
+// owner addition 2026-12-13) — pre-v8 rows keep NULL for both until
+// the member next announces/heartbeats, never a fabricated stamp.
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
 // version stamp advances; no older data is touched, except that a
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 7
+const schemaVersion = 8
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -123,7 +127,9 @@ func (s *Store) migrate() error {
 			capabilities TEXT NOT NULL DEFAULT '[]',
 			joined_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL,
-			last_seen_at INTEGER)`,
+			last_seen_at INTEGER,
+			last_announce_at INTEGER,
+			last_heartbeat_at INTEGER)`,
 		`CREATE TABLE IF NOT EXISTS invites (
 			hash BLOB PRIMARY KEY,
 			member TEXT NOT NULL,
@@ -485,6 +491,15 @@ func (s *Store) migrate() error {
 	// Column additions for existing tasks tables: CREATE TABLE IF
 	// NOT EXISTS does not add columns to a table that already
 	// exists (v3 -> v4 repair_rounds, v4 -> v5 owner gates).
+	// Presence stamps for existing members tables (v7 -> v8).
+	for _, col := range []struct{ name, ddl string }{
+		{"last_announce_at", `ALTER TABLE members ADD COLUMN last_announce_at INTEGER`},
+		{"last_heartbeat_at", `ALTER TABLE members ADD COLUMN last_heartbeat_at INTEGER`},
+	} {
+		if err := s.addColumnIfMissing("members", col.name, col.ddl); err != nil {
+			return err
+		}
+	}
 	for _, col := range []struct{ name, ddl string }{
 		{"repair_rounds", `ALTER TABLE tasks ADD COLUMN repair_rounds INTEGER NOT NULL DEFAULT 0`},
 		{"classification_reason", `ALTER TABLE tasks ADD COLUMN classification_reason TEXT NOT NULL DEFAULT ''`},

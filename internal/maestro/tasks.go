@@ -269,11 +269,44 @@ func (s *Service) DispatchAvailable(ctx context.Context) (int, error) {
 // reassignment — ReassignTask refuses a running task — and a
 // running never-auto-retry task escalates to outcome_unknown,
 // blocking reassignment until ResolveOutcome.
+//
+// Presence adds one explicit rule (owner addition 2026-12-13): a
+// member who is absent (unseen past the stale window, or revoked)
+// while holding an assigned/running/repair task escalates that
+// task with reason member_absent even when progress is recent —
+// absence with work in flight is surfaced, never silently
+// reassigned. Reassignment happens only after this escalation, by
+// the maestro's recorded decision (task-reassign).
 func (s *Service) CheckStuck(ctx context.Context) ([]store.Task, error) {
 	candidates, err := s.store.StuckCandidates(s.now(),
 		s.cfg.TaskAcceptTimeout, s.cfg.TaskProgressTimeout, s.cfg.TaskHeartbeatTimeout)
 	if err != nil {
 		return nil, err
+	}
+	seen := make(map[string]bool, len(candidates))
+	for _, candidate := range candidates {
+		seen[candidate.Task.ID] = true
+	}
+	presence, err := s.Presence()
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range presence {
+		if row.State != PresenceAbsent || row.Member.Name == s.cfg.Name {
+			continue
+		}
+		for _, t := range row.RunningTasks {
+			if seen[t.ID] {
+				continue
+			}
+			switch t.State {
+			case store.TaskAssigned, store.TaskRunning, store.TaskRepair:
+				candidates = append(candidates, store.StuckCandidate{
+					Task: t, Reason: "member_absent",
+				})
+				seen[t.ID] = true
+			}
+		}
 	}
 	var escalated []store.Task
 	for _, candidate := range candidates {

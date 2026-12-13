@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"muse-maestro-bridge/internal/chat"
 	"muse-maestro-bridge/internal/files"
 	"muse-maestro-bridge/internal/memory"
 	"muse-maestro-bridge/internal/protocol"
@@ -69,8 +70,13 @@ type Config struct {
 	TaskProgressTimeout     time.Duration
 	TaskHeartbeatTimeout    time.Duration
 	TaskAvailableSeenWithin time.Duration
-	Now                     func() time.Time
-	Logger                  *slog.Logger
+	// PresenceStaleWithin bounds the stale presence state: seen
+	// within TaskAvailableSeenWithin is present (the dispatch
+	// window), within PresenceStaleWithin is stale, older is
+	// absent. See presence.go.
+	PresenceStaleWithin time.Duration
+	Now                 func() time.Time
+	Logger              *slog.Logger
 }
 
 func (c *Config) defaults() {
@@ -112,6 +118,12 @@ func (c *Config) defaults() {
 	}
 	if c.TaskAvailableSeenWithin <= 0 {
 		c.TaskAvailableSeenWithin = 15 * time.Minute
+	}
+	if c.PresenceStaleWithin <= c.TaskAvailableSeenWithin {
+		c.PresenceStaleWithin = time.Hour
+		if c.PresenceStaleWithin <= c.TaskAvailableSeenWithin {
+			c.PresenceStaleWithin = 4 * c.TaskAvailableSeenWithin
+		}
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -241,6 +253,21 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			return SubmitResult{}, fmt.Errorf("%w: %s from %q, only the maestro assigns and opens review",
 				task.ErrInvalidPayload, env.Type, env.From)
 		}
+		// Side-chat direction: only the maestro asks a member to
+		// open a chat, and the opened/unavailable replies come
+		// back to the maestro alone — a reply to another member
+		// would hide unavailability from the record.
+		if env.Type == protocol.MessageChatOpen && (env.From != s.cfg.Name || env.To == s.cfg.Name) {
+			_ = s.store.RejectUndecodable(env.From, "chat_open_not_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: chat.open from %q to %q, only the maestro asks a member for a side chat",
+				chat.ErrInvalidPayload, env.From, env.To)
+		}
+		if (env.Type == protocol.MessageChatOpened || env.Type == protocol.MessageChatUnavailable) &&
+			(env.To != s.cfg.Name || env.From == s.cfg.Name) {
+			_ = s.store.RejectUndecodable(env.From, "chat_reply_not_to_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: %s from %q to %q; chat replies go to the maestro only",
+				chat.ErrInvalidPayload, env.Type, env.From, env.To)
+		}
 		if isTaskLifecycleReply(env.Type) && (env.To != s.cfg.Name || env.From == s.cfg.Name) {
 			_ = s.store.RejectUndecodable(env.From, "task_lifecycle_not_to_maestro", now)
 			return SubmitResult{}, fmt.Errorf("%w: %s from %q to %q; lifecycle replies go to the maestro",
@@ -313,6 +340,28 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 		result := SubmitResult{Duplicate: accepted.Duplicate, QueueSeq: accepted.QueueSeq,
 			TaskOutcome: accepted.TaskOutcome, FileOutcome: accepted.FileOutcome}
 		if !accepted.Duplicate {
+			// Presence: any authenticated envelope from a member
+			// refreshes last-seen (never the announce/heartbeat
+			// stamps, and never on a duplicate redelivery, which
+			// a relay could replay). The maestro's own mail does
+			// not make the maestro "present".
+			if env.From != s.cfg.Name {
+				if err := s.store.TouchMember(env.From, "", nil, now); err != nil {
+					s.cfg.Logger.Warn("presence activity touch", "member", env.From, "error", err)
+				}
+			}
+			if env.Type == protocol.MessageChatUnavailable {
+				// Unavailability may need the owner to open the
+				// chat: persisted alert, never silent. The reply
+				// itself stays queued for the maestro as record.
+				if payload, err := env.OpenPayload(s.identity); err == nil {
+					if unavailable, err := chat.ParseUnavailable(payload); err == nil {
+						s.raiseAlert(ctx, "chat_unavailable", env.From, fmt.Sprintf(
+							"member %s could not open side chat %q (%s): %s",
+							env.From, unavailable.Topic, unavailable.ReasonCode, unavailable.Detail))
+					}
+				}
+			}
 			s.afterTaskOutcome(ctx, env, accepted.TaskOutcome)
 			s.afterFileOutcome(ctx, env, accepted.FileOutcome)
 			if env.Type == protocol.MessageFileRequest {
@@ -367,7 +416,7 @@ func (s *Service) submitAnnounce(ctx context.Context, env protocol.Envelope, now
 	if err != nil {
 		return SubmitResult{}, err
 	}
-	if err := s.store.TouchMember(env.From, announce.SkillVersion, announce.Capabilities, now); err != nil {
+	if err := s.store.TouchAnnounce(env.From, announce.SkillVersion, announce.Capabilities, now); err != nil {
 		return SubmitResult{}, err
 	}
 	_, _ = s.store.ClearAlerts("member_absent", env.From, now)
@@ -397,7 +446,7 @@ func (s *Service) submitHeartbeat(ctx context.Context, env protocol.Envelope, no
 	if err != nil {
 		return SubmitResult{}, err
 	}
-	if err := s.store.TouchMember(env.From, payload.SkillVersion, nil, now); err != nil {
+	if err := s.store.TouchHeartbeat(env.From, payload.SkillVersion, now); err != nil {
 		return SubmitResult{}, err
 	}
 	if _, err := s.store.AckQueue(env.From, payload.AckedIDs, now); err != nil {
@@ -537,6 +586,23 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 			}
 			opts.FileEvent = &store.FileEvent{Chunk: &c}
 		}
+	case protocol.MessageChatOpened, protocol.MessageChatUnavailable:
+		// Chat replies carry strict shapes, and the payload task
+		// binding must agree with the envelope task.
+		payload, err := env.OpenPayload(s.identity)
+		if err != nil {
+			_ = s.store.RejectUndecodable(env.From, "chat_undecryptable", now)
+			return opts, fmt.Errorf("%w: chat payload from %q does not open", chat.ErrInvalidPayload, env.From)
+		}
+		if err := chat.ValidatePayload(env.Type, payload); err != nil {
+			_ = s.store.RejectUndecodable(env.From, "invalid_chat_payload", now)
+			return opts, err
+		}
+		if bound := chat.TaskIDOf(env.Type, payload); bound != env.TaskID {
+			_ = s.store.RejectUndecodable(env.From, "chat_task_mismatch", now)
+			return opts, fmt.Errorf("%w: %s envelope task %q != payload task %q",
+				chat.ErrInvalidPayload, env.Type, env.TaskID, bound)
+		}
 	case protocol.MessageEscalate:
 		// Owner-gate escalations carry strict shapes and apply
 		// in the accept transaction; other escalate notices
@@ -620,6 +686,10 @@ func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 		return protocol.Envelope{}, false, fmt.Errorf(
 			"maestro: %s goes through the artifact record (file-send), not generic send", typ)
 	}
+	if chat.IsChatType(typ) {
+		return protocol.Envelope{}, false, fmt.Errorf(
+			"maestro: %s goes through chat-open (maestro request) or comes from the member, not generic send", typ)
+	}
 	return s.sendAsMaestro(ctx, to, typ, taskID, scope, idempotencyKey, payload, false)
 }
 
@@ -644,6 +714,18 @@ func (s *Service) sendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 	}
 	if err := files.ValidatePayload(typ, payload); err != nil {
 		return protocol.Envelope{}, false, err
+	}
+	if err := chat.ValidatePayload(typ, payload); err != nil {
+		return protocol.Envelope{}, false, err
+	}
+	if typ == protocol.MessageChatOpened || typ == protocol.MessageChatUnavailable {
+		return protocol.Envelope{}, false, fmt.Errorf(
+			"maestro: %s is a member reply, never maestro-originated", typ)
+	}
+	if typ == protocol.MessageChatOpen && chat.TaskIDOf(typ, payload) != taskID {
+		return protocol.Envelope{}, false, fmt.Errorf(
+			"%w: chat.open envelope task %q != payload task %q",
+			chat.ErrInvalidPayload, taskID, chat.TaskIDOf(typ, payload))
 	}
 	recipient, ok, err := s.store.GetMember(to)
 	if err != nil {
@@ -1017,10 +1099,21 @@ func (s *Service) CheckAlerts(ctx context.Context) ([]store.Alert, error) {
 		if member.LastSeenAt != nil {
 			lastSeen = *member.LastSeenAt
 		}
-		if now.Sub(lastSeen) > s.cfg.AbsenceThreshold {
+		// Absence alerting follows presence: it never fires while
+		// the member is present (dispatch-eligible), so the
+		// effective threshold is the later of the configured
+		// absence threshold and the present window. The detail
+		// names the presence state (stale/absent).
+		absenceAfter := s.cfg.AbsenceThreshold
+		if s.cfg.TaskAvailableSeenWithin > absenceAfter {
+			absenceAfter = s.cfg.TaskAvailableSeenWithin
+		}
+		if now.Sub(lastSeen) > absenceAfter {
+			state := presenceStateAt(member, now,
+				s.cfg.TaskAvailableSeenWithin, s.cfg.PresenceStaleWithin)
 			raise("member_absent", member.Name, fmt.Sprintf(
-				"member %s unseen since %s (%d unacked queued)",
-				member.Name, lastSeen.Format(time.RFC3339), depths[member.Name]))
+				"member %s is %s, unseen since %s (%d unacked queued)",
+				member.Name, state, lastSeen.Format(time.RFC3339), depths[member.Name]))
 		} else {
 			_, _ = s.store.ClearAlerts("member_absent", member.Name, now)
 		}

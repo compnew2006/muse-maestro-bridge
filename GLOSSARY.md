@@ -33,6 +33,8 @@ record, in Arabic) and the implementation plan
 | **Project** | Long multi-step work: a durable dependency tree at the maestro, each step an ordinary task with its own lifecycle and review. A step task is not created and its assignment is not sent until all its dependencies are accepted by review — enforced in the maestro's registry, not by agreement. |
 | **Checkpoint** | An append-only progress snapshot in the project record: creation, an accepted step, a manual checkpoint, completion, cancellation — with an accepted/total counter, actor, and time. Resume after a crash or absence reads the durable state and checkpoints, not anyone's memory. |
 | **Side-effect class** | The classification of a task's action: repeatable, bound to an idempotency key, or never auto-retried (external sending, payment, deletion). The last class blocks reassignment until the fate of the first attempt is resolved. |
+| **Presence** | A member's freshness at the maestro from the last announce, last heartbeat, and last authenticated envelope: present (seen within 15 minutes, the available-queue dispatch window itself), stale (within 1 hour), or absent (older/never/revoked). Available-queue dispatch goes to present members only, and an absent member holding an in-flight task escalates it (`member_absent`) without silent reassignment. |
+| **Chat open** | The maestro's request (`chat.open`) that a member open a new side chat in its own account on a named topic, answered by `chat.opened` (with the chat title/id when the surface exposes them) or `chat.unavailable` with a closed-set reason code. The bridge cannot open a chat in another account; a member with no side-chat tool declares that, works in the current wake turn, and asks the owner to open the chat. |
 
 ## Usage rules
 

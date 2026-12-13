@@ -172,16 +172,15 @@ func TestAvailableQueueDispatchesToAvailableMember(t *testing.T) {
 	if created2.State != store.TaskAvailable {
 		t.Fatalf("created2 = %+v, want waiting in available queue", created2)
 	}
-	// The busy member finishes; dispatch on result frees + assigns.
+	// The busy member finishes; the result envelope itself is
+	// authenticated activity, so the member is present again and
+	// dispatch on result frees + assigns immediately (presence,
+	// 2026-12-13) — no separate heartbeat needed.
 	f.submitFrom(t, identity, "env-res-avail", protocol.MessageTaskResult,
 		"task-avail", []byte(`{"outcome":"done","evidence":"x","open_risks":[],"plan_revision":1}`))
-	// Heartbeat refreshes last-seen, then dispatch picks the free member.
-	if err := f.st.TouchMember(first, "", nil, f.now); err != nil {
-		t.Fatal(err)
-	}
 	dispatched, err := f.svc.DispatchAvailable(ctx)
-	if err != nil || dispatched != 1 {
-		t.Fatalf("dispatched = %d err=%v", dispatched, err)
+	if err != nil || dispatched != 0 {
+		t.Fatalf("dispatched = %d err=%v, want 0 (already dispatched on result)", dispatched, err)
 	}
 	got, _, _ := f.st.GetTask("task-avail-2")
 	if got.State != store.TaskAssigned || got.Assignee != first {

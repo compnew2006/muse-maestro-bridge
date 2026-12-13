@@ -34,6 +34,14 @@ type Member struct {
 	JoinedAt            time.Time
 	UpdatedAt           time.Time
 	LastSeenAt          *time.Time
+	// LastAnnounceAt / LastHeartbeatAt are the separate presence
+	// stamps (schema v8): when the member last announced
+	// (member.announce, join included) and last heartbeated.
+	// LastSeenAt is the newest of announce, heartbeat, and any
+	// other authenticated envelope from the member. Nil means the
+	// signal was never recorded (or predates schema v8).
+	LastAnnounceAt  *time.Time
+	LastHeartbeatAt *time.Time
 }
 
 // PublicIdentity returns the member's public identity carrying the
@@ -52,11 +60,11 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var confirmed, revoked int
 	var capabilities string
 	var joined, updated int64
-	var lastSeen sql.NullInt64
+	var lastSeen, lastAnnounce, lastHeartbeat sql.NullInt64
 	err := row.Scan(&m.Name, &m.IdentityRole, &m.DefaultRole, &m.CurrentRole,
 		&m.SigningPublicKey, &m.EncryptionPublicKey, &m.Fingerprint,
 		&confirmed, &revoked, &m.SkillVersion, &capabilities,
-		&joined, &updated, &lastSeen)
+		&joined, &updated, &lastSeen, &lastAnnounce, &lastHeartbeat)
 	if err != nil {
 		return Member{}, err
 	}
@@ -68,13 +76,15 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	m.JoinedAt = fromNanos(joined)
 	m.UpdatedAt = fromNanos(updated)
 	m.LastSeenAt = nullNanos(lastSeen)
+	m.LastAnnounceAt = nullNanos(lastAnnounce)
+	m.LastHeartbeatAt = nullNanos(lastHeartbeat)
 	return m, nil
 }
 
 const memberColumns = `name, identity_role, default_role, current_role,
 	signing_public_key, encryption_public_key, fingerprint,
 	confirmed, revoked, skill_version, capabilities,
-	joined_at, updated_at, last_seen_at`
+	joined_at, updated_at, last_seen_at, last_announce_at, last_heartbeat_at`
 
 func getMemberTx(tx *sql.Tx, name string) (Member, bool, error) {
 	member, err := scanMember(tx.QueryRow(
@@ -189,7 +199,7 @@ func (s *Store) RegisterMember(pub protocol.PublicIdentity, skillVersion string,
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO members (`+memberColumns+`)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, NULL, NULL)`,
 			pub.Member, pub.Role, pub.Role, pub.Role,
 			pub.SigningPublicKey, pub.EncryptionPublicKey, fingerprint,
 			skillVersion, string(capsJSON), nanos(now), nanos(now), nanos(now)); err != nil {
@@ -316,10 +326,28 @@ func (s *Store) RevokeMember(member, actor, reason string, now time.Time) error 
 	})
 }
 
-// TouchMember records last-seen (heartbeat/announce) and refreshes
-// skill version/capabilities when supplied. A skill-version change
-// is audited; plain touches are covered by the message audit entry.
+// TouchMember records last-seen (any authenticated activity) and
+// refreshes skill version/capabilities when supplied. It stamps
+// neither presence signal: TouchAnnounce/TouchHeartbeat own those.
+// A skill-version change is audited; plain touches are covered by
+// the message audit entry.
 func (s *Store) TouchMember(member, skillVersion string, capabilities []string, now time.Time) error {
+	return s.touchMember(member, skillVersion, capabilities, "", now)
+}
+
+// TouchAnnounce is TouchMember plus the last-announce presence
+// stamp (member.announce received).
+func (s *Store) TouchAnnounce(member, skillVersion string, capabilities []string, now time.Time) error {
+	return s.touchMember(member, skillVersion, capabilities, "last_announce_at", now)
+}
+
+// TouchHeartbeat is TouchMember plus the last-heartbeat presence
+// stamp (heartbeat received).
+func (s *Store) TouchHeartbeat(member, skillVersion string, now time.Time) error {
+	return s.touchMember(member, skillVersion, nil, "last_heartbeat_at", now)
+}
+
+func (s *Store) touchMember(member, skillVersion string, capabilities []string, stampColumn string, now time.Time) error {
 	if len(skillVersion) > 128 {
 		return errors.New("store: skill version too long")
 	}
@@ -351,8 +379,14 @@ func (s *Store) TouchMember(member, skillVersion string, capabilities []string, 
 		if caps == nil {
 			capsJSON = []byte("[]")
 		}
+		stamp := ""
+		if stampColumn != "" {
+			// Column name is one of two literals chosen above,
+			// never caller input.
+			stamp = ", " + stampColumn + " = " + fmt.Sprint(nanos(now))
+		}
 		_, err = tx.Exec(
-			`UPDATE members SET last_seen_at = ?, skill_version = ?, capabilities = ?, updated_at = ?
+			`UPDATE members SET last_seen_at = ?, skill_version = ?, capabilities = ?, updated_at = ?`+stamp+`
 			 WHERE name = ?`,
 			nanos(now), skillVersion, string(capsJSON), nanos(now), member)
 		return err
