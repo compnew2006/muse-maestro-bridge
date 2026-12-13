@@ -2,6 +2,15 @@
 
 ## Current status (English summary, 2026-12-13)
 
+- **README split (2026-12-13):** the 1,350-line README was compacted to a
+  short English README (description, features, quick start, doc links);
+  details moved verbatim to `docs/architecture.md`, `docs/installation.md`,
+  `docs/install-maestro.md`, `docs/install-client.md`,
+  `docs/install-values.md`, `docs/development.md`, `docs/dspy-learning.md`,
+  and `docs/security.md`. The embedded install prompts were byte-identical
+  to the canonical `prompts/*.md` copies, so they are now linked, not
+  duplicated. Internal links verified.
+
 - **Built and merged:** Tasks 0–13 are merged to `main`, each on its own
   branch and PR with independent review before merge (PRs #5–#18). The
   bridge core is Go 1.26, standard-library-first: maestro service, member
