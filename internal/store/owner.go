@@ -118,6 +118,37 @@ func sensitiveActionNames(actions []task.SensitiveAction) []string {
 	return names
 }
 
+// addedSensitiveActions returns the listed actions in add that the
+// task does not already carry — the ones no earlier owner approval
+// can have covered.
+func addedSensitiveActions(existing, add []task.SensitiveAction) []task.SensitiveAction {
+	var added []task.SensitiveAction
+	for _, a := range add {
+		found := false
+		for _, e := range existing {
+			if e == a {
+				found = true
+			}
+		}
+		if !found {
+			added = append(added, a)
+		}
+	}
+	return added
+}
+
+// gateCoversOtherAction reports whether a pending gate's categories
+// include a listed action beyond the never-auto-retry unresolved
+// category — such a gate is not mooted by fate evidence.
+func gateCoversOtherAction(categories []task.SensitiveAction) bool {
+	for _, a := range categories {
+		if a != task.SensitiveNeverRetryUnknown {
+			return true
+		}
+	}
+	return false
+}
+
 func mergeSensitiveActions(existing, add []task.SensitiveAction) []task.SensitiveAction {
 	merged, err := task.NormalizeSensitiveActions(append(
 		append([]task.SensitiveAction{}, existing...), add...))
@@ -421,6 +452,16 @@ func decideApprovalTx(tx *sql.Tx, req ApprovalRequest, approve bool,
 	if approve {
 		t.OwnerApprovalState = task.OwnerApprovalApproved
 		releaseGateTx(&t, now)
+		if err := updateTaskTx(tx, t, now); err != nil {
+			return req, Task{}, err
+		}
+	} else if t.State == TaskOutcomeUnknown {
+		// Rejecting the gate is not cancelling the task: the
+		// never-auto-retry fate is still unresolved and must not
+		// be erased. The rejection stands on record (no retry
+		// under it); fate resolution proceeds, and a did_not_happen
+		// retry needs a fresh approval.
+		t.OwnerApprovalState = task.OwnerApprovalRejected
 		if err := updateTaskTx(tx, t, now); err != nil {
 			return req, Task{}, err
 		}
@@ -904,11 +945,19 @@ func applyOwnerEventTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, ev
 			t.State == TaskCancelled || t.State == TaskOutcomeResolved {
 			return refuse("task_terminal")
 		}
+		added := addedSensitiveActions(t.SensitiveActions, event.SensitiveActions)
 		actions := mergeSensitiveActions(t.SensitiveActions, event.SensitiveActions)
 		t.SensitiveActions = actions
 		t.Sensitivity = task.SensitivitySensitive
-		if t.OwnerApprovalState != task.OwnerApprovalPending &&
-			t.OwnerApprovalState != task.OwnerApprovalApproved {
+		// A NEW listed action was never covered by an earlier
+		// approval: the gate reopens and execution stops, even on
+		// an approved task. Re-raising only already-approved
+		// actions changes nothing. A new action while a gate is
+		// already pending replaces that request so its categories
+		// name everything awaiting the owner.
+		if len(added) > 0 ||
+			(t.OwnerApprovalState != task.OwnerApprovalPending &&
+				t.OwnerApprovalState != task.OwnerApprovalApproved) {
 			req, err := createApprovalTx(tx, ApprovalKindTaskSensitive, t.ID, t.ID, "",
 				actions, "sensitivity raised by "+env.From+": "+event.Detail, env.From, now)
 			if err != nil {
@@ -1129,6 +1178,8 @@ func applyDirectTx(tx *sql.Tx, t Task, env protocol.Envelope, event TaskEvent,
 				}
 				outcomeCode = "approved_resumed"
 			}
+		} else if t.State == TaskOutcomeUnknown {
+			outcomeCode = "rejected_outcome_unknown_stands"
 		} else {
 			outcomeCode = "rejected_cancelled"
 		}

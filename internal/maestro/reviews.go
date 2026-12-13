@@ -39,10 +39,11 @@ func (s *Service) DispatchReview(ctx context.Context, taskID string, reviewers [
 	if !found {
 		return store.ReviewDetail{}, fmt.Errorf("%w: %s", store.ErrTaskNotFound, taskID)
 	}
-	if t.State == store.TaskAwaitingOwnerApproval || t.State == store.TaskPausedOwner {
+	if t.State == store.TaskAwaitingOwnerApproval || t.State == store.TaskPausedOwner ||
+		t.OwnerApprovalState == task.OwnerApprovalPending {
 		return store.ReviewDetail{}, fmt.Errorf(
-			"%w: task %s is %s; review dispatch waits for owner approval/resume",
-			store.ErrOwnerGate, taskID, t.State)
+			"%w: task %s is %s (approval %s); review dispatch waits for owner approval/resume",
+			store.ErrOwnerGate, taskID, t.State, t.OwnerApprovalState)
 	}
 	if len(reviewers) == 0 {
 		eligible, err := s.store.EligibleReviewers(taskID)
@@ -170,12 +171,18 @@ func (s *Service) DecideReview(ctx context.Context, taskID string, decision task
 // invalidated on record — but top-up dispatch waits for owner
 // approval, never decided on the old quorum.
 func (s *Service) RaiseSensitivity(ctx context.Context, taskID, actor, reason string) (store.Task, error) {
-	updated, err := s.store.RaiseSensitivity(taskID, actor, reason, s.now())
+	return s.RaiseSensitivityWithActions(ctx, taskID, actor, reason, nil)
+}
+
+// RaiseSensitivityWithActions carries listed actions the raise
+// discovered; a new listed action reopens the gate even after an
+// earlier approval (see store.RaiseSensitivityWithActions).
+func (s *Service) RaiseSensitivityWithActions(ctx context.Context, taskID, actor, reason string, actions []task.SensitiveAction) (store.Task, error) {
+	updated, err := s.store.RaiseSensitivityWithActions(taskID, actor, reason, actions, s.now())
 	if err != nil {
 		return store.Task{}, err
 	}
-	if updated.State == store.TaskAwaitingOwnerApproval ||
-		updated.State == store.TaskPausedOwner {
+	if updated.OwnerApprovalState == task.OwnerApprovalPending {
 		s.alertApprovalNeeded(ctx, updated)
 		if updated.Assignee != "" {
 			s.notifyMember(ctx, updated.Assignee, "sensitivity_raised_stop", updated.ID,

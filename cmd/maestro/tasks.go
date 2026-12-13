@@ -415,15 +415,24 @@ func (c *cliEnv) cmdTaskRaiseSensitivity(args []string) error {
 	taskID := fs.String("task", "", "task id")
 	actor := fs.String("actor", "", "member raising the classification")
 	reason := fs.String("reason", "", "why (recorded)")
+	sensitiveActions := fs.String("sensitive-actions", "", "comma-separated listed actions the raise discovered; a new one reopens the owner gate even after an earlier approval")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	var actions []task.SensitiveAction
+	if *sensitiveActions != "" {
+		for _, name := range strings.Split(*sensitiveActions, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				actions = append(actions, task.SensitiveAction(name))
+			}
+		}
 	}
 	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	updated, err := svc.RaiseSensitivity(c.ctx, *taskID, *actor, *reason)
+	updated, err := svc.RaiseSensitivityWithActions(c.ctx, *taskID, *actor, *reason, actions)
 	if err != nil {
 		return err
 	}

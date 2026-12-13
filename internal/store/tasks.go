@@ -780,11 +780,23 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 			t.State = TaskAwaitingReview
 			t.ResultEnvelopeID = env.ID
 			t.OutcomeResolution = OutcomeHappened
-			if err := supersedePendingApprovalsTx(tx, t.ID, "outcome proven by result", now); err != nil {
-				return outcome, err
-			}
+			// Fate evidence moots only the never-auto-retry
+			// retry gate. A gate covering another listed action
+			// stays pending — the result neither cancels it nor
+			// claims an approval the owner never gave; review
+			// dispatch waits for that gate. A mooted retry gate
+			// ends superseded, never approved.
 			if t.OwnerApprovalState == task.OwnerApprovalPending {
-				t.OwnerApprovalState = task.OwnerApprovalApproved
+				req, found, err := getApprovalTx(tx, t.OwnerApprovalID)
+				if err != nil {
+					return outcome, err
+				}
+				if !found || !gateCoversOtherAction(req.Categories) {
+					if err := supersedePendingApprovalsTx(tx, t.ID, "outcome proven by result", now); err != nil {
+						return outcome, err
+					}
+					t.OwnerApprovalState = task.OwnerApprovalSuperseded
+				}
 			}
 			if _, err := appendAuditTx(tx, env.From, "task.outcome_resolved", t.ID,
 				map[string]any{"resolution": string(OutcomeHappened),
@@ -1020,7 +1032,7 @@ func (s *Store) MarkStuck(taskID, reason string, now time.Time) (Task, bool, err
 			t.SensitiveActions = mergeSensitiveActions(t.SensitiveActions,
 				[]task.SensitiveAction{task.SensitiveNeverRetryUnknown})
 			req, err := createApprovalTx(tx, ApprovalKindTaskSensitive, t.ID, t.ID, "",
-				t.SensitiveActions,
+				[]task.SensitiveAction{task.SensitiveNeverRetryUnknown},
 				"never-auto-retry outcome unresolved: retry requires owner approval",
 				"maestro", now)
 			if err != nil {

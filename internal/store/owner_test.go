@@ -317,3 +317,158 @@ func TestRoleAndInviteWaitForOwnerApproval(t *testing.T) {
 		t.Fatal("invite issued after owner rejection")
 	}
 }
+
+// Regression (PR #13 review): a raise carrying a NEW listed action
+// after the owner already approved an earlier gate reopens the gate
+// and stops execution; re-raising an already-approved action does not.
+func TestRaiseWithNewListedActionAfterApprovalReopensGate(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	gated := createOwnerTask(t, st, "task-pay", task.SensitivitySensitive,
+		[]task.SensitiveAction{task.SensitiveMoney})
+	if _, _, err := st.DecideOwnerApproval(gated.OwnerApprovalID, true,
+		"owner", "payment approved", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := st.RecordAccept("task-pay", "worker-a", true, "", "env-a1", t0.Add(2*time.Minute)); err != nil || !out.Accepted {
+		t.Fatalf("accept = %+v err=%v", out, err)
+	}
+	// Same already-approved action: no new gate, work continues.
+	out, err := st.recordTaskEvent("task-pay", "worker-a", "env-raise-same",
+		TaskEvent{Kind: "sensitivity_raise", Detail: "still just money",
+			SensitiveActions: []task.SensitiveAction{task.SensitiveMoney}},
+		t0.Add(3*time.Minute))
+	if err != nil || out.Task.State != TaskRunning ||
+		out.Task.OwnerApprovalState != task.OwnerApprovalApproved ||
+		out.ApprovalID != gated.OwnerApprovalID {
+		t.Fatalf("same-action raise = %+v err=%v, want still running approved", out, err)
+	}
+	// New listed action the owner never approved: gate reopens.
+	out, err = st.recordTaskEvent("task-pay", "worker-a", "env-raise-new",
+		TaskEvent{Kind: "sensitivity_raise", Detail: "now also sends externally",
+			SensitiveActions: []task.SensitiveAction{task.SensitiveExternalSend}},
+		t0.Add(4*time.Minute))
+	if err != nil || out.Task.State != TaskAwaitingOwnerApproval ||
+		out.Task.PausedFrom != TaskRunning ||
+		out.Task.OwnerApprovalState != task.OwnerApprovalPending ||
+		out.ApprovalID == "" || out.ApprovalID == gated.OwnerApprovalID {
+		t.Fatalf("new-action raise = %+v err=%v, want reopened gate", out, err)
+	}
+	prog, err := st.RecordProgress("task-pay", "worker-a", "env-p1", t0.Add(5*time.Minute))
+	if err != nil || prog.Recorded || prog.Refusal != "owner_approval_pending" {
+		t.Fatalf("progress at reopened gate = %+v err=%v, want refused", prog, err)
+	}
+	// The store/maestro raise path with actions reopens the same way.
+	if _, _, err := st.DecideOwnerApproval(out.ApprovalID, true,
+		"owner", "send approved too", t0.Add(6*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	raised, err := st.RaiseSensitivityWithActions("task-pay", "reviewer-a",
+		"touches production settings",
+		[]task.SensitiveAction{task.SensitiveProductionSettings}, t0.Add(7*time.Minute))
+	if err != nil || raised.State != TaskAwaitingOwnerApproval ||
+		raised.PausedFrom != TaskRunning ||
+		raised.OwnerApprovalState != task.OwnerApprovalPending {
+		t.Fatalf("store raise with new action = %+v err=%v, want reopened gate", raised, err)
+	}
+}
+
+// Regression (PR #13 review): a result proving an outcome_unknown
+// fate does not cancel a gate raised for another listed action, and
+// never claims owner approval the owner did not give.
+func TestOutcomeUnknownResultKeepsOtherActionGate(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	createNamed(t, st, "task-send", "worker-a", task.SideEffectNeverAutoRetry)
+	if _, err := st.RecordAccept("task-send", "worker-a", true, "", "env-a1", t0); err != nil {
+		t.Fatal(err)
+	}
+	stuck, _, err := st.MarkStuck("task-send", "heartbeat_and_progress_timeout", t0.Add(time.Hour))
+	if err != nil || stuck.State != TaskOutcomeUnknown ||
+		stuck.OwnerApprovalState != task.OwnerApprovalPending {
+		t.Fatalf("stuck = %+v err=%v", stuck, err)
+	}
+	// Another listed action is raised while the fate is unresolved.
+	out, err := st.recordTaskEvent("task-send", "worker-a", "env-raise-ext",
+		TaskEvent{Kind: "sensitivity_raise", Detail: "also publishes externally",
+			SensitiveActions: []task.SensitiveAction{task.SensitiveExternalSend}},
+		t0.Add(2*time.Hour))
+	if err != nil || out.Task.State != TaskOutcomeUnknown ||
+		out.Task.OwnerApprovalState != task.OwnerApprovalPending || out.ApprovalID == "" {
+		t.Fatalf("raise during outcome_unknown = %+v err=%v", out, err)
+	}
+	gateID := out.ApprovalID
+	// The result proves the attempt happened; the external-send gate
+	// is not the owner's to lose by evidence — it stays pending.
+	res, err := st.RecordResult("task-send", "worker-a", "env-r1", t0.Add(3*time.Hour))
+	if err != nil || res.Disposition != ResultPendingReview ||
+		res.Task.State != TaskAwaitingReview ||
+		res.Task.OutcomeResolution != OutcomeHappened ||
+		res.Task.OwnerApprovalState != task.OwnerApprovalPending ||
+		res.Task.OwnerApprovalID != gateID {
+		t.Fatalf("result = %+v err=%v, want other-action gate still pending", res, err)
+	}
+	req, found, err := st.GetApproval(gateID)
+	if err != nil || !found || req.State != ApprovalPending {
+		t.Fatalf("gate after result = %+v found=%v err=%v, want pending", req, found, err)
+	}
+
+	// Pure never-retry gate: the result moots it as superseded,
+	// never as owner-approved.
+	createNamed(t, st, "task-pay", "worker-a", task.SideEffectNeverAutoRetry)
+	if _, err := st.RecordAccept("task-pay", "worker-a", true, "", "env-a2", t0.Add(4*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	stuck, _, err = st.MarkStuck("task-pay", "heartbeat_and_progress_timeout", t0.Add(5*time.Hour))
+	if err != nil || stuck.State != TaskOutcomeUnknown {
+		t.Fatalf("stuck = %+v err=%v", stuck, err)
+	}
+	res, err = st.RecordResult("task-pay", "worker-a", "env-r2", t0.Add(6*time.Hour))
+	if err != nil || res.Task.OwnerApprovalState == task.OwnerApprovalApproved {
+		t.Fatalf("result claimed approval = %+v err=%v", res, err)
+	}
+	if res.Task.OwnerApprovalState != task.OwnerApprovalSuperseded {
+		t.Fatalf("mooted gate state = %s, want superseded", res.Task.OwnerApprovalState)
+	}
+	req, found, err = st.GetApproval(stuck.OwnerApprovalID)
+	if err != nil || !found || req.State != ApprovalSuperseded {
+		t.Fatalf("mooted request = %+v found=%v err=%v, want superseded", req, found, err)
+	}
+}
+
+// Regression (PR #13 review): rejecting a gate while the fate is
+// outcome_unknown records the rejection but neither cancels the
+// task nor erases the unresolved fate.
+func TestRejectGateDuringOutcomeUnknownKeepsFate(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	createNamed(t, st, "task-pay", "worker-a", task.SideEffectNeverAutoRetry)
+	if _, err := st.RecordAccept("task-pay", "worker-a", true, "", "env-a1", t0); err != nil {
+		t.Fatal(err)
+	}
+	stuck, _, err := st.MarkStuck("task-pay", "heartbeat_and_progress_timeout", t0.Add(time.Hour))
+	if err != nil || stuck.State != TaskOutcomeUnknown || stuck.OwnerApprovalID == "" {
+		t.Fatalf("stuck = %+v err=%v", stuck, err)
+	}
+	req, after, err := st.DecideOwnerApproval(stuck.OwnerApprovalID, false,
+		"owner", "no retry, whatever happened", t0.Add(2*time.Hour))
+	if err != nil || req.State != ApprovalRejected ||
+		after.State != TaskOutcomeUnknown ||
+		after.OutcomeResolution != "" ||
+		after.StuckReason != "heartbeat_and_progress_timeout" ||
+		after.OwnerApprovalState != task.OwnerApprovalRejected {
+		t.Fatalf("reject during outcome_unknown = req %+v task %+v err=%v", req, after, err)
+	}
+	if _, err := st.ReassignTask("task-pay", "reviewer-a", "maestro", "retry", t0.Add(2*time.Hour)); err == nil {
+		t.Fatal("reassigned while fate still unknown after gate rejection")
+	}
+	// Fate resolution still works afterwards, and a did_not_happen
+	// retry still needs a fresh owner approval.
+	resolved, err := st.ResolveOutcome("task-pay", OutcomeDidNotHappen, "maestro",
+		"provider confirms no charge", t0.Add(3*time.Hour))
+	if err != nil || resolved.State != TaskAwaitingOwnerApproval ||
+		resolved.OwnerApprovalState != task.OwnerApprovalPending ||
+		resolved.OwnerApprovalID == "" || resolved.OwnerApprovalID == stuck.OwnerApprovalID {
+		t.Fatalf("resolved after rejection = %+v err=%v, want fresh retry gate", resolved, err)
+	}
+}

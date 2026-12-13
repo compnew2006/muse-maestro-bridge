@@ -73,8 +73,11 @@ func (s *Service) DecideOwnerApproval(ctx context.Context, approvalID string, ap
 			t = refreshed
 		}
 	} else if t.Assignee != "" {
-		s.notifyMember(ctx, t.Assignee, "owner_rejected", t.ID,
-			fmt.Sprintf("task %s was rejected by the owner (%s); stop work on it", t.ID, reason),
+		detail := fmt.Sprintf("task %s was rejected by the owner (%s); stop work on it", t.ID, reason)
+		if t.State == store.TaskOutcomeUnknown {
+			detail = fmt.Sprintf("task %s: owner rejected the gate (%s); the task is not cancelled — its never-auto-retry fate is still unresolved, do not retry it", t.ID, reason)
+		}
+		s.notifyMember(ctx, t.Assignee, "owner_rejected", t.ID, detail,
 			"task-notice:owner-rejected:"+approvalID)
 	}
 	return req, t, nil
@@ -89,6 +92,13 @@ func (s *Service) afterGateRelease(ctx context.Context, t store.Task) {
 			s.cfg.Logger.Warn("send assign after owner approval", "task", t.ID, "error", err)
 			s.raiseAlert(ctx, "task_assign_send_failed", t.Assignee,
 				fmt.Sprintf("task %s approved by owner but assign envelope failed: %v", t.ID, err))
+		} else if t.Assignee != "" {
+			// Explicit resume: a member told to stop at the gate
+			// is told to proceed, not left to infer it from a
+			// re-sent assign for the same attempt.
+			s.notifyMember(ctx, t.Assignee, "owner_approved_resume", t.ID,
+				fmt.Sprintf("task %s: owner approval recorded; resume work under plan revision %d", t.ID, t.PlanRevision),
+				fmt.Sprintf("task-notice:owner-approved:%s:%s:%d:%d", t.ID, t.OwnerApprovalID, t.Attempt, t.PlanRevision))
 		}
 	case store.TaskAvailable:
 		if _, err := s.DispatchAvailable(ctx); err != nil {
@@ -257,6 +267,11 @@ func (s *Service) afterOwnerOutcome(ctx context.Context, env protocol.Envelope, 
 			}
 		}
 	case "owner_approval", "sensitivity_raise":
+		if t.OwnerApprovalState != task.OwnerApprovalPending {
+			// Re-raise of already-approved actions: no gate
+			// reopened, work continues, nobody is told to stop.
+			return
+		}
 		s.alertApprovalNeeded(ctx, t)
 		if t.Assignee != "" {
 			kind := "owner_approval_wait"

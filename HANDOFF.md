@@ -1483,6 +1483,22 @@ go1.26.0): اختبارات الرفع/الحارس الثمانية PASS
 - **never-auto-retry**: مصير غير محسوم يضيف
   `never_auto_retry_unresolved` ويفتح بوابة؛ `did_not_happen`
   يوقف عندها فحسم المصير ليس إذن إعادة.
+- **جولة إصلاح مراجعة PR #13 (4 موانع مؤكدة، اختبارات انحدار
+  حمراء أولًا)**: (1) رفع بفعل مدرج جديد بعد موافقة يعيد فتح
+  البوابة ويوقف التنفيذ (مغلّف `sensitivity_raise` و
+  `RaiseSensitivityWithActions`/`task-raise-sensitivity
+  --sensitive-actions`)، وإعادة رفع فعل موافق عليه لا توقف؛
+  (2) نتيجة `outcome_unknown` تثبت المصير ولا تلغي بوابة فعل
+  آخر (تبقى معلقة وتمنع إرسال المراجعة) ولا تدّعي `approved`
+  (بوابة إعادة المحاولة وحدها تنتهي `superseded`، وفئات بوابة
+  `MarkStuck` هي `never_auto_retry_unresolved` فقط)؛ (3) رفض
+  بوابة أثناء `outcome_unknown` مسجل بلا إلغاء مهمة ولا مسح
+  مصير، و`did_not_happen` بعده يحتاج موافقة جديدة؛ (4) رفع
+  أثناء `assigned` ثم موافقة: مفتاح idempotency إرسال assign
+  يربط بصمة المحتوى (حالة الموافقة داخله) فيصل العضو assign
+  جديد + إشعار استئناف صريح، وإعادة إرسال مطابق تُدمج بلا
+  نسخة. حمولة assign تحمل حالة الموافقة المسجلة كما هي، لا
+  تُستنتج `approved` من الحساسية.
 - **سجل**: مخطط v5 (`owner_approvals` + `override_events`
   إلحاقيان بلا حذف، أعمدة تصنيف/بوابة/إيقاف/`plan_revision`،
   حالات `awaiting_owner_approval`/`paused_owner` مع

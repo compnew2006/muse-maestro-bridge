@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -155,11 +156,14 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 // sendAssign seals and routes the assign envelope for the task's
 // current attempt and plan revision. The payload is rebuilt from
 // the task record so gate state, classification, and revision on
-// the wire always match the record (approved sensitive work says
-// approved; a narrowing resume carries the new revision). The
-// idempotency key binds task+attempt+revision, so a retry never
-// queues a second copy and a reassignment or narrowing is a new
-// envelope.
+// the wire always match the record (the recorded approval state is
+// carried as-is, never inferred approved from sensitivity; a
+// narrowing resume carries the new revision). The idempotency key
+// binds task+attempt+revision+content hash, so an identical retry
+// never queues a second copy, while a reassignment, a narrowing, or
+// a gate release that changed the brief/approval state (raise while
+// assigned, then approval) is a new envelope the member actually
+// receives instead of an idempotency clash with the original.
 func (s *Service) sendAssign(ctx context.Context, t store.Task) error {
 	return s.sendAssignScoped(ctx, t, "")
 }
@@ -184,8 +188,16 @@ func (s *Service) sendAssignScoped(ctx context.Context, t store.Task, narrowedSc
 	if assign.SensitiveActions == nil {
 		assign.SensitiveActions = []task.SensitiveAction{}
 	}
+	assign.OwnerApproval = t.OwnerApprovalState
 	if t.Sensitivity == task.SensitivitySensitive {
-		assign.OwnerApproval = task.OwnerApprovalApproved
+		if assign.OwnerApproval != task.OwnerApprovalApproved &&
+			assign.OwnerApproval != task.OwnerApprovalPending {
+			// Sensitive work with no approval on record (legacy
+			// row, mooted or rejected gate) says pending: the
+			// assign claims no approval it cannot name, and the
+			// client refuses it at the gate.
+			assign.OwnerApproval = task.OwnerApprovalPending
+		}
 	} else {
 		assign.OwnerApproval = task.OwnerApprovalNotRequired
 	}
@@ -197,9 +209,10 @@ func (s *Service) sendAssignScoped(ctx context.Context, t store.Task, narrowedSc
 	if err != nil {
 		return err
 	}
+	digest := sha256.Sum256(payload)
 	_, _, err = s.sendAsMaestro(ctx, t.Assignee, protocol.MessageTaskAssign,
 		t.ID, protocol.ScopePairwise,
-		fmt.Sprintf("task-assign:%s:%d:%d", t.ID, t.Attempt, t.PlanRevision), payload, true)
+		fmt.Sprintf("task-assign:%s:%d:%d:%x", t.ID, t.Attempt, t.PlanRevision, digest[:8]), payload, true)
 	return err
 }
 

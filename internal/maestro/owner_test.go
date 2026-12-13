@@ -49,8 +49,9 @@ func TestSensitiveAssignWaitsForOwnerApproval(t *testing.T) {
 	if _, _, err := f.svc.DecideOwnerApproval(ctx, created.OwnerApprovalID, true, "owner approved payment"); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.mailbox.inboxCount("worker-a"); got != 1 {
-		t.Fatalf("assign envelope after approval: inbox=%d, want 1", got)
+	// Assign envelope plus the explicit owner-approved resume notice.
+	if got := f.mailbox.inboxCount("worker-a"); got != 2 {
+		t.Fatalf("assign+resume after approval: inbox=%d, want 2", got)
 	}
 	if _, _, err := f.svc.DecideOwnerApproval(ctx, created.OwnerApprovalID, true, "again"); err == nil {
 		t.Fatal("approval decided twice")
@@ -202,5 +203,88 @@ func TestMemberApprovalRequestAndRaiseGate(t *testing.T) {
 	// Listed action cannot be lowered away, even by owner.
 	if _, err := f.svc.LowerSensitivity(ctx, "task-1", task.SensitivityNormal, "owner lowers"); err == nil {
 		t.Fatal("listed sensitive action lowered away")
+	}
+}
+
+// Regression (PR #13 review): raise while assigned, then owner
+// approval — the member must actually receive the resumed assign.
+// The re-sent assign carries the new sensitive/approved content, so
+// its idempotency key must distinguish it from the original assign;
+// an identical retry still dedups.
+func TestRaiseWhileAssignedThenApprovalResendsAssign(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	ctx := context.Background()
+	if _, err := f.svc.AssignTask(ctx, assignParams("task-1", "worker-a", task.SideEffectRepeatable)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.mailbox.inboxCount("worker-a"); got != 1 {
+		t.Fatalf("initial assign inbox=%d, want 1", got)
+	}
+	raised, err := f.svc.RaiseSensitivity(ctx, "task-1", "reviewer-a", "touches payments")
+	if err != nil || raised.State != store.TaskAwaitingOwnerApproval ||
+		raised.PausedFrom != store.TaskAssigned || raised.OwnerApprovalID == "" {
+		t.Fatalf("raised = %+v err=%v", raised, err)
+	}
+	before := f.mailbox.inboxCount("worker-a") // assign + stop notice
+	if _, _, err := f.svc.DecideOwnerApproval(ctx, raised.OwnerApprovalID, true, "owner approved"); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ := f.st.GetTask("task-1")
+	if got.State != store.TaskAssigned || got.OwnerApprovalState != task.OwnerApprovalApproved {
+		t.Fatalf("after approval = %+v, want assigned approved", got)
+	}
+	// A new assign envelope (sensitive, approved) plus a resume
+	// notice reach the member; the original assign does not swallow
+	// them by idempotency.
+	assigns := 0
+	resumes := 0
+	for _, body := range f.mailboxBodies("worker-a") {
+		env, err := protocol.Decode([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := env.OpenPayload(f.worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch env.Type {
+		case protocol.MessageTaskAssign:
+			assigns++
+			assign, err := task.ParseAssign(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if assigns == 2 && (assign.Sensitivity != task.SensitivitySensitive ||
+				assign.OwnerApproval != task.OwnerApprovalApproved) {
+				t.Fatalf("resumed assign = %+v, want sensitive approved", assign)
+			}
+		case protocol.MessageEscalate:
+			if strings.Contains(string(payload), "owner_approved_resume") {
+				resumes++
+			}
+		}
+	}
+	if assigns != 2 || resumes != 1 {
+		t.Fatalf("assigns=%d resumes=%d inbox before=%d now=%d, want 2 assigns and 1 resume",
+			assigns, resumes, before, f.mailbox.inboxCount("worker-a"))
+	}
+	// Identical re-send of the same approved assign dedups: no
+	// third copy queues.
+	if err := f.svc.sendAssign(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	assigns = 0
+	for _, body := range f.mailboxBodies("worker-a") {
+		env, err := protocol.Decode([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if env.Type == protocol.MessageTaskAssign {
+			assigns++
+		}
+	}
+	if assigns != 2 {
+		t.Fatalf("identical assign retry queued a copy: assigns=%d", assigns)
 	}
 }
