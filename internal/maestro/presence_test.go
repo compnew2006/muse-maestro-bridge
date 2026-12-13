@@ -211,3 +211,109 @@ func TestMemberActivityRefreshesPresence(t *testing.T) {
 		t.Fatalf("activity forged announce/heartbeat stamps: %+v", worker)
 	}
 }
+
+// A replayed heartbeat (or announce) envelope must not revive an
+// absent member: presence stamps move only on a genuinely new
+// envelope, never on a duplicate redelivery a relay can replay.
+// Regression for the PR #20 review blocker.
+func TestReplayedHeartbeatDoesNotRevivePresence(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	ctx := context.Background()
+
+	hb, err := protocol.NewHeartbeatEnvelope(f.worker, f.maestro.Public(),
+		protocol.HeartbeatPayload{SkillVersion: protocol.CurrentSkillVersion},
+		"env-hb-replay", "env-hb-replay", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	announce, err := protocol.NewAnnounceEnvelope(f.reviewer, "maestro",
+		"env-ann-replay", "env-ann-replay", protocol.CurrentSkillVersion, nil, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, env := range []protocol.Envelope{hb, announce} {
+		res, err := f.svc.Submit(ctx, env)
+		if err != nil || res.Duplicate {
+			t.Fatalf("first submit %s: res=%+v err=%v", env.ID, res, err)
+		}
+	}
+
+	// Both members go absent; an absence alert is open for worker-a.
+	f.now = t0.Add(2 * time.Hour)
+	if _, _, err := f.st.RaiseAlert("member_absent", "worker-a", "gone", f.now, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := f.svc.Presence()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := presenceByName(t, rows, "worker-a").State; got != PresenceAbsent {
+		t.Fatalf("worker state before replay = %s, want absent", got)
+	}
+
+	// Replay the exact same envelopes two hours later.
+	for _, env := range []protocol.Envelope{hb, announce} {
+		res, err := f.svc.Submit(ctx, env)
+		if err != nil {
+			t.Fatalf("replay %s: %v", env.ID, err)
+		}
+		if !res.Duplicate {
+			t.Fatalf("replay %s: Duplicate = false, want true", env.ID)
+		}
+	}
+
+	rows, err = f.svc.Presence()
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := presenceByName(t, rows, "worker-a")
+	if worker.State != PresenceAbsent {
+		t.Fatalf("replayed heartbeat revived worker: state = %s, want absent", worker.State)
+	}
+	if worker.Member.LastHeartbeatAt == nil || !worker.Member.LastHeartbeatAt.Equal(t0) {
+		t.Fatalf("last_heartbeat_at = %v, want unchanged %v", worker.Member.LastHeartbeatAt, t0)
+	}
+	if worker.Member.LastSeenAt == nil || !worker.Member.LastSeenAt.Equal(t0) {
+		t.Fatalf("last_seen_at = %v, want unchanged %v", worker.Member.LastSeenAt, t0)
+	}
+	reviewer := presenceByName(t, rows, "reviewer-a")
+	if reviewer.State != PresenceAbsent {
+		t.Fatalf("replayed announce revived reviewer: state = %s, want absent", reviewer.State)
+	}
+	if reviewer.Member.LastAnnounceAt == nil || !reviewer.Member.LastAnnounceAt.Equal(t0) {
+		t.Fatalf("last_announce_at = %v, want unchanged %v", reviewer.Member.LastAnnounceAt, t0)
+	}
+	// The replay must not clear the absence alert either.
+	alerts, err := f.st.ListAlerts(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, alert := range alerts {
+		if alert.Kind == "member_absent" && alert.Member == "worker-a" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("replayed heartbeat cleared member_absent alert: %+v", alerts)
+	}
+
+	// A genuinely new heartbeat still revives presence.
+	fresh, err := protocol.NewHeartbeatEnvelope(f.worker, f.maestro.Public(),
+		protocol.HeartbeatPayload{SkillVersion: protocol.CurrentSkillVersion},
+		"env-hb-fresh", "env-hb-fresh", f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.svc.Submit(ctx, fresh); err != nil || res.Duplicate {
+		t.Fatalf("fresh heartbeat: res=%+v err=%v", res, err)
+	}
+	rows, err = f.svc.Presence()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := presenceByName(t, rows, "worker-a").State; got != PresencePresent {
+		t.Fatalf("worker state after fresh heartbeat = %s, want present", got)
+	}
+}

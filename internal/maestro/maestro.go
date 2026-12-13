@@ -416,12 +416,19 @@ func (s *Service) submitAnnounce(ctx context.Context, env protocol.Envelope, now
 	if err != nil {
 		return SubmitResult{}, err
 	}
-	if err := s.store.TouchAnnounce(env.From, announce.SkillVersion, announce.Capabilities, now); err != nil {
-		return SubmitResult{}, err
-	}
-	_, _ = s.store.ClearAlerts("member_absent", env.From, now)
-	if _, err := s.DispatchAvailable(ctx); err != nil {
-		s.cfg.Logger.Warn("dispatch on announce", "member", env.From, "error", err)
+	if !accepted.Duplicate {
+		// Presence moves only on a genuinely new envelope: a
+		// replayed announce a relay redelivers must not revive an
+		// absent member, clear its absence alert, or trigger
+		// dispatch. Redelivery below still re-offers unacked mail
+		// on a duplicate, like the duplicate task.accept re-offer.
+		if err := s.store.TouchAnnounce(env.From, announce.SkillVersion, announce.Capabilities, now); err != nil {
+			return SubmitResult{}, err
+		}
+		_, _ = s.store.ClearAlerts("member_absent", env.From, now)
+		if _, err := s.DispatchAvailable(ctx); err != nil {
+			s.cfg.Logger.Warn("dispatch on announce", "member", env.From, "error", err)
+		}
 	}
 	result := SubmitResult{Duplicate: accepted.Duplicate}
 	if s.mailbox != nil && env.From != s.cfg.Name {
@@ -445,6 +452,15 @@ func (s *Service) submitHeartbeat(ctx context.Context, env protocol.Envelope, no
 	accepted, err := s.store.AcceptEnvelope(env, wire, false, false, now)
 	if err != nil {
 		return SubmitResult{}, err
+	}
+	if accepted.Duplicate {
+		// A replayed heartbeat is not a new beat: it must not
+		// refresh last-heartbeat/last-seen, clear the absence
+		// alert, ack mail, or trigger dispatch — otherwise a
+		// relay replaying an old envelope revives an absent
+		// member's presence. Exactly-once, like the generic
+		// envelope path.
+		return SubmitResult{Duplicate: true}, nil
 	}
 	if err := s.store.TouchHeartbeat(env.From, payload.SkillVersion, now); err != nil {
 		return SubmitResult{}, err

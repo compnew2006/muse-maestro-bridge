@@ -2304,6 +2304,17 @@ pass 3 / fail 0
   نشاط يحدّث الحضور، CLI). ملحوظة سلوك: نتيجة العضو صارت
   تحدّث حضوره فيُوزَّع له فورًا عند تحرره؛ حُدّث اختبار
   التوزيع القديم ليعكس ذلك صراحة.
+- إصلاح عيب مانع من مراجعة PR #20 (2026-12-13): إعادة تشغيل
+  مغلّف heartbeat (أو announce) قديم مكرر كانت تحدّث
+  `last_heartbeat_at`/`last_announce_at` و`last_seen_at` فتُحيي
+  حضور عضو غائب وتمسح تنبيه `member_absent` وتطلق توزيعًا،
+  لأن `submitHeartbeat`/`submitAnnounce` تجاهلا
+  `accepted.Duplicate`. الآن التكرار بلا أي أثر جانبي للحضور
+  (إعادة عرض البريد غير المؤكد عند announce مكرر باقية كإعادة
+  عرض تأكيد accept)، واختبار regression
+  `TestReplayedHeartbeatDoesNotRevivePresence` يثبت أن replay
+  بعد ساعتين يبقي العضو absent بختمين بلا تغيير وتنبيه قائم،
+  وأن نبضًا جديدًا فعليًا يعيد الحضور.
 
 ```text
 $ ~/go/bin/gofmt -l .            (نظيف)
