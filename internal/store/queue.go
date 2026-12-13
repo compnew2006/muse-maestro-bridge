@@ -180,6 +180,9 @@ type AcceptResult struct {
 	// TaskOutcome is set when a task lifecycle event was applied
 	// in the accept transaction (AcceptOptions.TaskEvent).
 	TaskOutcome *TaskOutcome
+	// FileOutcome is set when a file manifest/chunk was applied
+	// in the accept transaction (AcceptOptions.FileEvent).
+	FileOutcome *FileOutcome
 }
 
 func messageDetail(env protocol.Envelope) map[string]any {
@@ -212,6 +215,13 @@ type AcceptOptions struct {
 	// the whole unit instead of finding a burned idempotency key
 	// with its transition lost.
 	TaskEvent *TaskEvent
+	// FileEvent is the parsed file.manifest/file.chunk content of
+	// an envelope addressed to the maestro, applied in this
+	// transaction for the same exactly-once reason: a version is
+	// allocated and a chunk stored only for an authenticated,
+	// non-duplicate envelope, and a failure rolls the acceptance
+	// back so redelivery redoes the whole unit.
+	FileEvent *FileEvent
 }
 
 // AcceptEnvelope is AcceptEnvelopeWithOptions with no side effects.
@@ -357,6 +367,13 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 				return err
 			}
 			result.TaskOutcome = &outcome
+		}
+		if opts.FileEvent != nil {
+			outcome, err := applyFileEventTx(tx, env, *opts.FileEvent, now)
+			if err != nil {
+				return err
+			}
+			result.FileOutcome = &outcome
 		}
 		if queue {
 			status := QueueLocal

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"muse-maestro-bridge/internal/files"
 	"muse-maestro-bridge/internal/mailbox"
 	"muse-maestro-bridge/internal/memory"
 	"muse-maestro-bridge/internal/protocol"
@@ -388,6 +389,15 @@ func (c *Client) Send(ctx context.Context, params SendParams) (SendResult, error
 	if err := task.ValidatePayload(params.Type, params.Payload); err != nil {
 		return SendResult{}, err
 	}
+	if err := files.ValidatePayload(params.Type, params.Payload); err != nil {
+		return SendResult{}, err
+	}
+	// File direction (Task 10): uploads/requests to the maestro
+	// canonical home only; distribution comes from the maestro.
+	if (params.Type == protocol.MessageFileManifest || params.Type == protocol.MessageFileChunk ||
+		params.Type == protocol.MessageFileRequest) && params.To != c.maestroName {
+		return SendResult{}, fmt.Errorf("client: %s goes to the maestro only, not %q", params.Type, params.To)
+	}
 	// Review direction: only the maestro opens review, and
 	// verdicts go to the maestro alone — a verdict to another
 	// reviewer would break independence before they record theirs.
@@ -704,6 +714,16 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 	if err := task.ValidatePayload(env.Type, payload); err != nil {
 		return reject("invalid_task_payload", true)
 	}
+	if err := files.ValidatePayload(env.Type, payload); err != nil {
+		return reject("invalid_file_payload", true)
+	}
+	if (env.Type == protocol.MessageFileManifest || env.Type == protocol.MessageFileChunk) &&
+		env.From != c.maestroName {
+		return reject("file_not_maestro", true)
+	}
+	if env.Type == protocol.MessageFileRequest {
+		return reject("file_request_misdirected", true)
+	}
 	if (env.Type == protocol.MessageTaskAssign || env.Type == protocol.MessageReviewRequest) &&
 		env.From != c.maestroName {
 		return reject("task_assign_not_maestro", true)
@@ -814,6 +834,25 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 			escalated, err := c.escalateTx(tx, "work_refused", reason, env, now, false)
 			outcome.escalated = escalated
 			return err
+		}
+		// Artifact distributions assemble in this transaction:
+		// intermediate chunks are done without waking the agent;
+		// the completing chunk (or a reference manifest) stays
+		// pending as the one wake event, payload replaced by a
+		// summary. The filesystem write happens before commit, so
+		// a crash redelivers and the identical rewrite is a no-op.
+		if env.Type == protocol.MessageFileManifest || env.Type == protocol.MessageFileChunk {
+			wake, err := c.applyInboundFileTx(tx, env, payload, now)
+			if err != nil {
+				return err
+			}
+			if !wake {
+				if _, err := tx.Exec(`UPDATE inbound SET state = ?, done_at = ?
+					WHERE from_member = ? AND envelope_id = ?`,
+					StateDone, now.UnixNano(), env.From, env.ID); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})

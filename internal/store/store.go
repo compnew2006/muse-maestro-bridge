@@ -38,14 +38,15 @@ import (
 // Schema v2 adds the collaboration-trace log (Task 6, RoMem-lite);
 // v3 adds the task lifecycle record (Task 7); v4 adds the review
 // loop record (Task 8: rounds, assignments, repair count); v5 adds
-// owner approval gates and override events (Task 9).
+// owner approval gates and override events (Task 9); v6 adds the
+// artifact registry (Task 10: versions, chunks, canonical copy).
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
 // version stamp advances; no older data is touched, except that a
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 5
+const schemaVersion = 6
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -363,6 +364,52 @@ func (s *Store) migrate() error {
 		`CREATE TRIGGER IF NOT EXISTS override_events_no_delete
 			BEFORE DELETE ON override_events
 			BEGIN SELECT RAISE(ABORT, 'override event log is append-only'); END`,
+		// Artifacts (Task 10): the maestro is the canonical home.
+		// Every submitted version is kept (pending, complete,
+		// conflict, accepted, rejected, reference); the canonical
+		// pointer moves only on explicit accept. Content rests
+		// here once assembled and hash-verified; chunks are the
+		// in-flight assembly buffer and are deleted on completion.
+		// Version rows are history: never retention-deleted.
+		`CREATE TABLE IF NOT EXISTS artifacts (
+			artifact_id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			canonical_version INTEGER NOT NULL DEFAULT 0,
+			created_by TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS artifact_versions (
+			artifact_id TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			base_version INTEGER NOT NULL,
+			mode TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			sha256 TEXT NOT NULL,
+			chunk_count INTEGER NOT NULL,
+			state TEXT NOT NULL,
+			conflict INTEGER NOT NULL DEFAULT 0,
+			submitted_by TEXT NOT NULL,
+			task_id TEXT NOT NULL DEFAULT '',
+			reference TEXT NOT NULL DEFAULT '',
+			content BLOB,
+			created_at INTEGER NOT NULL,
+			completed_at INTEGER,
+			decided_by TEXT NOT NULL DEFAULT '',
+			decision_reason TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (artifact_id, version))`,
+		`CREATE TABLE IF NOT EXISTS artifact_chunks (
+			artifact_id TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			idx INTEGER NOT NULL,
+			sha256 TEXT NOT NULL,
+			data BLOB NOT NULL,
+			PRIMARY KEY (artifact_id, version, idx))`,
+		`CREATE TRIGGER IF NOT EXISTS artifact_versions_no_delete
+			BEFORE DELETE ON artifact_versions
+			BEGIN SELECT RAISE(ABORT, 'artifact version history is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS artifacts_no_delete
+			BEFORE DELETE ON artifacts
+			BEGIN SELECT RAISE(ABORT, 'artifact registry is append-only'); END`,
 	}
 	for _, stmt := range statements {
 		if _, err := s.db.Exec(stmt); err != nil {

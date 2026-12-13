@@ -67,6 +67,10 @@ const usage = `usage: client <command> [flags]
   owner-direct-report    report direct owner intervention from your chat
   owner-approval-request park a task at the owner gate before a sensitive action
   sensitivity-raise      raise a task to sensitive (owner gate)
+  file-upload   upload an artifact (<=2MiB) to the maestro canonical home
+  file-reference register an oversize artifact by reference + hash
+  file-request  fetch an artifact version (0 = canonical) from the maestro
+  file-list     received artifacts and their local assembly state
 
 common flags: --db (env CLIENT_DB), --identity (env CLIENT_IDENTITY),
 --token-file (env CLIENT_TOKEN_FILE), --mailbox-url (env CLIENT_MAILBOX_URL);
@@ -99,6 +103,8 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"owner-direct-report":    c.cmdOwnerDirectReport,
 		"owner-approval-request": c.cmdOwnerApprovalRequest,
 		"sensitivity-raise":      c.cmdSensitivityRaise,
+		"file-upload":            c.cmdFileUpload, "file-reference": c.cmdFileReference,
+		"file-request": c.cmdFileRequest, "file-list": c.cmdFileList,
 	}
 	fn, ok := commands[args[0]]
 	if !ok {

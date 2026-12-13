@@ -33,9 +33,10 @@ type BackupManifest struct {
 	Reviews       int       `json:"reviews,omitempty"`
 	Approvals     int       `json:"approvals,omitempty"`
 	Overrides     int       `json:"overrides,omitempty"`
+	Artifacts     int       `json:"artifacts,omitempty"`
 }
 
-func (s *Store) countsLocked() (members, pending, auditEntries, traces, tasks, reviews, approvals, overrides int, err error) {
+func (s *Store) countsLocked() (members, pending, auditEntries, traces, tasks, reviews, approvals, overrides, artifacts int, err error) {
 	err = s.db.QueryRow(`SELECT COUNT(*) FROM members`).Scan(&members)
 	if err != nil {
 		return
@@ -61,7 +62,10 @@ func (s *Store) countsLocked() (members, pending, auditEntries, traces, tasks, r
 	if err = s.db.QueryRow(`SELECT COUNT(*) FROM owner_approvals`).Scan(&approvals); err != nil {
 		return
 	}
-	err = s.db.QueryRow(`SELECT COUNT(*) FROM override_events`).Scan(&overrides)
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM override_events`).Scan(&overrides); err != nil {
+		return
+	}
+	err = s.db.QueryRow(`SELECT COUNT(*) FROM artifact_versions`).Scan(&artifacts)
 	return
 }
 
@@ -108,7 +112,7 @@ func (s *Store) Backup(destPath string, now time.Time) (BackupManifest, error) {
 		s.mu.Unlock()
 		return BackupManifest{}, err
 	}
-	members, pending, auditEntries, traces, tasks, reviews, approvals, overrides, err := s.countsLocked()
+	members, pending, auditEntries, traces, tasks, reviews, approvals, overrides, artifacts, err := s.countsLocked()
 	if err != nil {
 		s.mu.Unlock()
 		return BackupManifest{}, err
@@ -151,7 +155,7 @@ func (s *Store) Backup(destPath string, now time.Time) (BackupManifest, error) {
 		DBFile: filepath.Base(destPath), SHA256: digest,
 		AuditAnchor: anchor, Members: members,
 		QueuePending: pending, AuditEntries: auditEntries, Traces: traces, Tasks: tasks, Reviews: reviews,
-		Approvals: approvals, Overrides: overrides,
+		Approvals: approvals, Overrides: overrides, Artifacts: artifacts,
 	}
 	raw, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -267,7 +271,7 @@ func RestoreBackup(backupPath, destDir string) (BackupManifest, error) {
 		return fail(fmt.Errorf("store: restored audit anchor: %w", err))
 	}
 	restored.mu.Lock()
-	members, pending, auditEntries, traces, tasks, reviews, approvals, overrides, err := restored.countsLocked()
+	members, pending, auditEntries, traces, tasks, reviews, approvals, overrides, artifacts, err := restored.countsLocked()
 	restored.mu.Unlock()
 	if err != nil {
 		return fail(err)
@@ -277,11 +281,12 @@ func RestoreBackup(backupPath, destDir string) (BackupManifest, error) {
 		(manifest.SchemaVersion >= 2 && traces != manifest.Traces) ||
 		(manifest.SchemaVersion >= 3 && tasks != manifest.Tasks) ||
 		(manifest.SchemaVersion >= 4 && reviews != manifest.Reviews) ||
-		(manifest.SchemaVersion >= 5 && (approvals != manifest.Approvals || overrides != manifest.Overrides)) {
+		(manifest.SchemaVersion >= 5 && (approvals != manifest.Approvals || overrides != manifest.Overrides)) ||
+		(manifest.SchemaVersion >= 6 && artifacts != manifest.Artifacts) {
 		return fail(fmt.Errorf(
-			"store: restored counts members=%d pending=%d audit=%d traces=%d tasks=%d reviews=%d approvals=%d overrides=%d, manifest says %d/%d/%d/%d/%d/%d/%d/%d",
-			members, pending, auditEntries, traces, tasks, reviews, approvals, overrides,
-			manifest.Members, manifest.QueuePending, manifest.AuditEntries, manifest.Traces, manifest.Tasks, manifest.Reviews, manifest.Approvals, manifest.Overrides))
+			"store: restored counts members=%d pending=%d audit=%d traces=%d tasks=%d reviews=%d approvals=%d overrides=%d artifacts=%d, manifest says %d/%d/%d/%d/%d/%d/%d/%d/%d",
+			members, pending, auditEntries, traces, tasks, reviews, approvals, overrides, artifacts,
+			manifest.Members, manifest.QueuePending, manifest.AuditEntries, manifest.Traces, manifest.Tasks, manifest.Reviews, manifest.Approvals, manifest.Overrides, manifest.Artifacts))
 	}
 	if _, err := restored.AppendAudit("owner", "backup.restored", manifest.DBFile,
 		map[string]any{"sha256": manifest.SHA256, "anchor_seq": manifest.AuditAnchor.Seq},

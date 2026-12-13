@@ -417,6 +417,30 @@ func (c *Client) migrate() error {
 		`CREATE TABLE IF NOT EXISTS heartbeat_acks (
 			envelope_id TEXT PRIMARY KEY,
 			heartbeat_acked INTEGER NOT NULL DEFAULT 0)`,
+		// Artifact assembly (Task 10): distributions from the
+		// maestro land here chunk by chunk, hash-verified, then
+		// written under the files root beside the database.
+		`CREATE TABLE IF NOT EXISTS file_inbound (
+			artifact_id TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			mode TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			sha256 TEXT NOT NULL,
+			chunk_count INTEGER NOT NULL,
+			reference TEXT NOT NULL DEFAULT '',
+			state TEXT NOT NULL,
+			path TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (artifact_id, version))`,
+		`CREATE TABLE IF NOT EXISTS file_chunks (
+			artifact_id TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			idx INTEGER NOT NULL,
+			sha256 TEXT NOT NULL,
+			data BLOB NOT NULL,
+			PRIMARY KEY (artifact_id, version, idx))`,
 	}
 	for _, stmt := range statements {
 		if _, err := c.db.Exec(stmt); err != nil {

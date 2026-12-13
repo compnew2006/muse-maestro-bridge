@@ -354,7 +354,7 @@ func TestSchemaV1MigratesToCurrent(t *testing.T) {
 		`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != "5" {
+	if version != "6" {
 		t.Fatalf("schema_version=%q, want 5", version)
 	}
 	if _, err := reopened.ListTasks(""); err != nil {

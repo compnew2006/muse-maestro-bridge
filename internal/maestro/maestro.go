@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"muse-maestro-bridge/internal/files"
 	"muse-maestro-bridge/internal/memory"
 	"muse-maestro-bridge/internal/protocol"
 	"muse-maestro-bridge/internal/store"
@@ -198,6 +199,8 @@ type SubmitResult struct {
 	// envelope applied its lifecycle transition in the accept
 	// transaction.
 	TaskOutcome *store.TaskOutcome
+	// FileOutcome is set when a file manifest/chunk applied.
+	FileOutcome *store.FileOutcome
 	Forwarded   int   // items relayed to the mailbox by this submit
 	Redelivered int   // unacked items re-offered on announce
 	ForwardErr  error // relay failed; mail stays durably queued
@@ -252,6 +255,15 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			return SubmitResult{}, fmt.Errorf("%w: review.verdict from %q to %q; verdicts go to the maestro only",
 				task.ErrInvalidPayload, env.From, env.To)
 		}
+		// File direction (Task 10): uploads/requests to the
+		// maestro only; distribution is maestro-originated through
+		// SendArtifact, never a member relay.
+		if isFileType(env.Type) && env.To != s.cfg.Name &&
+			!(env.From == s.cfg.Name && env.Type != protocol.MessageFileRequest) {
+			_ = s.store.RejectUndecodable(env.From, "file_not_to_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: %s from %q to %q; files go through the maestro canonical home",
+				files.ErrInvalidPayload, env.Type, env.From, env.To)
+		}
 		// Relayed owner override is maestro-originated and
 		// recorded before sending (RelayOwnerOverride): an
 		// override from a member, or one the record does not
@@ -299,9 +311,17 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			return SubmitResult{}, err
 		}
 		result := SubmitResult{Duplicate: accepted.Duplicate, QueueSeq: accepted.QueueSeq,
-			TaskOutcome: accepted.TaskOutcome}
+			TaskOutcome: accepted.TaskOutcome, FileOutcome: accepted.FileOutcome}
 		if !accepted.Duplicate {
 			s.afterTaskOutcome(ctx, env, accepted.TaskOutcome)
+			s.afterFileOutcome(ctx, env, accepted.FileOutcome)
+			if env.Type == protocol.MessageFileRequest {
+				s.handleFileRequest(ctx, env)
+			}
+		} else if env.Type == protocol.MessageFileManifest {
+			s.renotifyAllocation(ctx, env)
+		} else if env.Type == protocol.MessageFileRequest {
+			s.handleFileRequest(ctx, env)
 		} else if env.Type == protocol.MessageTaskAccept {
 			// A redelivered accept re-offers the confirmation
 			// (idempotency-keyed, so no second copy queues): the
@@ -493,6 +513,30 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 			Kind: "verdict", Verdict: verdict.Verdict,
 			ResultRef: verdict.ResultRef, Round: verdict.Round,
 		}
+	case protocol.MessageFileManifest, protocol.MessageFileChunk, protocol.MessageFileRequest:
+		payload, err := env.OpenPayload(s.identity)
+		if err != nil {
+			_ = s.store.RejectUndecodable(env.From, "file_undecryptable", now)
+			return opts, fmt.Errorf("%w: file payload from %q does not open", files.ErrInvalidPayload, env.From)
+		}
+		if err := files.ValidatePayload(env.Type, payload); err != nil {
+			_ = s.store.RejectUndecodable(env.From, "invalid_file_payload", now)
+			return opts, err
+		}
+		switch env.Type {
+		case protocol.MessageFileManifest:
+			m, err := files.ParseManifest(payload)
+			if err != nil {
+				return opts, err
+			}
+			opts.FileEvent = &store.FileEvent{Manifest: &m}
+		case protocol.MessageFileChunk:
+			c, err := files.ParseChunk(payload)
+			if err != nil {
+				return opts, err
+			}
+			opts.FileEvent = &store.FileEvent{Chunk: &c}
+		}
 	case protocol.MessageEscalate:
 		// Owner-gate escalations carry strict shapes and apply
 		// in the accept transaction; other escalate notices
@@ -572,6 +616,10 @@ func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 		return protocol.Envelope{}, false, fmt.Errorf(
 			"maestro: owner-gate escalations come from members, not generic maestro send")
 	}
+	if isFileType(typ) {
+		return protocol.Envelope{}, false, fmt.Errorf(
+			"maestro: %s goes through the artifact record (file-send), not generic send", typ)
+	}
 	return s.sendAsMaestro(ctx, to, typ, taskID, scope, idempotencyKey, payload, false)
 }
 
@@ -592,6 +640,9 @@ func (s *Service) sendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 		return protocol.Envelope{}, false, err
 	}
 	if err := task.ValidatePayload(typ, payload); err != nil {
+		return protocol.Envelope{}, false, err
+	}
+	if err := files.ValidatePayload(typ, payload); err != nil {
 		return protocol.Envelope{}, false, err
 	}
 	recipient, ok, err := s.store.GetMember(to)
