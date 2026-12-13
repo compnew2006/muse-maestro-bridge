@@ -39,7 +39,8 @@ func TestTaskCLI(t *testing.T) {
 	assign := func(extra ...string) string {
 		args := []string{"task-assign", "--db", c.db, "--identity", c.ident,
 			"--title", "Report", "--goal", "correct totals",
-			"--scope-of-work", "read only", "--deliverable", "summary with evidence"}
+			"--scope-of-work", "read only", "--deliverable", "summary with evidence",
+			"--classification-reason", "routine audit"}
 		return c.mustRun(append(args, extra...)...)
 	}
 	out := assign("--task-id", "task-1", "--member", "worker-a")

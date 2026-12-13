@@ -30,15 +30,22 @@ func (f *fixture) driveToResult(t *testing.T, id string, sens task.Sensitivity) 
 	t.Helper()
 	params := assignParams(id, "worker-a", task.SideEffectRepeatable)
 	params.Assign.Sensitivity = sens
-	if _, err := f.svc.AssignTask(context.Background(), params); err != nil {
+	created, err := f.svc.AssignTask(context.Background(), params)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if created.State == store.TaskAwaitingOwnerApproval {
+		if _, _, err := f.svc.DecideOwnerApproval(context.Background(),
+			created.OwnerApprovalID, true, "owner approved"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.now = t0.Add(time.Minute)
 	f.submitFrom(t, f.worker, "env-acc-"+id, protocol.MessageTaskAccept, id,
-		[]byte(`{"accepted":true}`))
+		[]byte(`{"accepted":true,"plan_revision":1}`))
 	f.now = t0.Add(2 * time.Minute)
 	f.submitFrom(t, f.worker, "env-result-"+id, protocol.MessageTaskResult, id,
-		[]byte(`{"outcome":"done","evidence":"tests green","open_risks":[]}`))
+		[]byte(`{"outcome":"done","evidence":"tests green","open_risks":[],"plan_revision":1}`))
 }
 
 func (f *fixture) mailboxBodies(member string) []string {
@@ -166,7 +173,7 @@ func TestNormalReviewRepairLoop(t *testing.T) {
 	// Resubmission opens round 2 with the same single reviewer.
 	f.now = t0.Add(2 * time.Hour)
 	f.submitFrom(t, f.worker, "env-result-2", protocol.MessageTaskResult, "task-n",
-		[]byte(`{"outcome":"done, race clean","evidence":"go test -race ok","open_risks":[]}`))
+		[]byte(`{"outcome":"done, race clean","evidence":"go test -race ok","open_risks":[],"plan_revision":1}`))
 	got, _, _ = f.st.GetTask("task-n")
 	if got.State != store.TaskAwaitingReview || got.ResultEnvelopeID != "env-result-2" {
 		t.Fatalf("task after resubmit = %+v", got)
@@ -238,7 +245,7 @@ func TestReviewDirectionEnforced(t *testing.T) {
 	}
 	if _, _, err := f.svc.SendAsMaestro(context.Background(), "reviewer-a",
 		protocol.MessageReviewRequest, "task-s", protocol.ScopePairwise, "",
-		[]byte(`{"result_ref":"env-result-task-s","criteria":"c","sensitivity":"sensitive","round":1,"result":{"outcome":"o","evidence":"e","open_risks":[]}}`)); err == nil {
+		[]byte(`{"result_ref":"env-result-task-s","criteria":"c","sensitivity":"sensitive","round":1,"result":{"outcome":"o","evidence":"e","open_risks":[],"plan_revision":1}}`)); err == nil {
 		t.Fatal("generic send bypassed the review record")
 	}
 	// Self-review verdict from the executor is refused on record.

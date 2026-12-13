@@ -17,7 +17,7 @@ func TestSensitivityQuorum(t *testing.T) {
 			t.Fatalf("%s valid=%v quorum=%d, want valid/2", s, s.Valid(), s.RequiredReviewers())
 		}
 	}
-	assign := []byte(`{"title":"t","goal":"g","scope_of_work":"s","sensitivity":"large","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`)
+	assign := []byte(`{"title":"t","goal":"g","scope_of_work":"s","sensitivity":"large","classification_reason":"big but routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`)
 	if _, err := ParseAssign(assign); err != nil {
 		t.Fatalf("large assign rejected: %v", err)
 	}
@@ -28,16 +28,16 @@ func TestSensitivityQuorum(t *testing.T) {
 // the verdict binds to one result and round, and repair/reject
 // must carry findings.
 func TestReviewPayloadShapes(t *testing.T) {
-	request := []byte(`{"result_ref":"env-r1","criteria":"tests green","sensitivity":"sensitive","round":1,"result":{"outcome":"done","evidence":"go test ok","open_risks":[]}}`)
+	request := []byte(`{"result_ref":"env-r1","criteria":"tests green","sensitivity":"sensitive","round":1,"result":{"outcome":"done","evidence":"go test ok","open_risks":[],"plan_revision":1}}`)
 	parsed, err := ParseReviewRequest(request)
 	if err != nil || parsed.ResultRef != "env-r1" || parsed.Round != 1 || parsed.Result.Outcome != "done" {
 		t.Fatalf("request = %+v err=%v", parsed, err)
 	}
 	for name, payload := range map[string][]byte{
 		"no result":       []byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"normal","round":1}`),
-		"bad sensitivity": []byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"huge","round":1,"result":{"outcome":"o","evidence":"e","open_risks":[]}}`),
-		"round zero":      []byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"normal","round":0,"result":{"outcome":"o","evidence":"e","open_risks":[]}}`),
-		"extra field":     []byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"normal","round":1,"other_verdict":"accept","result":{"outcome":"o","evidence":"e","open_risks":[]}}`),
+		"bad sensitivity": []byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"huge","round":1,"result":{"outcome":"o","evidence":"e","open_risks":[],"plan_revision":1}}`),
+		"round zero":      []byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"normal","round":0,"result":{"outcome":"o","evidence":"e","open_risks":[],"plan_revision":1}}`),
+		"extra field":     []byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"normal","round":1,"other_verdict":"accept","result":{"outcome":"o","evidence":"e","open_risks":[],"plan_revision":1}}`),
 	} {
 		if _, err := ParseReviewRequest(payload); err == nil {
 			t.Fatalf("%s: request accepted", name)

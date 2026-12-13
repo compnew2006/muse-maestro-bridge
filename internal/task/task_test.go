@@ -8,7 +8,7 @@ import (
 	"muse-maestro-bridge/internal/protocol"
 )
 
-const validAssign = `{"title":"Fix report","goal":"correct totals","scope_of_work":"read only audit","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"summary with evidence","assignment_mode":"named"}`
+const validAssign = `{"title":"Fix report","goal":"correct totals","scope_of_work":"read only audit","sensitivity":"normal","classification_reason":"routine audit","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"summary with evidence","assignment_mode":"named"}`
 
 func TestParseAssignStrict(t *testing.T) {
 	assign, err := ParseAssign([]byte(validAssign))
@@ -49,11 +49,11 @@ func TestParseAssignStrict(t *testing.T) {
 }
 
 func TestParseAcceptProgressResultStrict(t *testing.T) {
-	accept, err := ParseAccept([]byte(`{"accepted":true}`))
+	accept, err := ParseAccept([]byte(`{"accepted":true,"plan_revision":1}`))
 	if err != nil || !accept.Accepted {
 		t.Fatalf("accept = %+v err=%v", accept, err)
 	}
-	decline, err := ParseAccept([]byte(`{"accepted":false,"reason":"busy with review"}`))
+	decline, err := ParseAccept([]byte(`{"accepted":false,"reason":"busy with review","plan_revision":1}`))
 	if err != nil || decline.Accepted || decline.Reason == "" {
 		t.Fatalf("decline = %+v err=%v", decline, err)
 	}
@@ -68,7 +68,7 @@ func TestParseAcceptProgressResultStrict(t *testing.T) {
 		}
 	}
 
-	progress, err := ParseProgress([]byte(`{"state":"running","done":"half","next":"rest"}`))
+	progress, err := ParseProgress([]byte(`{"state":"running","done":"half","next":"rest","plan_revision":1}`))
 	if err != nil || progress.State != "running" {
 		t.Fatalf("progress = %+v err=%v", progress, err)
 	}
@@ -83,7 +83,7 @@ func TestParseAcceptProgressResultStrict(t *testing.T) {
 	}
 
 	result, err := ParseResult([]byte(
-		`{"outcome":"done","evidence":"tests green","open_risks":[],"cited_insights":["m-1"]}`))
+		`{"outcome":"done","evidence":"tests green","open_risks":[],"cited_insights":["m-1"],"plan_revision":1}`))
 	if err != nil || result.Outcome != "done" || len(result.CitedInsights) != 1 {
 		t.Fatalf("result = %+v err=%v", result, err)
 	}

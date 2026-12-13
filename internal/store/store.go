@@ -37,11 +37,15 @@ import (
 
 // Schema v2 adds the collaboration-trace log (Task 6, RoMem-lite);
 // v3 adds the task lifecycle record (Task 7); v4 adds the review
-// loop record (Task 8: rounds, assignments, repair count).
+// loop record (Task 8: rounds, assignments, repair count); v5 adds
+// owner approval gates and override events (Task 9).
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
-// version stamp advances; no older data is touched.
-const schemaVersion = 4
+// version stamp advances; no older data is touched, except that a
+// pre-Task-9 sensitive task still in flight is parked at the owner
+// gate on migration — sensitive work never rides an upgrade past
+// the approval it never had.
+const schemaVersion = 5
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -252,7 +256,16 @@ func (s *Store) migrate() error {
 			result_envelope_id TEXT NOT NULL DEFAULT '',
 			accepted_result_envelope_id TEXT NOT NULL DEFAULT '',
 			outcome_resolution TEXT NOT NULL DEFAULT '',
-			repair_rounds INTEGER NOT NULL DEFAULT 0)`,
+			repair_rounds INTEGER NOT NULL DEFAULT 0,
+			classification_reason TEXT NOT NULL DEFAULT '',
+			sensitive_actions TEXT NOT NULL DEFAULT '[]',
+			owner_approval_state TEXT NOT NULL DEFAULT 'not_required',
+			owner_approval_id TEXT NOT NULL DEFAULT '',
+			paused_from TEXT NOT NULL DEFAULT '',
+			pause_source TEXT NOT NULL DEFAULT '',
+			pause_reason TEXT NOT NULL DEFAULT '',
+			narrowed_scope TEXT NOT NULL DEFAULT '',
+			plan_revision INTEGER NOT NULL DEFAULT 1)`,
 		`CREATE INDEX IF NOT EXISTS tasks_state
 			ON tasks (state, created_at)`,
 		`CREATE INDEX IF NOT EXISTS tasks_assignee
@@ -304,16 +317,78 @@ func (s *Store) migrate() error {
 		`CREATE TRIGGER IF NOT EXISTS review_assignments_no_delete
 			BEFORE DELETE ON review_assignments
 			BEGIN SELECT RAISE(ABORT, 'review record is append-only'); END`,
+		// Owner gates (Task 9): approval requests for sensitive
+		// work (task execution, role change, invite, retention
+		// deletion) and the override event log (direct reports
+		// and relayed claims). Append-only history like tasks:
+		// decisions update state, rows are never deleted, and
+		// retention never touches them.
+		`CREATE TABLE IF NOT EXISTS owner_approvals (
+			id TEXT PRIMARY KEY,
+			kind TEXT NOT NULL,
+			subject TEXT NOT NULL,
+			task_id TEXT NOT NULL DEFAULT '',
+			action_key TEXT NOT NULL DEFAULT '',
+			categories TEXT NOT NULL DEFAULT '[]',
+			detail TEXT NOT NULL DEFAULT '',
+			requested_by TEXT NOT NULL,
+			state TEXT NOT NULL,
+			decided_by TEXT NOT NULL DEFAULT '',
+			decision_reason TEXT NOT NULL DEFAULT '',
+			decision_source TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			decided_at INTEGER,
+			consumed_at INTEGER)`,
+		`CREATE INDEX IF NOT EXISTS owner_approvals_state
+			ON owner_approvals (state, created_at)`,
+		`CREATE INDEX IF NOT EXISTS owner_approvals_task
+			ON owner_approvals (task_id, created_at)`,
+		`CREATE TRIGGER IF NOT EXISTS owner_approvals_no_delete
+			BEFORE DELETE ON owner_approvals
+			BEGIN SELECT RAISE(ABORT, 'owner approval record is append-only'); END`,
+		`CREATE TABLE IF NOT EXISTS override_events (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL DEFAULT '',
+			member TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL,
+			action TEXT NOT NULL,
+			detail TEXT NOT NULL DEFAULT '',
+			narrowed_scope TEXT NOT NULL DEFAULT '',
+			envelope_id TEXT NOT NULL DEFAULT '',
+			actor TEXT NOT NULL,
+			outcome TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS override_events_task
+			ON override_events (task_id, created_at)`,
+		`CREATE TRIGGER IF NOT EXISTS override_events_no_delete
+			BEFORE DELETE ON override_events
+			BEGIN SELECT RAISE(ABORT, 'override event log is append-only'); END`,
 	}
 	for _, stmt := range statements {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("store: migrate: %w", err)
 		}
 	}
-	// v3 -> v4 column addition: CREATE TABLE IF NOT EXISTS does
-	// not add columns to an existing tasks table.
-	if err := s.addColumnIfMissing("tasks", "repair_rounds",
-		`ALTER TABLE tasks ADD COLUMN repair_rounds INTEGER NOT NULL DEFAULT 0`); err != nil {
+	// Column additions for existing tasks tables: CREATE TABLE IF
+	// NOT EXISTS does not add columns to a table that already
+	// exists (v3 -> v4 repair_rounds, v4 -> v5 owner gates).
+	for _, col := range []struct{ name, ddl string }{
+		{"repair_rounds", `ALTER TABLE tasks ADD COLUMN repair_rounds INTEGER NOT NULL DEFAULT 0`},
+		{"classification_reason", `ALTER TABLE tasks ADD COLUMN classification_reason TEXT NOT NULL DEFAULT ''`},
+		{"sensitive_actions", `ALTER TABLE tasks ADD COLUMN sensitive_actions TEXT NOT NULL DEFAULT '[]'`},
+		{"owner_approval_state", `ALTER TABLE tasks ADD COLUMN owner_approval_state TEXT NOT NULL DEFAULT 'not_required'`},
+		{"owner_approval_id", `ALTER TABLE tasks ADD COLUMN owner_approval_id TEXT NOT NULL DEFAULT ''`},
+		{"paused_from", `ALTER TABLE tasks ADD COLUMN paused_from TEXT NOT NULL DEFAULT ''`},
+		{"pause_source", `ALTER TABLE tasks ADD COLUMN pause_source TEXT NOT NULL DEFAULT ''`},
+		{"pause_reason", `ALTER TABLE tasks ADD COLUMN pause_reason TEXT NOT NULL DEFAULT ''`},
+		{"narrowed_scope", `ALTER TABLE tasks ADD COLUMN narrowed_scope TEXT NOT NULL DEFAULT ''`},
+		{"plan_revision", `ALTER TABLE tasks ADD COLUMN plan_revision INTEGER NOT NULL DEFAULT 1`},
+	} {
+		if err := s.addColumnIfMissing("tasks", col.name, col.ddl); err != nil {
+			return err
+		}
+	}
+	if err := s.migrateOwnerGates(); err != nil {
 		return err
 	}
 	var version int

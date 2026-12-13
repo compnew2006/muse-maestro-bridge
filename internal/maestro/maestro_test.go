@@ -21,6 +21,18 @@ import (
 
 var t0 = time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
 
+func issueInviteApproved(t *testing.T, st *store.Store, member string, role protocol.Role, ttl time.Duration, now time.Time) (protocol.IssuedInvite, error) {
+	t.Helper()
+	req, err := st.RequestInvite(member, role, ttl, "maestro", "test invite", now)
+	if err != nil {
+		return protocol.IssuedInvite{}, err
+	}
+	if _, _, err := st.DecideOwnerApproval(req.ID, true, "owner", "approved", now); err != nil {
+		return protocol.IssuedInvite{}, err
+	}
+	return st.IssueApprovedInvite(req.ID, "maestro", now)
+}
+
 // fakeMailbox mirrors prototype/mailbox/worker.js semantics: one-time
 // invite join, bearer token, idempotent send by message ID, unacked
 // inbox, idempotent ack.
@@ -290,7 +302,7 @@ func sealedEnv(t *testing.T, from *protocol.Identity, to protocol.PublicIdentity
 
 func TestJoinViaMailboxPollPendingConfirmation(t *testing.T) {
 	f := newFixture(t, Config{})
-	issued, err := f.st.IssueInvite("worker-a", protocol.RoleWorker, time.Hour, t0)
+	issued, err := issueInviteApproved(t, f.st, "worker-a", protocol.RoleWorker, time.Hour, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +356,7 @@ func TestJoinViaMailboxPollPendingConfirmation(t *testing.T) {
 
 func TestJoinClaimMismatchDoesNotBurnInvite(t *testing.T) {
 	f := newFixture(t, Config{})
-	issued, err := f.st.IssueInvite("worker-a", protocol.RoleWorker, time.Hour, t0)
+	issued, err := issueInviteApproved(t, f.st, "worker-a", protocol.RoleWorker, time.Hour, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -776,7 +788,7 @@ func TestBackupNowPrunesToKeep(t *testing.T) {
 
 func TestRunLoopPollsAndStopsOnCancel(t *testing.T) {
 	f := newFixture(t, Config{PollInterval: 20 * time.Millisecond, AlertInterval: time.Hour})
-	issued, err := f.st.IssueInvite("worker-a", protocol.RoleWorker, time.Hour, t0)
+	issued, err := issueInviteApproved(t, f.st, "worker-a", protocol.RoleWorker, time.Hour, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -850,7 +862,7 @@ func TestMailboxClientErrorsAndHTTPSRule(t *testing.T) {
 
 func TestInviteCannotGrantMaestroAndAnnounceMustAddressMaestro(t *testing.T) {
 	f := newFixture(t, Config{})
-	if _, err := f.st.IssueInvite("sneaky", protocol.RoleMaestro, time.Hour, t0); err == nil {
+	if _, err := issueInviteApproved(t, f.st, "sneaky", protocol.RoleMaestro, time.Hour, t0); err == nil {
 		t.Fatal("invite granting maestro role issued")
 	}
 	f.registerDirect(t)

@@ -252,6 +252,26 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			return SubmitResult{}, fmt.Errorf("%w: review.verdict from %q to %q; verdicts go to the maestro only",
 				task.ErrInvalidPayload, env.From, env.To)
 		}
+		// Relayed owner override is maestro-originated and
+		// recorded before sending (RelayOwnerOverride): an
+		// override from a member, or one the record does not
+		// hold, is refused and never routed.
+		if env.Type == protocol.MessageOwnerOverride {
+			if env.From != s.cfg.Name || env.To == s.cfg.Name {
+				_ = s.store.RejectUndecodable(env.From, "owner_override_not_maestro", now)
+				return SubmitResult{}, fmt.Errorf("%w: owner.override from %q to %q; only the maestro relays owner intervention",
+					task.ErrInvalidPayload, env.From, env.To)
+			}
+			recorded, err := s.store.HasRecordedOverride(env.ID)
+			if err != nil {
+				return SubmitResult{}, err
+			}
+			if !recorded {
+				_ = s.store.RejectUndecodable(env.From, "owner_override_unrecorded", now)
+				return SubmitResult{}, fmt.Errorf("%w: owner.override %s has no recorded override event; use owner-override",
+					task.ErrInvalidPayload, env.ID)
+			}
+		}
 		// Mail addressed to the maestro itself is mail the maestro
 		// can open: memory and task payloads are validated here
 		// (the relay path for peer mail stays sealed and
@@ -426,10 +446,21 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 			event.Kind = "accept"
 			event.Accepted = accept.Accepted
 			event.Reason = accept.Reason
+			event.PlanRevision = accept.PlanRevision
 		case protocol.MessageTaskProgress:
+			progress, err := task.ParseProgress(payload)
+			if err != nil {
+				return opts, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
+			}
 			event.Kind = "progress"
+			event.PlanRevision = progress.PlanRevision
 		case protocol.MessageTaskResult:
+			result, err := task.ParseResult(payload)
+			if err != nil {
+				return opts, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
+			}
 			event.Kind = "result"
+			event.PlanRevision = result.PlanRevision
 			ids, _, err := memory.CitedInsights(payload)
 			if err != nil {
 				opts.CitationInvalid = true
@@ -462,6 +493,51 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 			Kind: "verdict", Verdict: verdict.Verdict,
 			ResultRef: verdict.ResultRef, Round: verdict.Round,
 		}
+	case protocol.MessageEscalate:
+		// Owner-gate escalations carry strict shapes and apply
+		// in the accept transaction; other escalate notices
+		// stay free-form. A strict kind from the maestro, or
+		// bound to a different task than the envelope, is
+		// refused visibly.
+		payload, err := env.OpenPayload(s.identity)
+		if err != nil {
+			_ = s.store.RejectUndecodable(env.From, "escalate_undecryptable", now)
+			return opts, fmt.Errorf("%w: escalate payload from %q does not open", task.ErrInvalidPayload, env.From)
+		}
+		if err := task.ValidatePayload(env.Type, payload); err != nil {
+			_ = s.store.RejectUndecodable(env.From, "invalid_escalate_payload", now)
+			return opts, err
+		}
+		kind := task.EscalateKind(payload)
+		if task.IsOwnerEscalateKind(kind) {
+			if env.From == s.cfg.Name {
+				_ = s.store.RejectUndecodable(env.From, "owner_escalate_from_maestro", now)
+				return opts, fmt.Errorf("%w: %s from the maestro; owner-gate escalations come from members", task.ErrInvalidPayload, kind)
+			}
+			esc, err := task.ParseEscalate(payload)
+			if err != nil {
+				return opts, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
+			}
+			if env.TaskID != esc.TaskID {
+				_ = s.store.RejectUndecodable(env.From, "owner_escalate_task_mismatch", now)
+				return opts, fmt.Errorf("%w: %s envelope task %q != payload task %q",
+					task.ErrInvalidPayload, kind, env.TaskID, esc.TaskID)
+			}
+			event := store.TaskEvent{
+				Detail: esc.Detail, NarrowedScope: esc.NarrowedScope,
+				Sensitivity: esc.Sensitivity, SensitiveActions: esc.SensitiveActions,
+				OwnerAction: esc.Action,
+			}
+			switch kind {
+			case task.EscalateOwnerOverrideDirect:
+				event.Kind = "owner_direct"
+			case task.EscalateOwnerApproval:
+				event.Kind = "owner_approval"
+			case task.EscalateSensitivityRaise:
+				event.Kind = "sensitivity_raise"
+			}
+			opts.TaskEvent = &event
+		}
 	}
 	return opts, nil
 }
@@ -487,9 +563,14 @@ func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 	// task.assign and review.request carry lifecycle records:
 	// sending them generically would move work off-record, so
 	// they go through AssignTask/DispatchReview only.
-	if typ == protocol.MessageTaskAssign || typ == protocol.MessageReviewRequest {
+	if typ == protocol.MessageTaskAssign || typ == protocol.MessageReviewRequest ||
+		typ == protocol.MessageOwnerOverride {
 		return protocol.Envelope{}, false, fmt.Errorf(
-			"maestro: %s goes through the task/review record (task-assign/review-open), not generic send", typ)
+			"maestro: %s goes through the task/review/owner record (task-assign/review-open/owner-override), not generic send", typ)
+	}
+	if typ == protocol.MessageEscalate && task.IsOwnerEscalateKind(task.EscalateKind(payload)) {
+		return protocol.Envelope{}, false, fmt.Errorf(
+			"maestro: owner-gate escalations come from members, not generic maestro send")
 	}
 	return s.sendAsMaestro(ctx, to, typ, taskID, scope, idempotencyKey, payload, false)
 }

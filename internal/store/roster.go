@@ -238,58 +238,40 @@ func (s *Store) ConfirmFingerprint(member, fingerprint, actor string, now time.T
 	})
 }
 
-// ChangeRole reassigns a member's current role. Role changes are a
-// sensitive action (ADR-0006): a reason is required and the change
-// is audited with actor, from, to, and reason. The fingerprint and
-// confirmation are untouched — identity is not role.
-func (s *Store) ChangeRole(member string, role protocol.Role, actor, reason string, now time.Time) error {
-	return s.changeRole(member, role, actor, reason, now, false)
-}
-
-// SetDefaultRole changes the member's default role assignment,
-// audited like a current-role change.
-func (s *Store) SetDefaultRole(member string, role protocol.Role, actor, reason string, now time.Time) error {
-	return s.changeRole(member, role, actor, reason, now, true)
-}
-
-func (s *Store) changeRole(member string, role protocol.Role, actor, reason string, now time.Time, isDefault bool) error {
-	if !role.Valid() {
-		return fmt.Errorf("store: invalid role %q", role)
+// changeRoleTx reassigns a member's current or default role
+// inside a transaction. Role changes are a sensitive action
+// (ADR-0006): the only path here is ExecuteRoleChange spending a
+// recorded owner approval. The fingerprint and confirmation are
+// untouched — identity is not role.
+func changeRoleTx(tx *sql.Tx, member string, role protocol.Role, isDefault bool, actor, reason string, now time.Time) (Member, error) {
+	existing, ok, err := getMemberTx(tx, member)
+	if err != nil {
+		return Member{}, err
 	}
-	if strings.TrimSpace(reason) == "" {
-		return errors.New("store: role change requires a reason")
+	if !ok {
+		return Member{}, fmt.Errorf("%w: %s", protocol.ErrUnknownMember, member)
 	}
-	if len(reason) > 512 {
-		return errors.New("store: role change reason too long")
+	if existing.Revoked {
+		return Member{}, fmt.Errorf("%w: %s", protocol.ErrRevokedMember, member)
 	}
-	return s.withTx(func(tx *sql.Tx) error {
-		existing, ok, err := getMemberTx(tx, member)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("%w: %s", protocol.ErrUnknownMember, member)
-		}
-		if existing.Revoked {
-			return fmt.Errorf("%w: %s", protocol.ErrRevokedMember, member)
-		}
-		from := existing.CurrentRole
-		column, kind := "current_role", "role.changed"
-		if isDefault {
-			from, column, kind = existing.DefaultRole, "default_role", "role.default_changed"
-		}
-		if from == role {
-			return nil
-		}
+	from := existing.CurrentRole
+	column, kind := "current_role", "role.changed"
+	if isDefault {
+		from, column, kind = existing.DefaultRole, "default_role", "role.default_changed"
+	}
+	if from != role {
 		if _, err := tx.Exec(
 			`UPDATE members SET `+column+` = ?, updated_at = ? WHERE name = ?`,
 			role, nanos(now), member); err != nil {
-			return err
+			return Member{}, err
 		}
-		_, err = appendAuditTx(tx, actor, kind, member,
-			map[string]any{"from": string(from), "to": string(role), "reason": reason}, now)
-		return err
-	})
+		if _, err := appendAuditTx(tx, actor, kind, member,
+			map[string]any{"from": string(from), "to": string(role), "reason": reason}, now); err != nil {
+			return Member{}, err
+		}
+	}
+	updated, _, err := getMemberTx(tx, member)
+	return updated, err
 }
 
 // RevokeMember revokes a member's identity and any live invite:

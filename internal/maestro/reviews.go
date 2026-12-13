@@ -39,6 +39,12 @@ func (s *Service) DispatchReview(ctx context.Context, taskID string, reviewers [
 	if !found {
 		return store.ReviewDetail{}, fmt.Errorf("%w: %s", store.ErrTaskNotFound, taskID)
 	}
+	if t.State == store.TaskAwaitingOwnerApproval || t.State == store.TaskPausedOwner ||
+		t.OwnerApprovalState == task.OwnerApprovalPending {
+		return store.ReviewDetail{}, fmt.Errorf(
+			"%w: task %s is %s (approval %s); review dispatch waits for owner approval/resume",
+			store.ErrOwnerGate, taskID, t.State, t.OwnerApprovalState)
+	}
 	if len(reviewers) == 0 {
 		eligible, err := s.store.EligibleReviewers(taskID)
 		if err != nil {
@@ -157,18 +163,34 @@ func (s *Service) DecideReview(ctx context.Context, taskID string, decision task
 }
 
 // RaiseSensitivity raises a task to sensitive (any member may
-// raise; only the owner may lower, which no code path here does)
-// and tops up an open review round to the wider quorum. The store
-// widened the round inside the raise transaction — reopening an
-// undecided tie-break/escalation that carried an unconfirmed
-// verdict, invalidated on record — so a failed top-up (no second
-// eligible seat yet, or a seat left unconfirmed by the raise)
-// leaves the round open and undecidable — visibly, via the
-// persisted alert, never decided on the old quorum.
+// raise; only the owner may lower) and parks it at the owner
+// gate: execution/review stops, the assignee is told to stop, and
+// the gate alerts immediately. The store widened an open round
+// inside the raise transaction — reopening an undecided
+// tie-break/escalation that carried an unconfirmed verdict,
+// invalidated on record — but top-up dispatch waits for owner
+// approval, never decided on the old quorum.
 func (s *Service) RaiseSensitivity(ctx context.Context, taskID, actor, reason string) (store.Task, error) {
-	updated, err := s.store.RaiseSensitivity(taskID, actor, reason, s.now())
+	return s.RaiseSensitivityWithActions(ctx, taskID, actor, reason, nil)
+}
+
+// RaiseSensitivityWithActions carries listed actions the raise
+// discovered; a new listed action reopens the gate even after an
+// earlier approval (see store.RaiseSensitivityWithActions).
+func (s *Service) RaiseSensitivityWithActions(ctx context.Context, taskID, actor, reason string, actions []task.SensitiveAction) (store.Task, error) {
+	updated, err := s.store.RaiseSensitivityWithActions(taskID, actor, reason, actions, s.now())
 	if err != nil {
 		return store.Task{}, err
+	}
+	if updated.OwnerApprovalState == task.OwnerApprovalPending {
+		s.alertApprovalNeeded(ctx, updated)
+		if updated.Assignee != "" {
+			s.notifyMember(ctx, updated.Assignee, "sensitivity_raised_stop", updated.ID,
+				fmt.Sprintf("task %s was raised to sensitive (%s) and parked at the owner gate (approval %s); stop work until owner approval is recorded",
+					updated.ID, reason, updated.OwnerApprovalID),
+				fmt.Sprintf("task-notice:sensitivity-raised:%s:%s", updated.ID, updated.OwnerApprovalID))
+		}
+		return updated, nil
 	}
 	if updated.State == store.TaskAwaitingReview {
 		if _, err := s.DispatchReview(ctx, taskID, nil, ""); err != nil {

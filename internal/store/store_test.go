@@ -18,6 +18,34 @@ import (
 
 var t0 = time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
 
+// issueInviteApproved runs the Task 9 invite gate: request,
+// owner approval, one-shot issue.
+func issueInviteApproved(t *testing.T, st *Store, member string, role protocol.Role, ttl time.Duration, now time.Time) (protocol.IssuedInvite, error) {
+	t.Helper()
+	req, err := st.RequestInvite(member, role, ttl, "maestro", "test invite", now)
+	if err != nil {
+		return protocol.IssuedInvite{}, err
+	}
+	if _, _, err := st.DecideOwnerApproval(req.ID, true, "owner", "approved", now); err != nil {
+		return protocol.IssuedInvite{}, err
+	}
+	return st.IssueApprovedInvite(req.ID, "maestro", now)
+}
+
+func changeRoleApproved(t *testing.T, st *Store, member string, role protocol.Role, reason string) {
+	t.Helper()
+	req, err := st.RequestRoleChange(member, role, false, "maestro", reason, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.DecideOwnerApproval(req.ID, true, "owner", "approved", t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ExecuteRoleChange(req.ID, "maestro", t0); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func openTemp(t *testing.T) (*Store, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "maestro.db")
@@ -114,13 +142,11 @@ func TestRosterRegisterConfirmRoleChangeLoggedAndRevoke(t *testing.T) {
 	if err := st.ConfirmFingerprint("worker-a", worker.Fingerprint(), "owner", t0); err != nil {
 		t.Fatal(err)
 	}
-	// Role change needs a reason and is logged with it.
-	if err := st.ChangeRole("worker-a", protocol.RoleReviewer, "maestro", "", t0); err == nil {
+	// Role change needs a reason, owner approval, and is logged.
+	if _, err := st.RequestRoleChange("worker-a", protocol.RoleReviewer, false, "maestro", "", t0); err == nil {
 		t.Fatal("role change without reason accepted")
 	}
-	if err := st.ChangeRole("worker-a", protocol.RoleReviewer, "maestro", "review load", t0); err != nil {
-		t.Fatal(err)
-	}
+	changeRoleApproved(t, st, "worker-a", protocol.RoleReviewer, "review load")
 	got, ok, err := st.GetMember("worker-a")
 	if err != nil || !ok {
 		t.Fatalf("get member: ok=%v err=%v", ok, err)
@@ -159,12 +185,12 @@ func TestRosterRegisterConfirmRoleChangeLoggedAndRevoke(t *testing.T) {
 
 func TestInviteLifecycleHashOnlyAndAtomicRedeem(t *testing.T) {
 	st, path := openTemp(t)
-	issued, err := st.IssueInvite("worker-a", protocol.RoleWorker, time.Hour, t0)
+	issued, err := issueInviteApproved(t, st, "worker-a", protocol.RoleWorker, time.Hour, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Reissue revokes the previous invite for that member only.
-	issued2, err := st.IssueInvite("worker-a", protocol.RoleWorker, time.Hour, t0)
+	issued2, err := issueInviteApproved(t, st, "worker-a", protocol.RoleWorker, time.Hour, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,14 +223,14 @@ func TestInviteLifecycleHashOnlyAndAtomicRedeem(t *testing.T) {
 		t.Fatalf("reuse: %v", err)
 	}
 	// Expiry is exclusive.
-	issued3, err := st.IssueInvite("worker-b", protocol.RoleWorker, time.Hour, t0)
+	issued3, err := issueInviteApproved(t, st, "worker-b", protocol.RoleWorker, time.Hour, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.RedeemInvite(issued3.Secret, t0.Add(time.Hour)); !errors.Is(err, protocol.ErrInviteExpired) {
 		t.Fatalf("expired redeem: %v", err)
 	}
-	if _, err := st.IssueInvite("worker-c", protocol.RoleWorker, 25*time.Hour, t0); err == nil {
+	if _, err := issueInviteApproved(t, st, "worker-c", protocol.RoleWorker, 25*time.Hour, t0); err == nil {
 		t.Fatal("invite ttl over 24h accepted")
 	}
 	// The secret never rests in the database file.
@@ -584,7 +610,7 @@ func TestRotationResetsConfirmation(t *testing.T) {
 func TestInviteAndRegisterRejectMailboxIncompatibleNames(t *testing.T) {
 	st, _ := openTemp(t)
 	for _, name := range []string{"Worker_A", "worker.a", "-worker", strings.Repeat("a", 65)} {
-		if _, err := st.IssueInvite(name, protocol.RoleWorker, time.Hour, t0); err == nil {
+		if _, err := issueInviteApproved(t, st, name, protocol.RoleWorker, time.Hour, t0); err == nil {
 			t.Fatalf("invite issued for mailbox-incompatible name %q", name)
 		}
 	}
@@ -594,7 +620,7 @@ func TestInviteAndRegisterRejectMailboxIncompatibleNames(t *testing.T) {
 	if _, err := st.RegisterMember(pub, "skill-1", nil, "owner", t0); err == nil {
 		t.Fatal("mailbox-incompatible member registered")
 	}
-	if _, err := st.IssueInvite("worker-a", protocol.RoleWorker, time.Hour, t0); err != nil {
+	if _, err := issueInviteApproved(t, st, "worker-a", protocol.RoleWorker, time.Hour, t0); err != nil {
 		t.Fatalf("valid invite refused: %v", err)
 	}
 }

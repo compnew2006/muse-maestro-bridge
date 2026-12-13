@@ -36,6 +36,21 @@ func printTask(c *cliEnv, t store.Task) {
 	if t.StuckReason != "" {
 		fmt.Fprintf(c.stdout, " stuck=%s", t.StuckReason)
 	}
+	fmt.Fprintf(c.stdout, " plan_revision=%d classification=%q sensitive_actions=%s owner_approval=%s",
+		t.PlanRevision, t.ClassificationReason,
+		strings.Join(sensitiveActionNames(t.SensitiveActions), ","), t.OwnerApprovalState)
+	if t.OwnerApprovalID != "" {
+		fmt.Fprintf(c.stdout, " approval=%s", t.OwnerApprovalID)
+	}
+	if t.PausedFrom != "" {
+		fmt.Fprintf(c.stdout, " paused_from=%s", t.PausedFrom)
+	}
+	if t.PauseSource != "" {
+		fmt.Fprintf(c.stdout, " pause_source=%s pause_reason=%q", t.PauseSource, t.PauseReason)
+	}
+	if t.NarrowedScope != "" {
+		fmt.Fprintf(c.stdout, " narrowed_scope=%q", t.NarrowedScope)
+	}
 	fmt.Fprintln(c.stdout)
 }
 
@@ -52,7 +67,9 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 	goal := fs.String("goal", "", "what done looks like")
 	scopeOfWork := fs.String("scope-of-work", "", "bounds of the work")
 	deliverable := fs.String("deliverable", "", "what the result must contain")
-	sensitivity := fs.String("sensitivity", "normal", "normal|large|sensitive (reviewers: 1/2/2)")
+	sensitivity := fs.String("sensitivity", "normal", "normal|large|sensitive (reviewers: 1/2/2; sensitive waits for owner approval)")
+	classification := fs.String("classification-reason", "", "why this classification (required, recorded)")
+	sensitiveActions := fs.String("sensitive-actions", "", "comma-separated approved-list actions: money,secrets_permissions,irreversible_delete_overwrite,external_send_publish,production_settings_deploy,disclosure_legal_commitment,never_auto_retry_unresolved")
 	sideEffect := fs.String("side-effect", "repeatable", "repeatable|idempotent-keyed|never-auto-retry")
 	deadline := fs.String("deadline", "", "optional RFC3339 deadline")
 	if err := fs.Parse(args); err != nil {
@@ -69,6 +86,14 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 			}
 		}
 	}
+	var actions []task.SensitiveAction
+	if *sensitiveActions != "" {
+		for _, name := range strings.Split(*sensitiveActions, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				actions = append(actions, task.SensitiveAction(name))
+			}
+		}
+	}
 	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
 	if err != nil {
 		return err
@@ -78,9 +103,11 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 		TaskID: *taskID, Member: *member, Candidates: candidateList,
 		Assign: task.Assign{
 			Title: *title, Goal: *goal, ScopeOfWork: *scopeOfWork,
-			Sensitivity:     task.Sensitivity(*sensitivity),
-			SideEffectClass: task.SideEffectClass(*sideEffect),
-			Deliverable:     *deliverable, Deadline: *deadline,
+			Sensitivity:          task.Sensitivity(*sensitivity),
+			ClassificationReason: *classification,
+			SensitiveActions:     actions,
+			SideEffectClass:      task.SideEffectClass(*sideEffect),
+			Deliverable:          *deliverable, Deadline: *deadline,
 		},
 	})
 	if err != nil {
@@ -93,7 +120,7 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 func (c *cliEnv) cmdTasks(args []string) error {
 	fs := c.flags("tasks")
 	dbPath := c.dbFlag(fs)
-	state := fs.String("state", "", "only this state (available|assigned|running|awaiting_review|awaiting_tiebreak|repair|escalated_owner|rejected|accepted|awaiting_assignment|stuck|outcome_unknown|outcome_resolved|cancelled)")
+	state := fs.String("state", "", "only this state (available|assigned|running|awaiting_review|awaiting_tiebreak|repair|escalated_owner|rejected|accepted|awaiting_assignment|stuck|outcome_unknown|outcome_resolved|awaiting_owner_approval|paused_owner|cancelled)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -163,6 +190,24 @@ func (c *cliEnv) cmdTaskShow(args []string) error {
 		for _, seat := range detail.Assignments {
 			fmt.Fprintf(c.stdout, "  reviewer=%s verdict=%s\n", seat.Reviewer, seat.Verdict)
 		}
+	}
+	approvals, err := st.ListApprovals("")
+	if err != nil {
+		return err
+	}
+	for _, req := range approvals {
+		if req.TaskID == *taskID {
+			fmt.Fprintf(c.stdout, "approval ")
+			printApproval(c, req)
+		}
+	}
+	events, err := st.OverrideEvents(*taskID)
+	if err != nil {
+		return err
+	}
+	for _, ev := range events {
+		fmt.Fprintf(c.stdout, "override %s source=%s action=%s actor=%s outcome=%s detail=%q\n",
+			ev.ID, ev.Source, ev.Action, ev.Actor, ev.Outcome, ev.Detail)
 	}
 	return nil
 }
@@ -370,15 +415,24 @@ func (c *cliEnv) cmdTaskRaiseSensitivity(args []string) error {
 	taskID := fs.String("task", "", "task id")
 	actor := fs.String("actor", "", "member raising the classification")
 	reason := fs.String("reason", "", "why (recorded)")
+	sensitiveActions := fs.String("sensitive-actions", "", "comma-separated listed actions the raise discovered; a new one reopens the owner gate even after an earlier approval")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	var actions []task.SensitiveAction
+	if *sensitiveActions != "" {
+		for _, name := range strings.Split(*sensitiveActions, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				actions = append(actions, task.SensitiveAction(name))
+			}
+		}
 	}
 	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	updated, err := svc.RaiseSensitivity(c.ctx, *taskID, *actor, *reason)
+	updated, err := svc.RaiseSensitivityWithActions(c.ctx, *taskID, *actor, *reason, actions)
 	if err != nil {
 		return err
 	}

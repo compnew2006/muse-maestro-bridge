@@ -29,7 +29,7 @@ func TestMemoryExchangeTracedAndReuseMeasured(t *testing.T) {
 	// Later work cites the answer: reuse, recorded from the result
 	// the maestro can open.
 	result := sealedEnv(t, f.worker, f.maestro.Public(), "res-1", protocol.MessageTaskResult, "task-1",
-		[]byte(`{"outcome":"done","evidence":"e","open_risks":[],"cited_insights":["ans-1"]}`), t0)
+		[]byte(`{"outcome":"done","evidence":"e","open_risks":[],"cited_insights":["ans-1"],"plan_revision":1}`), t0)
 	if _, err := f.svc.Submit(ctx, result); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestMemoryPayloadToMaestroValidated(t *testing.T) {
 		t.Fatalf("rejected answer queued: %v err=%v", pending, err)
 	}
 	badCite := sealedEnv(t, f.worker, f.maestro.Public(), "res-bad", protocol.MessageTaskResult, "task-1",
-		[]byte(`{"outcome":"done","evidence":"e","open_risks":[],"cited_insights":[""]}`), t0)
+		[]byte(`{"outcome":"done","evidence":"e","open_risks":[],"cited_insights":[""],"plan_revision":1}`), t0)
 	if _, err := f.svc.Submit(ctx, badCite); err != nil {
 		t.Fatalf("result with malformed citations rejected: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestCitationInvalidAuditOnlyAfterAuthenticatedAccept(t *testing.T) {
 	ctx := context.Background()
 
 	badCite := sealedEnv(t, f.worker, f.maestro.Public(), "res-bad", protocol.MessageTaskResult, "task-1",
-		[]byte(`{"outcome":"done","evidence":"e","open_risks":[],"cited_insights":[""]}`), t0)
+		[]byte(`{"outcome":"done","evidence":"e","open_risks":[],"cited_insights":[""],"plan_revision":1}`), t0)
 	forged := badCite
 	forged.Signature = append([]byte(nil), badCite.Signature...)
 	forged.Signature[0] ^= 0xff

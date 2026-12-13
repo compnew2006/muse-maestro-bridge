@@ -206,9 +206,9 @@ small interface, behaviour hidden behind it, tested through that interface.
 **Files:** Modify `internal/maestro/`, `internal/client/`, skill (+ tests)
 **Interfaces:** Produces `owner.override` handling (pause on conflict, logged, maestro notified immediately, resume only on owner/maestro decision) and approval gates: money, passwords, deletion, external send/publish, settings changes wait for owner even while he sleeps; everything else the maestro approves alone. **Decision gate:** ~~owner confirms the sensitive list and who classifies sensitivity before this task starts~~ — closed: owner approved the ADR-0006 list as written, 2026-12-12 23:39.
 
-- [ ] Failing tests: override pauses in-flight task, stale-plan continuation rejected, sensitive task blocks awaiting owner, normal task proceeds unattended
-- [ ] Implement; tests green
-- [ ] Commit
+- [x] Failing tests: override pauses in-flight task, stale-plan continuation rejected, sensitive task blocks awaiting owner, normal task proceeds unattended
+- [x] Implement; tests green (2026-12-13: gofmt clean, build/vet ok, `go test ./...` and `-race` all packages ok, 158 tests, built-binary smoke; skill muse-bridge/1.4.0; schema v5)
+- [ ] Commit (branch `task9-owner-gates`, PR to main, not merged per task order)
 
 ### Release gate after Task 9: thin slice lives in real work
 

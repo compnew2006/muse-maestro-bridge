@@ -13,7 +13,7 @@ func createNamed(t *testing.T, st *Store, id, member string, class task.SideEffe
 	t.Helper()
 	created, err := st.CreateTask(CreateTaskParams{
 		ID: id, Title: "Task " + id, Mode: task.ModeNamed, Assignee: member,
-		Sensitivity: task.SensitivityNormal, SideEffectClass: class,
+		Sensitivity: task.SensitivityNormal, ClassificationReason: "classified by maestro", SideEffectClass: class,
 		AssignPayload: []byte(`{"title":"Task ` + id + `"}`), Actor: "maestro",
 	}, t0)
 	if err != nil {
@@ -128,7 +128,7 @@ func TestTaskAvailableQueueCandidatesAndExclusions(t *testing.T) {
 	created, err := st.CreateTask(CreateTaskParams{
 		ID: "task-avail", Title: "Any worker", Mode: task.ModeAvailable,
 		Candidates:  []string{"worker-a", "reviewer-a"},
-		Sensitivity: task.SensitivityNormal, SideEffectClass: task.SideEffectRepeatable,
+		Sensitivity: task.SensitivityNormal, ClassificationReason: "classified by maestro", SideEffectClass: task.SideEffectRepeatable,
 		AssignPayload: []byte(`{"title":"Any worker"}`), Actor: "maestro",
 	}, t0)
 	if err != nil || created.State != TaskAvailable || created.Attempt != 0 {
@@ -267,8 +267,17 @@ func TestTaskNeverAutoRetryBlocksReassignUntilOutcomeResolved(t *testing.T) {
 	}
 	resolved, err := st.ResolveOutcome("task-pay", OutcomeDidNotHappen, "maestro",
 		"checked with provider: no charge", t0.Add(2*time.Hour))
-	if err != nil || resolved.State != TaskAwaitingAssignment || resolved.Assignee != "" {
-		t.Fatalf("resolved = %+v err=%v", resolved, err)
+	if err != nil || resolved.State != TaskAwaitingOwnerApproval ||
+		resolved.PausedFrom != TaskAwaitingAssignment || resolved.Assignee != "" {
+		t.Fatalf("resolved = %+v err=%v, want gated awaiting assignment", resolved, err)
+	}
+	// Fate resolution is not retry authorization.
+	if _, err := st.ReassignTask("task-pay", "reviewer-a", "maestro", "safe now", t0.Add(2*time.Hour)); err == nil {
+		t.Fatal("reassigned before owner retry approval")
+	}
+	if _, _, err := st.DecideOwnerApproval(resolved.OwnerApprovalID, true,
+		"owner", "retry approved", t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := st.ReassignTask("task-pay", "reviewer-a", "maestro", "safe now", t0.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
@@ -315,7 +324,7 @@ func TestTaskCreateGuards(t *testing.T) {
 	}
 	if _, err := st.CreateTask(CreateTaskParams{
 		ID: "task-s", Title: "Sensitive", Mode: task.ModeNamed, Assignee: "worker-b",
-		Sensitivity: task.SensitivitySensitive, SideEffectClass: task.SideEffectRepeatable,
+		Sensitivity: task.SensitivitySensitive, ClassificationReason: "classified by maestro", SideEffectClass: task.SideEffectRepeatable,
 		AssignPayload: []byte(`{}`), Actor: "maestro",
 	}, t0); err == nil {
 		t.Fatal("sensitive task assigned to unconfirmed member")
@@ -323,13 +332,13 @@ func TestTaskCreateGuards(t *testing.T) {
 	// Unknown member, maestro as assignee, duplicate ID, bad class.
 	for _, params := range []CreateTaskParams{
 		{ID: "task-x1", Title: "x", Mode: task.ModeNamed, Assignee: "ghost",
-			Sensitivity: task.SensitivityNormal, SideEffectClass: task.SideEffectRepeatable,
+			Sensitivity: task.SensitivityNormal, ClassificationReason: "classified by maestro", SideEffectClass: task.SideEffectRepeatable,
 			AssignPayload: []byte(`{}`), Actor: "maestro"},
 		{ID: "task-x2", Title: "x", Mode: task.ModeNamed, Assignee: "maestro",
-			Sensitivity: task.SensitivityNormal, SideEffectClass: task.SideEffectRepeatable,
+			Sensitivity: task.SensitivityNormal, ClassificationReason: "classified by maestro", SideEffectClass: task.SideEffectRepeatable,
 			AssignPayload: []byte(`{}`), Actor: "maestro"},
 		{ID: "task-x3", Title: "x", Mode: task.ModeNamed, Assignee: "worker-a",
-			Sensitivity: task.SensitivityNormal, SideEffectClass: task.SideEffectClass("retry"),
+			Sensitivity: task.SensitivityNormal, ClassificationReason: "classified by maestro", SideEffectClass: task.SideEffectClass("retry"),
 			AssignPayload: []byte(`{}`), Actor: "maestro"},
 	} {
 		if _, err := st.CreateTask(params, t0); err == nil {
@@ -339,7 +348,7 @@ func TestTaskCreateGuards(t *testing.T) {
 	createNamed(t, st, "task-dup", "worker-a", task.SideEffectRepeatable)
 	if _, err := st.CreateTask(CreateTaskParams{
 		ID: "task-dup", Title: "again", Mode: task.ModeNamed, Assignee: "worker-a",
-		Sensitivity: task.SensitivityNormal, SideEffectClass: task.SideEffectRepeatable,
+		Sensitivity: task.SensitivityNormal, ClassificationReason: "classified by maestro", SideEffectClass: task.SideEffectRepeatable,
 		AssignPayload: []byte(`{}`), Actor: "maestro",
 	}, t0); !errors.Is(err, ErrTaskExists) {
 		t.Fatalf("duplicate err = %v", err)
@@ -379,7 +388,7 @@ func TestTaskStuckFromRunningOccupiesMember(t *testing.T) {
 	queued, err := st.CreateTask(CreateTaskParams{
 		ID: "task-avail", Title: "Any worker", Mode: task.ModeAvailable,
 		Candidates:  []string{"worker-a", "reviewer-a"},
-		Sensitivity: task.SensitivityNormal, SideEffectClass: task.SideEffectRepeatable,
+		Sensitivity: task.SensitivityNormal, ClassificationReason: "classified by maestro", SideEffectClass: task.SideEffectRepeatable,
 		AssignPayload: []byte(`{"title":"Any worker"}`), Actor: "maestro",
 	}, t0.Add(time.Hour))
 	if err != nil {
@@ -471,7 +480,7 @@ func TestTaskOutcomeUnknownOccupiesMember(t *testing.T) {
 	queued, err := st.CreateTask(CreateTaskParams{
 		ID: "task-avail", Title: "Any worker", Mode: task.ModeAvailable,
 		Candidates:  []string{"worker-a", "reviewer-a"},
-		Sensitivity: task.SensitivityNormal, SideEffectClass: task.SideEffectRepeatable,
+		Sensitivity: task.SensitivityNormal, ClassificationReason: "classified by maestro", SideEffectClass: task.SideEffectRepeatable,
 		AssignPayload: []byte(`{"title":"Any worker"}`), Actor: "maestro",
 	}, t0.Add(time.Hour))
 	if err != nil {

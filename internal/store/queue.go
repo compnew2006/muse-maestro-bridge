@@ -17,51 +17,33 @@ import (
 
 // --- Invites (hash-only, one-time) ---
 
-// IssueInvite creates a one-time join invite bound to a member name
-// and role, revoking any previous live invite for that member. The
-// secret is returned exactly once for the owner to hand over; only
-// its SHA-256 hash is stored and the audit entry carries no secret.
-func (s *Store) IssueInvite(member string, role protocol.Role, ttl time.Duration, now time.Time) (protocol.IssuedInvite, error) {
-	if !protocol.ValidMemberName(member) {
-		return protocol.IssuedInvite{}, fmt.Errorf("store: invalid member name %q: want 1..64 bytes of [a-z0-9-], starting with a letter or digit", member)
-	}
-	if !role.Valid() {
-		return protocol.IssuedInvite{}, fmt.Errorf("store: invalid role %q", role)
-	}
-	if role == protocol.RoleMaestro {
-		// The maestro identity is created by init and pinned by the
-		// owner; an invite must never mint a second maestro.
-		return protocol.IssuedInvite{}, fmt.Errorf("store: invites cannot grant the maestro role")
-	}
-	if err := requireNow(now); err != nil {
-		return protocol.IssuedInvite{}, err
-	}
-	if ttl <= 0 || ttl > protocol.MaxInviteTTL {
-		return protocol.IssuedInvite{}, fmt.Errorf("store: invite ttl %s outside (0, %s]", ttl, protocol.MaxInviteTTL)
-	}
+// issueInviteTx creates a one-time join invite bound to a member
+// name and role inside a transaction, revoking any previous live
+// invite for that member. Inviting is a sensitive action
+// (ADR-0006): the only path here is IssueApprovedInvite spending
+// a recorded owner approval. The secret is returned exactly once
+// for the owner to hand over; only its SHA-256 hash is stored and
+// the audit entry carries no secret.
+func issueInviteTx(tx *sql.Tx, member string, role protocol.Role, ttl time.Duration, actor string, now time.Time) (protocol.IssuedInvite, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return protocol.IssuedInvite{}, fmt.Errorf("store: generate invite secret: %w", err)
 	}
 	secret := "mbr_invite_" + base64.RawURLEncoding.EncodeToString(raw)
 	expiresAt := now.UTC().Add(ttl)
-	err := s.withTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(
-			`UPDATE invites SET revoked = 1
-			 WHERE member = ? AND consumed_at IS NULL AND revoked = 0`, member); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(
-			`INSERT INTO invites (hash, member, role, expires_at) VALUES (?, ?, ?, ?)`,
-			protocol.HashInviteSecret(secret), member, role, nanos(expiresAt)); err != nil {
-			return err
-		}
-		_, err := appendAuditTx(tx, "maestro", "invite.issued", member,
-			map[string]any{"role": string(role),
-				"expires_at": expiresAt.Format(time.RFC3339)}, now)
-		return err
-	})
-	if err != nil {
+	if _, err := tx.Exec(
+		`UPDATE invites SET revoked = 1
+		 WHERE member = ? AND consumed_at IS NULL AND revoked = 0`, member); err != nil {
+		return protocol.IssuedInvite{}, err
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO invites (hash, member, role, expires_at) VALUES (?, ?, ?, ?)`,
+		protocol.HashInviteSecret(secret), member, role, nanos(expiresAt)); err != nil {
+		return protocol.IssuedInvite{}, err
+	}
+	if _, err := appendAuditTx(tx, actor, "invite.issued", member,
+		map[string]any{"role": string(role),
+			"expires_at": expiresAt.Format(time.RFC3339)}, now); err != nil {
 		return protocol.IssuedInvite{}, err
 	}
 	return protocol.IssuedInvite{

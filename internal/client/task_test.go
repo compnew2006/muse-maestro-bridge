@@ -31,7 +31,7 @@ func TestTaskPayloadValidatedAtBothEnds(t *testing.T) {
 	}
 	if _, err := f.client.Send(ctx, client.SendParams{
 		To: "maestro", Type: protocol.MessageTaskAccept, TaskID: "task-1",
-		Payload: []byte(`{"accepted":true}`),
+		Payload: []byte(`{"accepted":true,"plan_revision":1}`),
 	}); err != nil {
 		t.Fatalf("valid accept refused: %v", err)
 	}
@@ -39,13 +39,13 @@ func TestTaskPayloadValidatedAtBothEnds(t *testing.T) {
 	// Inbound: a well-formed assign from the maestro queues as work;
 	// a malformed one is rejected visibly.
 	f.deliverFromMaestro("assign-good", protocol.MessageTaskAssign, "task-1",
-		[]byte(`{"title":"t","goal":"g","scope_of_work":"s","sensitivity":"normal","side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
+		[]byte(`{"title":"t","goal":"g","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
 	f.deliverFromMaestro("assign-bad", protocol.MessageTaskAssign, "task-2",
 		[]byte(`{"title":"t","goal":"g"}`))
 	// Lifecycle replies addressed to a member are misdirected: the
 	// maestro is the lifecycle record.
 	f.deliverFromMaestro("result-misdirected", protocol.MessageTaskResult, "task-1",
-		[]byte(`{"outcome":"done","evidence":"x","open_risks":[]}`))
+		[]byte(`{"outcome":"done","evidence":"x","open_risks":[],"plan_revision":1}`))
 	if _, err := f.client.PollOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -92,13 +92,13 @@ func TestReviewPayloadValidatedAtBothEnds(t *testing.T) {
 	}
 	if _, err := f.client.Send(ctx, client.SendParams{
 		To: "maestro", Type: protocol.MessageReviewRequest, TaskID: "task-1",
-		Payload: []byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"normal","round":1,"result":{"outcome":"o","evidence":"e","open_risks":[]}}`),
+		Payload: []byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"normal","round":1,"result":{"outcome":"o","evidence":"e","open_risks":[],"plan_revision":1}}`),
 	}); err == nil {
 		t.Fatal("member-originated review request sent")
 	}
 
 	f.deliverFromMaestro("review-good", protocol.MessageReviewRequest, "task-1",
-		[]byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"sensitive","round":1,"result":{"outcome":"o","evidence":"e","open_risks":[]}}`))
+		[]byte(`{"result_ref":"env-r1","criteria":"c","sensitivity":"sensitive","round":1,"result":{"outcome":"o","evidence":"e","open_risks":[],"plan_revision":1}}`))
 	f.deliverFromMaestro("verdict-misdirected", protocol.MessageReviewVerdict, "task-1", verdict)
 	if _, err := f.client.PollOnce(ctx); err != nil {
 		t.Fatal(err)

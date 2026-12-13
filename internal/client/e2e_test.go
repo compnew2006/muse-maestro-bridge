@@ -14,6 +14,18 @@ import (
 	"muse-maestro-bridge/internal/task"
 )
 
+func issueInviteApproved(t *testing.T, st *store.Store, member string, role protocol.Role, ttl time.Duration, now time.Time) (protocol.IssuedInvite, error) {
+	t.Helper()
+	req, err := st.RequestInvite(member, role, ttl, "maestro", "test invite", now)
+	if err != nil {
+		return protocol.IssuedInvite{}, err
+	}
+	if _, _, err := st.DecideOwnerApproval(req.ID, true, "owner", "approved", now); err != nil {
+		return protocol.IssuedInvite{}, err
+	}
+	return st.IssueApprovedInvite(req.ID, "maestro", now)
+}
+
 // End to end against the real maestro service (Task 3) over a relay
 // mirroring the Worker: invite join, owner fingerprint confirmation,
 // announce, heartbeat, task delivery, wake claim, result, and
@@ -47,7 +59,7 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	issued, err := st.IssueInvite("worker-a", protocol.RoleWorker, time.Hour, t0)
+	issued, err := issueInviteApproved(t, st, "worker-a", protocol.RoleWorker, time.Hour, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +117,7 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 		TaskID: "task-1", Member: "worker-a",
 		Assign: task.Assign{
 			Title: "t", Goal: "summarize the report", ScopeOfWork: "s",
-			Sensitivity: task.SensitivityNormal, SideEffectClass: task.SideEffectRepeatable,
+			Sensitivity: task.SensitivityNormal, ClassificationReason: "routine", SideEffectClass: task.SideEffectRepeatable,
 			Deliverable: "d",
 		},
 	}); err != nil {
@@ -128,7 +140,7 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 	// acks the task so the maestro stops redelivering it.
 	if _, err := f.client.Send(ctx, client.SendParams{
 		To: "maestro", Type: protocol.MessageTaskAccept, TaskID: "task-1",
-		Scope: protocol.ScopePairwise, Payload: []byte(`{"accepted":true}`),
+		Scope: protocol.ScopePairwise, Payload: []byte(`{"accepted":true,"plan_revision":1}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +149,7 @@ func TestEndToEndWithMaestroService(t *testing.T) {
 	}
 	if _, err := f.client.Send(ctx, client.SendParams{
 		To: "maestro", Type: protocol.MessageTaskResult, TaskID: "task-1",
-		Scope: protocol.ScopePairwise, Payload: []byte(`{"outcome":"summary done","evidence":"e","open_risks":[]}`),
+		Scope: protocol.ScopePairwise, Payload: []byte(`{"outcome":"summary done","evidence":"e","open_risks":[],"plan_revision":1}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
