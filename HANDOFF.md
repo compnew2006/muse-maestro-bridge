@@ -2,6 +2,12 @@
 
 ## Current status (English summary, 2026-12-13)
 
+- **README redesign (2026-12-13, PR #23):** the compact README was
+  redesigned to a strong open-source front page (hero, real badges,
+  role/capability tables, 3-step install, examples, honest status,
+  FAQ; 213 lines, details stay in `docs/`). Independent review caught
+  three overstated claims (presence scope, omitted known limits,
+  DSPy experiment qualifier); all fixed before merge.
 - **README split (2026-12-13):** the 1,350-line README was compacted to a
   short English README (description, features, quick start, doc links);
   details moved verbatim to `docs/architecture.md`, `docs/installation.md`,
