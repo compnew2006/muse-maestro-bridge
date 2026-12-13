@@ -160,9 +160,43 @@ var forbiddenExts = map[string]bool{
 
 // forbiddenBaseNames are credential files by name, any directory.
 var forbiddenBaseNames = map[string]bool{
-	".env": true, "id_rsa": true, "id_ed25519": true,
+	".env": true, ".envrc": true, "id_rsa": true, "id_ed25519": true,
 	"id_ecdsa": true, "id_dsa": true, ".netrc": true,
 	"credentials": true, "credentials.json": true,
+}
+
+// credentialStems are credential files by stem: a copy or rename
+// (id_rsa.bak, credentials.txt, credentials.yaml, .netrc.old) is
+// the same material under a new suffix, so any separator suffix
+// after the stem is refused too. The one exception is an SSH
+// public key (id_rsa.pub), which is not secret.
+var credentialStems = []string{
+	"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credentials", ".netrc",
+}
+
+func isCredentialName(lower string) bool {
+	if forbiddenBaseNames[lower] {
+		return true
+	}
+	// .env variants: .env.local, .env-backup, .envrc.bak, …
+	for _, prefix := range []string{".env.", ".env-", ".env_", ".envrc.", ".envrc-", ".envrc_"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	for _, stem := range credentialStems {
+		if !strings.HasPrefix(lower, stem) || len(lower) == len(stem) {
+			continue
+		}
+		rest := lower[len(stem):]
+		if rest == ".pub" && strings.HasPrefix(stem, "id_") {
+			return false
+		}
+		if rest[0] == '.' || rest[0] == '-' || rest[0] == '_' {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateName checks an artifact's relative path: slash-separated,
@@ -197,7 +231,7 @@ func ValidateName(name string) error {
 		if lower == ".git" || lower == ".ssh" || lower == ".gnupg" || lower == ".aws" {
 			return fmt.Errorf("%w: name %q enters a credential directory", ErrInvalidPayload, name)
 		}
-		if forbiddenBaseNames[lower] || strings.HasPrefix(lower, ".env.") {
+		if isCredentialName(lower) {
 			return fmt.Errorf("%w: name %q is credential material", ErrInvalidPayload, name)
 		}
 		if strings.Contains(lower, "secret") {
@@ -224,6 +258,15 @@ func ValidateName(name string) error {
 	return nil
 }
 
+// machOMagics are every Mach-O header form: 32/64-bit in both
+// byte orders, plus fat (universal) binaries in both orders.
+var machOMagics = [][]byte{
+	{0xfe, 0xed, 0xfa, 0xce}, {0xce, 0xfa, 0xed, 0xfe},
+	{0xfe, 0xed, 0xfa, 0xcf}, {0xcf, 0xfa, 0xed, 0xfe},
+	{0xca, 0xfe, 0xba, 0xbe}, {0xbe, 0xba, 0xfe, 0xca},
+	{0xca, 0xfe, 0xba, 0xbf}, {0xbf, 0xba, 0xfe, 0xca},
+}
+
 // validateContent refuses executable magic under an innocent name:
 // MZ (Windows), ELF, Mach-O, and shebang scripts. The bridge
 // carries deliverables, not programs to run.
@@ -233,12 +276,123 @@ func validateContent(data []byte) error {
 		return fmt.Errorf("%w: content is a Windows executable", ErrInvalidPayload)
 	case len(data) >= 4 && data[0] == 0x7f && string(data[1:4]) == "ELF":
 		return fmt.Errorf("%w: content is an ELF executable", ErrInvalidPayload)
-	case len(data) >= 4 && (bytes.Equal(data[:4], []byte{0xfe, 0xed, 0xfa, 0xce}) ||
-		bytes.Equal(data[:4], []byte{0xcf, 0xfa, 0xed, 0xfe}) ||
-		bytes.Equal(data[:4], []byte{0xca, 0xfe, 0xba, 0xbe})):
-		return fmt.Errorf("%w: content is a Mach-O executable", ErrInvalidPayload)
 	case bytes.HasPrefix(data, []byte("#!")):
 		return fmt.Errorf("%w: content is a script", ErrInvalidPayload)
+	}
+	if len(data) >= 4 {
+		for _, magic := range machOMagics {
+			if bytes.Equal(data[:4], magic) {
+				return fmt.Errorf("%w: content is a Mach-O executable", ErrInvalidPayload)
+			}
+		}
+	}
+	return nil
+}
+
+// credentialParamKey reports whether a query/fragment parameter
+// name names credential material: token/secret/password/signature/
+// credential/api-key/auth families, in any separator or case form
+// (api_key, apikey, api-key, X-Amz-Credential, auth, …). Matching
+// is on the separator-stripped name for the strong families and
+// on whole components for short names, so a benign ?author= stays
+// allowed while ?auth= is refused.
+func credentialParamKey(key string) bool {
+	lower := strings.ToLower(key)
+	norm := strings.NewReplacer("-", "", "_", "", ".", "").Replace(lower)
+	for _, frag := range []string{
+		"token", "secret", "password", "passwd", "signature",
+		"credential", "apikey", "privatekey", "accesskey",
+		"authorization", "sessionkey", "authkey",
+	} {
+		if strings.Contains(norm, frag) {
+			return true
+		}
+	}
+	for _, component := range strings.FieldsFunc(lower, func(r rune) bool {
+		return r == '-' || r == '_' || r == '.'
+	}) {
+		switch component {
+		case "auth", "sig", "key", "pwd", "authenticate", "authentication":
+			return true
+		}
+	}
+	return false
+}
+
+// paramsCarryCredential scans a parameter string (a URL fragment
+// or a repo path) for key=value / key:value pairs whose key names
+// credential material, and for user:pass@ forms. A fragment is
+// not a safe hiding place: #token=… is refused like ?token=….
+func paramsCarryCredential(s string) bool {
+	if i := strings.Index(s, "@"); i > 0 && strings.Contains(s[:i], ":") {
+		return true
+	}
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool {
+		return r == '&' || r == ';' || r == '/'
+	}) {
+		key := part
+		if i := strings.IndexAny(key, "=:"); i >= 0 {
+			key = key[:i]
+		} else {
+			continue
+		}
+		if i := strings.LastIndexAny(key, "?#"); i >= 0 {
+			key = key[i+1:]
+		}
+		if credentialParamKey(key) {
+			return true
+		}
+	}
+	return false
+}
+
+func validRepoSegment(s string, allowSlash bool) bool {
+	if s == "" || s == "." || s == ".." ||
+		strings.HasPrefix(s, "/") || strings.HasSuffix(s, "/") ||
+		strings.Contains(s, "//") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '-' || c == '_' || c == '.':
+		case c == '/' && allowSlash:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validateRepoReference strictly parses
+// repo:<owner>/<repo>@<rev>:<path>. The strict shape is the
+// credential check: user:pass@host, a query/fragment tail, or an
+// embedded URL cannot fit it, so none of them can smuggle a
+// credential into the locator.
+func validateRepoReference(locator string) error {
+	rest := strings.TrimPrefix(locator, "repo:")
+	if rest == "" || strings.Contains(rest, "..") || strings.ContainsAny(rest, "?#") {
+		return fmt.Errorf("%w: bad repo reference", ErrInvalidPayload)
+	}
+	owner, rest, ok := strings.Cut(rest, "/")
+	if !ok {
+		return fmt.Errorf("%w: bad repo reference", ErrInvalidPayload)
+	}
+	repoName, rest, ok := strings.Cut(rest, "@")
+	if !ok {
+		return fmt.Errorf("%w: bad repo reference", ErrInvalidPayload)
+	}
+	rev, pathPart, ok := strings.Cut(rest, ":")
+	if !ok || pathPart == "" || strings.HasPrefix(pathPart, "/") {
+		return fmt.Errorf("%w: bad repo reference", ErrInvalidPayload)
+	}
+	if !validRepoSegment(owner, false) || !validRepoSegment(repoName, false) ||
+		!validRepoSegment(rev, true) {
+		return fmt.Errorf("%w: bad repo reference", ErrInvalidPayload)
+	}
+	if paramsCarryCredential(pathPart) {
+		return fmt.Errorf("%w: repo reference carries a credential", ErrInvalidPayload)
 	}
 	return nil
 }
@@ -255,10 +409,7 @@ func validateReference(locator string) error {
 	// repo:<owner>/<repo>@<rev>:<path> names a file in a repo the
 	// owner controls, without embedding any credential.
 	if strings.HasPrefix(locator, "repo:") {
-		if len(locator) <= len("repo:") || strings.Contains(locator, "..") {
-			return fmt.Errorf("%w: bad repo reference", ErrInvalidPayload)
-		}
-		return nil
+		return validateRepoReference(locator)
 	}
 	u, err := url.Parse(locator)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
@@ -268,12 +419,12 @@ func validateReference(locator string) error {
 		return fmt.Errorf("%w: reference URL carries credentials", ErrInvalidPayload)
 	}
 	for key := range u.Query() {
-		lower := strings.ToLower(key)
-		if strings.Contains(lower, "token") || strings.Contains(lower, "secret") ||
-			strings.Contains(lower, "password") || strings.Contains(lower, "signature") ||
-			lower == "sig" || lower == "key" {
+		if credentialParamKey(key) {
 			return fmt.Errorf("%w: reference URL carries a credential parameter", ErrInvalidPayload)
 		}
+	}
+	if u.Fragment != "" && paramsCarryCredential(u.Fragment) {
+		return fmt.Errorf("%w: reference URL fragment carries a credential", ErrInvalidPayload)
 	}
 	return nil
 }

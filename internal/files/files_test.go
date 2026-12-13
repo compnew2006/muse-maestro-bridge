@@ -94,11 +94,36 @@ func TestOversizeTransferRejectedReferenceAllowed(t *testing.T) {
 		{files.MaxReferenceBytes + 1, "https://example.invalid/x.bin"},
 		{10, "https://user:pass@example.invalid/x.bin"},
 		{10, "https://example.invalid/x.bin?token=abc"},
+		{10, "https://example.invalid/x.bin?api_key=abc"},
+		{10, "https://example.invalid/x.bin?apikey=abc"},
+		{10, "https://example.invalid/x.bin?api-key=abc"},
+		{10, "https://example.invalid/x.bin?auth=abc"},
+		{10, "https://example.invalid/x.bin?authorization=abc"},
+		{10, "https://example.invalid/x.bin?X-Amz-Credential=abc"},
+		{10, "https://example.invalid/x.bin?X-Amz-Signature=abc"},
+		{10, "https://example.invalid/x.bin#token=abc"},
+		{10, "https://example.invalid/x.bin#access_token=abc"},
+		{10, "https://example.invalid/x.bin#api_key=abc"},
+		{10, "repo:user:pass@example.invalid/owner/repo@main:big.bin"},
+		{10, "repo:owner/repo@main:big.bin?token=abc"},
+		{10, "repo:owner/repo@main:big.bin?api_key=abc"},
+		{10, "repo:owner/repo@main:big.bin#token=abc"},
+		{10, "repo:https://user:pass@example.invalid/owner/repo@main:big.bin"},
 		{10, "file:///etc/passwd"},
 		{10, ""},
 	} {
 		if _, err := files.ReferenceManifest("art-x", "x.bin", 0, bad.size, strings.Repeat("b", 64), bad.loc); err == nil {
 			t.Fatalf("bad reference accepted: %+v", bad)
+		}
+	}
+	// Credential-free locators stay accepted: a clean repo:
+	// locator and an https URL with benign query/fragment.
+	for _, good := range []string{
+		"repo:compnew2006/example@abc123:dir/big.bin",
+		"https://example.invalid/x.bin?version=2#section",
+	} {
+		if _, err := files.ReferenceManifest("art-x", "x.bin", 0, 10, strings.Repeat("b", 64), good); err != nil {
+			t.Fatalf("good reference rejected %q: %v", good, err)
 		}
 	}
 	// A transfer manifest claiming oversize is invalid on the wire.
@@ -118,6 +143,10 @@ func TestTraversalAndForbiddenTypesRejected(t *testing.T) {
 		"../escape.txt", "a/../../escape.txt", "/abs.txt", `a\windows.txt`,
 		"C:/windows.txt", "a//b.txt", "./a.txt", "a/./b.txt", "", "a/",
 		"a\x00b.txt", ".env", "config/.env", "id_rsa", "keys/id_ed25519",
+		"id_rsa.bak", "keys/id_rsa.bak", "id_ed25519.old", "id_ecdsa.txt",
+		".envrc", "config/.envrc", ".env-backup", ".env.local",
+		"credentials.txt", "credentials.yaml", "credentials.yml",
+		"aws/credentials.txt", "credentials.json.bak", ".netrc.bak",
 		"cert.pem", "private.key", "credentials.json", "my-secret.txt",
 		"run.sh", "setup.exe", "lib.so", "app.msi", "x.txt.exe", "x.exe.txt",
 		"script.ps1", "archive.jar", ".git/config", "a/.ssh/known_hosts",
@@ -134,6 +163,9 @@ func TestTraversalAndForbiddenTypesRejected(t *testing.T) {
 	// Executable magic under an innocent name is refused by content.
 	for _, magic := range [][]byte{
 		{'M', 'Z', 0x90, 0x00}, {0x7f, 'E', 'L', 'F'}, []byte("#!/bin/sh\necho hi\n"),
+		{0xfe, 0xed, 0xfa, 0xce}, {0xce, 0xfa, 0xed, 0xfe},
+		{0xfe, 0xed, 0xfa, 0xcf}, {0xcf, 0xfa, 0xed, 0xfe},
+		{0xca, 0xfe, 0xba, 0xbe}, {0xca, 0xfe, 0xba, 0xbf},
 	} {
 		if _, _, err := files.Split("art-m", "innocent.txt", 0, magic); err == nil {
 			t.Fatalf("executable content accepted: %q", magic)

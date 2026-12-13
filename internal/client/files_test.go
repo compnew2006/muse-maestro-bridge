@@ -16,19 +16,17 @@ import (
 	"muse-maestro-bridge/internal/store"
 )
 
-// Full Task 10 loop against the real maestro service: worker
-// uploads an artifact (manifest → allocated version → chunks),
-// maestro holds it complete but not canonical, explicit accept
-// makes it canonical, worker requests it back and the distribution
-// assembles hash-verified under the files root with one wake.
-func TestArtifactUploadAcceptRequestAssemble(t *testing.T) {
+// setupArtifactLoop joins worker-a to a real maestro service
+// polling the fake mailbox, for the Task 10 file tests.
+func setupArtifactLoop(t *testing.T) (*fixture, *store.Store) {
+	t.Helper()
 	ctx := context.Background()
 	f := newFixture(t, nil)
 	st, err := store.Open(filepath.Join(t.TempDir(), "maestro.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { st.Close() })
 	if _, err := st.RegisterMember(f.maestro.Public(), "skill-1", nil, "owner", t0); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +64,7 @@ func TestArtifactUploadAcceptRequestAssemble(t *testing.T) {
 
 	// Maestro daemon stand-in: poll until the test ends.
 	pollCtx, stopPoll := context.WithCancel(ctx)
-	defer stopPoll()
+	t.Cleanup(stopPoll)
 	go func() {
 		for {
 			select {
@@ -78,6 +76,17 @@ func TestArtifactUploadAcceptRequestAssemble(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}()
+	return f, st
+}
+
+// Full Task 10 loop against the real maestro service: worker
+// uploads an artifact (manifest → allocated version → chunks),
+// maestro holds it complete but not canonical, explicit accept
+// makes it canonical, worker requests it back and the distribution
+// assembles hash-verified under the files root with one wake.
+func TestArtifactUploadAcceptRequestAssemble(t *testing.T) {
+	ctx := context.Background()
+	f, st := setupArtifactLoop(t)
 
 	data := bytes.Repeat([]byte("deliverable-body-"), 4000) // multi-chunk
 	notice, err := f.client.UploadArtifact(ctx, "art-report", "reports/final.md", 0, "",
@@ -180,4 +189,88 @@ func TestArtifactUploadAcceptRequestAssemble(t *testing.T) {
 		t.Fatal("oversize uploaded")
 	}
 	_ = client.StatePending // keep client import if helpers change
+}
+
+// Regression: a re-upload with the same idempotency prefix must
+// resume after the allocation notice was already consumed (marked
+// done) — e.g. the first attempt died between allocation and
+// chunks, or the agent claimed the notice itself. The manifest
+// re-send dedups locally and never reaches the maestro again, so
+// the consumed notice is the only record of the allocated version.
+func TestArtifactReuploadResumesAfterAllocationNoticeConsumed(t *testing.T) {
+	ctx := context.Background()
+	f, st := setupArtifactLoop(t)
+	data := bytes.Repeat([]byte("resume-body-"), 4000) // multi-chunk
+
+	// First attempt: manifest only, then the allocation notice is
+	// claimed and done outside UploadArtifact (consumed).
+	manifest, _, err := files.Split("art-resume", "reports/resume.md", 0, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := files.MarshalManifest(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.Send(ctx, client.SendParams{
+		To: f.client.MaestroName(), Type: protocol.MessageFileManifest,
+		Payload: payload, IdempotencyKey: "upload-resume:manifest",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	consumed := false
+	for !consumed {
+		if _, err := f.client.PollOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			item, err := f.client.ClaimNext()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if item == nil {
+				break
+			}
+			if strings.Contains(string(item.Payload), "artifact_allocated") {
+				consumed = true
+			}
+			if err := f.client.Done(item.EnvelopeID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("allocation notice never arrived")
+		}
+		if !consumed {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+
+	// Retry with the same prefix: resumes at the allocated
+	// version, sends the chunks, completes — no second version.
+	notice, err := f.client.UploadArtifact(ctx, "art-resume", "reports/resume.md", 0, "",
+		data, "upload-resume", 5*time.Second)
+	if err != nil {
+		t.Fatalf("re-upload after consumed allocation notice: %v", err)
+	}
+	if notice.Version != 1 {
+		t.Fatalf("resumed notice: %+v", notice)
+	}
+	// A further identical re-upload (allocation and completion
+	// notices both consumed by now) also resumes instead of
+	// timing out, and still allocates nothing new.
+	notice, err = f.client.UploadArtifact(ctx, "art-resume", "reports/resume.md", 0, "",
+		data, "upload-resume", 5*time.Second)
+	if err != nil {
+		t.Fatalf("second re-upload: %v", err)
+	}
+	if notice.Version != 1 || notice.State != store.ArtifactComplete {
+		t.Fatalf("second re-upload notice: %+v", notice)
+	}
+	art, found, err := st.GetArtifact("art-resume")
+	if err != nil || !found || len(art.Versions) != 1 ||
+		art.Versions[0].State != store.ArtifactComplete {
+		t.Fatalf("maestro artifact after resumes: %+v found=%v err=%v", art, found, err)
+	}
 }

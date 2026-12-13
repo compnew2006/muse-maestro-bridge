@@ -75,7 +75,7 @@ func (c *Client) UploadArtifact(ctx context.Context, artifactID, name string, ba
 	}
 	// Best-effort completion notice; the upload is durably queued
 	// either way and the maestro record is the truth.
-	final, err := c.waitArtifactNotice(ctx, artifactID, notice.Version, wait)
+	final, err := c.waitArtifactNotice(ctx, artifactID, notice.Version, wait, "", true)
 	if err != nil {
 		return notice, nil
 	}
@@ -102,13 +102,21 @@ func (c *Client) sendManifestAndWait(ctx context.Context, manifest files.Manifes
 	if err != nil {
 		return ArtifactNotice{}, err
 	}
-	if _, err := c.Send(ctx, SendParams{
+	sent, err := c.Send(ctx, SendParams{
 		To: c.maestroName, Type: protocol.MessageFileManifest, TaskID: taskID,
 		Payload: payload, IdempotencyKey: idempotencyPrefix + ":manifest",
-	}); err != nil {
+	})
+	if err != nil {
 		return ArtifactNotice{}, err
 	}
-	return c.waitArtifactNotice(ctx, manifest.ArtifactID, 0, wait)
+	// Bind the wait to this manifest envelope: on a same-prefix
+	// retry Send dedups locally (the maestro never sees the
+	// manifest again), and the allocation notice from the first
+	// attempt — already consumed and marked done — is the only
+	// record of the allocated version. Scanning it by its exact
+	// notice key resumes the upload without ever mistaking an
+	// earlier upload's notice for this one.
+	return c.waitArtifactNotice(ctx, manifest.ArtifactID, 0, wait, sent.Envelope.ID, false)
 }
 
 // RequestArtifact asks the maestro to distribute a version
@@ -127,14 +135,19 @@ func (c *Client) RequestArtifact(ctx context.Context, artifactID string, version
 
 // waitArtifactNotice polls the relay and scans inbound escalate
 // notices for this artifact (version 0 = any). The notice is
-// marked done once consumed.
-func (c *Client) waitArtifactNotice(ctx context.Context, artifactID string, version int, wait time.Duration) (ArtifactNotice, error) {
+// marked done once consumed. manifestEnvelopeID, when set, binds
+// the scan to the notice keyed by that manifest envelope (the
+// allocation wait, including an already-consumed done notice so a
+// same-idempotency-key retry resumes); completionOnly restricts
+// the scan to complete/conflict notices (the post-chunk wait, so
+// a done allocation notice is never mistaken for completion).
+func (c *Client) waitArtifactNotice(ctx context.Context, artifactID string, version int, wait time.Duration, manifestEnvelopeID string, completionOnly bool) (ArtifactNotice, error) {
 	if wait <= 0 {
 		wait = 30 * time.Second
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		if notice, found, err := c.scanArtifactNotice(artifactID, version); err != nil {
+		if notice, found, err := c.scanArtifactNotice(artifactID, version, manifestEnvelopeID, completionOnly); err != nil {
 			return ArtifactNotice{}, err
 		} else if found {
 			return notice, nil
@@ -161,12 +174,16 @@ func (c *Client) waitArtifactNotice(ctx context.Context, artifactID string, vers
 	}
 }
 
-func (c *Client) scanArtifactNotice(artifactID string, version int) (ArtifactNotice, bool, error) {
+func (c *Client) scanArtifactNotice(artifactID string, version int, manifestEnvelopeID string, completionOnly bool) (ArtifactNotice, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	rows, err := c.db.Query(`SELECT seq, payload FROM inbound
-		WHERE type = ? AND state IN (?, ?) ORDER BY seq`,
-		string(protocol.MessageEscalate), StatePending, StateClaimed)
+	// Done notices are scanned too: a consumed allocation notice
+	// is how a same-idempotency-key re-upload learns its version
+	// (the binding below keeps that from matching a stale notice
+	// of an earlier upload). Payloads of done rows are retained.
+	rows, err := c.db.Query(`SELECT seq, payload, idempotency_key FROM inbound
+		WHERE type = ? AND state IN (?, ?, ?) ORDER BY seq`,
+		string(protocol.MessageEscalate), StatePending, StateClaimed, StateDone)
 	if err != nil {
 		return ArtifactNotice{}, false, err
 	}
@@ -178,7 +195,8 @@ func (c *Client) scanArtifactNotice(artifactID string, version int) (ArtifactNot
 	for rows.Next() {
 		var seq int64
 		var payload []byte
-		if err := rows.Scan(&seq, &payload); err != nil {
+		var idempotencyKey string
+		if err := rows.Scan(&seq, &payload, &idempotencyKey); err != nil {
 			rows.Close()
 			return ArtifactNotice{}, false, err
 		}
@@ -190,8 +208,16 @@ func (c *Client) scanArtifactNotice(artifactID string, version int) (ArtifactNot
 			continue
 		}
 		switch esc.Kind {
-		case "artifact_allocated", "artifact_complete", "artifact_conflict":
+		case "artifact_allocated":
+			if completionOnly {
+				continue
+			}
+		case "artifact_complete", "artifact_conflict":
 		default:
+			continue
+		}
+		if manifestEnvelopeID != "" &&
+			idempotencyKey != "file-notice:"+manifestEnvelopeID+":"+esc.Kind {
 			continue
 		}
 		var notice ArtifactNotice
