@@ -2130,3 +2130,39 @@ maestro limits يعرض الافتراضي. SMOKE-OK
 أدلة: gofmt نظيف؛ build/vet/test/race للوحدة الأساسية كلها
 خضراء، وحدة MCP build/vet/test/race خضراء، وWorker
 `node --test mailbox/worker.test.mjs` pass 3 / fail 0.
+
+### إعادة مراجعة ودمج PR #18 (2026-12-13)
+
+مراجع مستقل أعاد فحص إصلاحات المراجعة عند `2bfd325` على فرع
+`task13-hardening` قبل الدمج: `maestro limits --set` الجزئي
+يبذر من الحدود المحفوظة (`OperatingLimits()` ثم `fs.Visit`
+للأعلام المعطاة فقط) فلا يعيد الباقي للافتراضي، وقيمة صريحة
+غير موجبة ترفضها `validate` في المتجر؛ سبب `invite-revoke`
+يمر من CLI إلى `store.RevokeInvite` ويصل سجل التدقيق
+`invite.revoked` في `detail.reason`، والمتجر يشترط سببًا غير
+فارغ ≤512 وكل المستدعين محدّثون؛ و`update.Verify` يرفض قبل
+فحص التوقيع مانيفست بلا ملفات (0 أو >64) أو بانتهاء صفري ولو
+موقّعًا صحيحًا، و`NewManifest` يرفض الانتهاء الصفري أصلًا،
+والنسخة الحالية غير القابلة للتحليل تُفشل مغلقًا
+`ErrDowngrade` بدل تجاوز فحص التخفيض، مع بقاء التثبيت الجديد
+(نسخة حالية فارغة) وrollback الموقّع مارّين. لا مانع. دُمج
+PR #18 في `main` بكوميت الدمج `3017074`
+(2026-12-13T01:21:27Z).
+
+```text
+$ ~/go/bin/gofmt -l .            (نظيف)
+$ ~/go/bin/go build ./... && ~/go/bin/go vet ./...   (القلب، ناجح)
+$ ~/go/bin/go test ./... -count=1
+ok  (12 حزمة قلب + جذر بلا اختبارات)
+$ ~/go/bin/go test -race ./... -count=1
+ok  (12 حزمة قلب، السباق على الكل)
+$ cd internal/mcp && ~/go/bin/go build ./... && ~/go/bin/go vet ./...
+(ناجح) && ~/go/bin/go test ./... -count=1
+ok  muse-maestro-bridge/internal/mcp
+ok  muse-maestro-bridge/internal/mcp/cmd/bridge-mcp
+$ ~/go/bin/go test -race ./... -count=1   (وحدة MCP: الحزمتان ok)
+$ node --test mailbox/worker.test.mjs
+pass 3 / fail 0
+مستهدف: TestHardeningCLI وTestRevokedInviteRejectedAndAudited
+وTestVerifyRejectsEmptyNoExpiryAndUnparseableCurrent — PASS.
+```
