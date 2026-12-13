@@ -149,8 +149,9 @@ later resumed through the proper path. On 2026-12-13 evening the first
 assistant): scheduled 5-minute wake instead of the 5-second hook
 (~5-minute response), and it completed the first live review rounds,
 accepting the three results that had been waiting in `awaiting_review`.
-It is joined-pending — non-sensitive work only — until the owner
-confirms its fingerprint.
+The owner confirmed its fingerprint on 2026-12-13 20:04 Cairo, so it is
+a confirmed member (sensitive actions still wait at the owner-approval
+gate).
 
 ⚠️ **Not yet:** the full five-account launch (maestro + two workers +
 two reviewers) is still being installed. One live execution task stayed
