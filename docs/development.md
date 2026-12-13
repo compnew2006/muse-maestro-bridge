@@ -21,7 +21,7 @@ internal/update/      signed update manifests, verify, downgrade/rollback
 internal/mcp/         MCP interface for an awake agent (separate module;
                       official Go MCP SDK confined here) + bridge-mcp cmd
 mailbox/              hardened Cloudflare Worker mailbox + node tests +
-                      deploy/rollback guide (not yet deployed over live)
+                      deploy/rollback guide (deployed over live 2026-12-13)
 prompts/              the two fixed install prompts (canonical copies)
 skill/muse-bridge/    the unified team skill (muse-bridge/1.10.0)
 docs/adr/             architecture decision records 0001-0008

@@ -2,6 +2,25 @@
 
 ## Current status (English summary, 2026-12-13)
 
+- **Instinct joined as first non-Muse member (2026-12-13 evening):**
+  the owner's Instinct assistant (Telegram) joined the bridge as a
+  `reviewer` — the first member that is not a Muse account, proving the
+  bridge works for any capable agent. Phase 1 capability check: Ubuntu,
+  persistent files, Go 1.26.6, client build and test suite green,
+  mailbox `healthz` 200. Its platform has no wake hook and no durable
+  background process, so wake is a **scheduled check every 5 minutes**
+  instead of the 5-second Muse hook; measured response time is
+  ~5 minutes. It joined, announced, and heartbeats on skill
+  `muse-bridge/1.10.0`, then reviewed member-b's three results that had
+  been sitting in `awaiting_review` and accepted them — the first
+  completed live review rounds, unblocking the quorum gap recorded
+  below. Honest limits: no topic side chats (`chat.open`), no MCP, no
+  persistent client process. Its fingerprint still awaits owner
+  confirmation, so it is **joined-pending: non-sensitive work only**
+  until the owner confirms. Cost note: the 5-minute scheduled wake is
+  288 agent turns/day even when idle — a real running cost to weigh
+  against slower polling or an event-driven wake if its platform gains
+  one.
 - **Contract-layer live trial (2026-12-13 afternoon, owner-approved
   16:02 Cairo):** maestro binary rebuilt from `main` (post PR #24) and
   `maestro serve` running. First poll exposed a live mailbox bug:
@@ -101,19 +120,21 @@
   installed officially from the client install prompt, joined the bridge
   protocol, and its fingerprint was confirmed by the owner from member-b's
   own chat. Memory, research, and code-review tasks were then executed by
-  member-b and their results arrived back at the maestro — but they are
-  sitting in `awaiting_review`, not accepted, because no qualified
-  reviewer was available to complete the review quorum. One execution task
+  member-b and their results arrived back at the maestro — but they sat
+  in `awaiting_review`, not accepted, because no qualified reviewer was
+  available to complete the review quorum, until Instinct accepted them
+  that evening (entry above). One execution task
   stayed stuck in `assigned` despite a continuing heartbeat, up to the time
   of the report. A sensitive task stopped at the owner-approval gate and a
   simulation of executing it anyway was refused. A relayed owner
   intervention paused work, which was later resumed through the proper
   path.
-- **Waiting on the owner:** installing the remaining members of the
-  five-account launch (maestro + two workers + two reviewers) beyond
-  member-b — a qualified reviewer is what unblocks the live
-  `awaiting_review` results — plus seeding their mailbox invites,
-  confirming each fingerprint from that member's own chat. (The
+- **Waiting on the owner:** confirming Instinct's fingerprint (it is
+  joined-pending, non-sensitive only, until then) and installing the
+  remaining members of the five-account launch (maestro + two workers +
+  two reviewers) beyond member-b and Instinct, plus seeding their
+  mailbox invites and confirming each fingerprint from that member's
+  own chat. (The
   hardened mailbox Worker was deployed over the live mailbox on
   2026-12-13 afternoon; see the contract-trial entry above.)
   Retention policy and
