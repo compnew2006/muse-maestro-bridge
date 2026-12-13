@@ -27,7 +27,7 @@
 - دعوة صندوق البريد (لمرة واحدة): `{{MAILBOX_INVITE: أو «مستهلكة»}}`
 - دعوة بروتوكول الجسر (لمرة واحدة): `{{PROTOCOL_INVITE: أو «مستهلكة»}}`
 - ساعات الهدوء وحدود الحمل: `{{QUIET_AND_CAPS: مثال quiet 23:00-07:00 Africa/Cairo, max-pending 10 — أو «الافتراضي»}}`
-- نسخة المهارة المطلوبة: `muse-bridge/1.6.0` (ما لم يكتب المالك غيرها: `{{SKILL_VERSION}}`)
+- نسخة المهارة المطلوبة: `muse-bridge/1.7.0` (ما لم يكتب المالك غيرها: `{{SKILL_VERSION}}`)
 
 ## دورك وحدودك أولًا
 
@@ -111,13 +111,13 @@
      --mailbox-url {{MAILBOX_URL}} \
      --member {{MEMBER_NAME}} \
      --role {{ROLE}} \
-     --skill muse-bridge/1.6.0 \
+     --skill muse-bridge/1.7.0 \
      --capabilities "{{CAPABILITIES}}" \
      --maestro-identity-file ~/.muse-bridge/maestro-public-identity.json \
      --maestro-fingerprint {{MAESTRO_FINGERPRINT}}
    ```
 
-   إن كتب المالك نسخة مهارة غير `muse-bridge/1.6.0` ضعها في
+   إن كتب المالك نسخة مهارة غير `muse-bridge/1.7.0` ضعها في
    `--skill` بدلها، وإن ترك القدرات فارغة اترك `--capabilities ""`
    كما هي. ساعات الهدوء وحدود الحمل من بيانات التثبيت: إن حدّدها
    المالك أضف `--quiet-start <HH:MM>` و`--quiet-end <HH:MM>`
@@ -131,7 +131,7 @@
    توقف وبلّغ المالك، لا «تصلّح» البصمة من عندك. إن وجدت هوية
    وقاعدة قائمتان فلا تعيد init ولا تحذفهما ولا تولّد هوية
    جديدة؛ حدّث النسخة/الإعداد فقط عند الحاجة بـ`client config`
-   (مثل `--skill muse-bridge/1.6.0`). تحقق أن الاسم والدور
+   (مثل `--skill muse-bridge/1.7.0`). تحقق أن الاسم والدور
    والبصمة المثبّتة تطابق بيانات التثبيت؛ عدم التطابق عائق
    يُبلَّغ لا يُصلَح بالحذف.
 6. **بصمتك أنت:** يطبعها `client init` و`client status`. سلّمها
@@ -223,6 +223,16 @@
   جديدة وتأكيد بصمة. إلغاء قيرين عندك: `client peer-revoke
   --member <name>` بأمر مالك/مايسترو مسجّل، وبصمة المايسترو لا
   تُستبدل ولا تُلغى من العميل أبدًا.
+
+## واجهة MCP (اختيارية، للوكيل المستيقظ)
+
+- بعد الجاهزية فقط، وعند طلب المالك: ابنِ `bridge-mcp` من وحدة
+  `internal/mcp` المنفصلة وشغّله `--role member` (stdio محلي، أو
+  HTTP loopback برمز `BRIDGE_MCP_TOKEN` من البيئة). أدواته
+  `send_task`/`ask_memory`/`submit_result`/`review_verdict`/
+  `team_status` بنطاق هويتك وحدود المهارة قسم 14.
+- **MCP لا يصحّي أحدًا** ولا يحل محل العميل الدائم وhook
+  التصحية؛ لا توقف أيًا منهما لأنه موجود.
 
 ## تقرير الجاهزية للمالك (إلزامي في نهاية هذا الدور)
 

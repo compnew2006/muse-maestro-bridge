@@ -1898,3 +1898,75 @@ ok  (الثلاثة)
 $ ~/go/bin/go test -race ./... -count=1
 ok  (11 حزمة، السباق على الكل)
 ```
+
+## تحديث 2026-12-13: Task 12 — واجهة MCP فوق الجسر (فرع task12-mcp، لم تُدمج)
+
+واجهة MCP لوكيل **مستيقظ** فقط: **MCP لا يصحّي أحدًا** — لا
+حلقة سحب، لا مطالبة طابور، لا انتظار رد؛ التوصيل والتصحية
+يبقيان للعميل الدائم وhook الخمس ثوانٍ (ADR-0003). كل أداة
+تنتج مغلّف المسار الأصلي نفسه ثم تقف.
+
+- **حد الوحدة:** `internal/mcp/` وحدة Go منفصلة
+  (`internal/mcp/go.mod`)، والتبعية الوحيدة الجديدة هي SDK
+  الرسمي `github.com/modelcontextprotocol/go-sdk` v1.9.1
+  محصورة فيها؛ `go.mod`/`go.sum` القلب بلا أي تغيير وبلا أي
+  تبعية MCP (ADR-0004). القلب لا يستورد الوحدة ولا يعرفها.
+- **الأدوات الخمس:** `send_task` (مايسترو فقط، عبر
+  `AssignTask`: سجل دورة الحياة أولًا، والحساس يقف عند بوابة
+  المالك بلا مغلّف)، `ask_memory` (مايسترو أو عضو، وعند العضو
+  لقرين مثبّت فقط)، `submit_result` و`review_verdict` (عضو
+  فقط، للمايسترو بالبناء لا لمراجع آخر، عبر `client.Send`)،
+  `team_status` بنطاق المضيف (قائمة ومهام عند المايسترو؛ نفس
+  وأقران مثبّتون وطابور عند العضو، بلا مفاتيح ولا بصمات).
+- **الهوية هي المضيف فقط:** لا حقل مرسِل/فاعل في أي مخطط
+  فالانتحال مستحيل بنيويًا، والمايسترو لا يفبرك نتيجة أو حكم
+  عضو، والعضو لا يُسند، وموافقة المالك ليست وسيط أداة
+  (`owner_approval`/`plan_revision` لا يقبلها `send_task`؛
+  `AssignTask` يسجل حالة البوابة بنفسه).
+- **الملف التنفيذي `bridge-mcp`** (`internal/mcp/cmd/bridge-mcp`):
+  `--role maestro|member`، stdio محلي (حد العملية وملف هوية
+  0600) أو HTTP streamable برمز Bearer من `BRIDGE_MCP_TOKEN`
+  فقط (32 بايت على الأقل وإلا رفض بدء؛ مقارنة ثابتة الزمن؛
+  بلا رمز/خطأ = 401 قبل أي أداة) وربط loopback افتراضيًا
+  وغيره بـ`--allow-remote` صريح فقط. وثيقة الموصل
+  `internal/mcp/CONNECTOR.md`، والمهارة `muse-bridge/1.7.0`
+  (§14 MCP، وحدود المهارة صارت §15) وبرومبتا التثبيت وREADME.
+- حدود صريحة: `ask_memory` لا يرجع بإجابة (الإجابة مغلّف يصل
+  عبر الجسر ويصحّي العميل الدائم وكيله)؛ عملية MCP بجانب خدمة
+  المايسترو/عميل العضو على نفس SQLite هي نمط CLI بجانب serve
+  القائم؛ الإثبات الحي بين حسابين يبقى مع فحص الحساب الثاني
+  عند المالك — هنا `list-tools`/`call-tool` ضد خدمة مايسترو
+  حقيقية وعميلَي عضو حقيقيين محليًا.
+
+#### أدلة التحقق (2026-12-13، TDD: الاختبارات كُتبت أولًا وشوهدت حمراء)
+
+```text
+$ cd internal/mcp && ~/go/bin/go test ./...   (قبل التنفيذ: FAIL no non-test Go files)
+$ ~/go/bin/gofmt -l .            (نظيف، القلب والوحدة)
+$ ~/go/bin/go build ./... && ~/go/bin/go vet ./...   (القلب، ناجح)
+$ ~/go/bin/go test ./... -count=1
+ok  (11 حزمة قلب، go.mod/go.sum بلا تغيير)
+$ cd internal/mcp && ~/go/bin/go vet ./... && ~/go/bin/go test ./... -count=1
+ok  muse-maestro-bridge/internal/mcp
+ok  muse-maestro-bridge/internal/mcp/cmd/bridge-mcp   (8 اختبارات جديدة)
+$ ~/go/bin/go test -race ./... -count=1   (وحدة MCP: الحزمتان ok)
+جديد: مخططات الأدوات الخمس بالضبط (حقول إلزامية، لا
+from/owner_approval/actor/token)؛ مايسترو send_task ينتج
+task.assign مختومًا يُفتح ويُحلَّل وowner_approval
+not_required، والحساس awaiting_owner_approval بلا مغلّف؛
+ask_memory مغلّف memory.ask وإعادة بنفس المفتاح duplicate
+نفس المعرف؛ عضو submit_result ومراجع review_verdict يندمجان
+على مغلّف client.Send الأصلي بنفس مفتاح عدم التكرار
+(duplicate=true، نفس envelope_id، الحمولة تُفتح عند
+المايسترو وتُحلَّل)؛ رفض الاتجاهين (عضو send_task، مايسترو
+submit_result/review_verdict) بلا مغلّفات؛ مدخلات فاسدة
+(حساسية/نطاق مجهولان، سؤال فارغ، قرين مجهول، repair بلا
+findings) مرفوضة بلا طابور؛ HTTP auth: بلا رمز/خطأ/بلا
+Bearer = 401، الصحيح = 200، رمز قصير/فارغ يرفض البدء؛
+ربط HTTP غير loopback مرفوض بلا --allow-remote.
+تجربة دخان بالملفين المبنيين: maestro init بمهارة 1.7.0 ثم
+bridge-mcp --role maestro عبر stdio: initialize يرد
+muse-maestro-bridge 1.7.0، tools/list = الأدوات الخمس،
+team_status يرجع القائمة، وsubmit_result عند المايسترو
+isError forbidden.
+```

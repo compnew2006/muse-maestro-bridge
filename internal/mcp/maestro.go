@@ -1,0 +1,140 @@
+package bridgemcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"muse-maestro-bridge/internal/maestro"
+	"muse-maestro-bridge/internal/memory"
+	"muse-maestro-bridge/internal/protocol"
+	"muse-maestro-bridge/internal/task"
+)
+
+// MaestroBridge adapts the maestro service. send_task goes through
+// AssignTask (lifecycle record first, owner gate for sensitive
+// work), ask_memory through SendAsMaestro, team_status reads the
+// roster and task record. submit_result and review_verdict are
+// refused: the maestro cannot fabricate a member's result or
+// verdict, exactly as the native path refuses it.
+type MaestroBridge struct {
+	svc *maestro.Service
+}
+
+func NewMaestroBridge(svc *maestro.Service) *MaestroBridge {
+	return &MaestroBridge{svc: svc}
+}
+
+func (b *MaestroBridge) SendTask(ctx context.Context, in SendTaskInput) (SendTaskOutput, error) {
+	actions := make([]task.SensitiveAction, 0, len(in.SensitiveActions))
+	for _, action := range in.SensitiveActions {
+		actions = append(actions, task.SensitiveAction(action))
+	}
+	created, err := b.svc.AssignTask(ctx, maestro.AssignTaskParams{
+		TaskID:     in.TaskID,
+		Member:     in.Member,
+		Candidates: in.Candidates,
+		Assign: task.Assign{
+			Title:                in.Title,
+			Goal:                 in.Goal,
+			ScopeOfWork:          in.ScopeOfWork,
+			Sensitivity:          task.Sensitivity(in.Sensitivity),
+			ClassificationReason: in.ClassificationReason,
+			SensitiveActions:     actions,
+			SideEffectClass:      task.SideEffectClass(in.SideEffectClass),
+			Deliverable:          in.Deliverable,
+			Deadline:             in.Deadline,
+			// OwnerApproval and PlanRevision are deliberately not
+			// caller-settable: AssignTask records the gate state
+			// itself, so MCP cannot forge an approval.
+		},
+	})
+	if err != nil {
+		return SendTaskOutput{}, err
+	}
+	note := noWake
+	if string(created.State) == "awaiting_owner_approval" {
+		note += " Sensitive work is parked at the owner gate; no envelope was sent."
+	}
+	return SendTaskOutput{
+		TaskID:      created.ID,
+		State:       string(created.State),
+		Assignee:    created.Assignee,
+		Mode:        string(created.Mode),
+		Sensitivity: string(created.Sensitivity),
+		Note:        note,
+	}, nil
+}
+
+func (b *MaestroBridge) AskMemory(ctx context.Context, in AskMemoryInput) (EnvelopeOutput, error) {
+	scope, err := scopeOrDefault(in.Scope)
+	if err != nil {
+		return EnvelopeOutput{}, err
+	}
+	payload, err := json.Marshal(memory.Ask{
+		Question: in.Question, WhyNeeded: in.WhyNeeded, TaskID: in.TaskID,
+	})
+	if err != nil {
+		return EnvelopeOutput{}, err
+	}
+	env, duplicate, err := b.svc.SendAsMaestro(ctx, in.To, protocol.MessageMemoryAsk,
+		in.TaskID, protocol.Scope(scope), in.IdempotencyKey, payload)
+	if err != nil {
+		return EnvelopeOutput{}, err
+	}
+	return EnvelopeOutput{
+		EnvelopeID: env.ID, From: env.From, To: env.To, Type: string(env.Type),
+		// SendAsMaestro queues durably and forwards best-effort;
+		// it does not report relay acceptance, so Sent stays
+		// false rather than claiming delivery.
+		TaskID: env.TaskID, Sent: false, Duplicate: duplicate,
+		Note: envelopeNote(false, duplicate),
+	}, nil
+}
+
+func (b *MaestroBridge) SubmitResult(context.Context, SubmitResultInput) (EnvelopeOutput, error) {
+	return EnvelopeOutput{}, fmt.Errorf("%w: submit_result is member-only; the maestro cannot fabricate a member result", ErrForbidden)
+}
+
+func (b *MaestroBridge) ReviewVerdict(context.Context, ReviewVerdictInput) (EnvelopeOutput, error) {
+	return EnvelopeOutput{}, fmt.Errorf("%w: review_verdict is member-only; the maestro cannot fabricate a reviewer verdict", ErrForbidden)
+}
+
+func (b *MaestroBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatusOutput, error) {
+	st := b.svc.Store()
+	members, err := st.ListMembers()
+	if err != nil {
+		return TeamStatusOutput{}, err
+	}
+	out := TeamStatusOutput{
+		Scope: "maestro", Self: b.svc.Name(), Role: "maestro",
+		TaskCounts: map[string]int{},
+		Note:       "Roster and task record at the maestro. " + noWake,
+	}
+	for _, m := range members {
+		line := MemberStatus{
+			Name: m.Name, Role: string(m.CurrentRole), DefaultRole: string(m.DefaultRole),
+			Confirmed: m.Confirmed, Revoked: m.Revoked, SkillVersion: m.SkillVersion,
+		}
+		if m.LastSeenAt != nil {
+			line.LastSeenAt = m.LastSeenAt.UTC().Format(time.RFC3339)
+		}
+		out.Members = append(out.Members, line)
+	}
+	tasks, err := st.ListTasks("")
+	if err != nil {
+		return TeamStatusOutput{}, err
+	}
+	for _, t := range tasks {
+		out.TaskCounts[string(t.State)]++
+		out.Tasks = append(out.Tasks, TaskStatus{
+			TaskID: t.ID, Title: t.Title, State: string(t.State),
+			Assignee: t.Assignee, Sensitivity: string(t.Sensitivity),
+		})
+	}
+	if out.Members == nil {
+		out.Members = []MemberStatus{}
+	}
+	return out, nil
+}
