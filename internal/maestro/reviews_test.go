@@ -14,7 +14,7 @@ import (
 func (f *fixture) addReviewerB(t *testing.T) *protocol.Identity {
 	t.Helper()
 	id := mustIdentity(t, "reviewer-b", protocol.RoleReviewer)
-	if _, err := f.st.RegisterMember(id.Public(), "skill-1", nil, "owner", t0); err != nil {
+	if _, err := f.st.RegisterMember(id.Public(), protocol.CurrentSkillVersion, nil, "owner", t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.st.ConfirmFingerprint("reviewer-b", id.Fingerprint(), "owner", t0); err != nil {

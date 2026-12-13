@@ -24,10 +24,12 @@
 - هوية المايسترو العامة (JSON من `maestro public-identity`):
   `{{MAESTRO_PUBLIC_IDENTITY_JSON}}`
 - بصمة المايسترو المثبّتة: `{{MAESTRO_FINGERPRINT}}`
+- مفتاح التحديث العام (JSON من `maestro update-public`): `{{UPDATE_PUBLIC_KEY_JSON}}`
+- بصمة مفتاح التحديث المثبّتة: `{{UPDATE_FINGERPRINT}}`
 - دعوة صندوق البريد (لمرة واحدة): `{{MAILBOX_INVITE: أو «مستهلكة»}}`
 - دعوة بروتوكول الجسر (لمرة واحدة): `{{PROTOCOL_INVITE: أو «مستهلكة»}}`
 - ساعات الهدوء وحدود الحمل: `{{QUIET_AND_CAPS: مثال quiet 23:00-07:00 Africa/Cairo, max-pending 10 — أو «الافتراضي»}}`
-- نسخة المهارة المطلوبة: `muse-bridge/1.7.0` (ما لم يكتب المالك غيرها: `{{SKILL_VERSION}}`)
+- نسخة المهارة المطلوبة: `muse-bridge/1.8.0` (ما لم يكتب المالك غيرها: `{{SKILL_VERSION}}`)
 
 ## دورك وحدودك أولًا
 
@@ -70,7 +72,8 @@
 - الملف التنفيذي: `~/workspace/muse-maestro-bridge/bin/client`
 - حالة الجسر خارج المستودع: `~/.muse-bridge/` (0700)، وفيها
   `client-identity.json` و`client.db` و`client-mailbox-token`
-  (كلها 0600) و`maestro-public-identity.json` (مادة عامة).
+  (كلها 0600) و`maestro-public-identity.json` و
+  `update-public-key.json` (مادة عامة).
 - المهارة المثبّتة: `~/workspace/custom-skills/muse-bridge/SKILL.md`
 - سكربت تصحية الـhook: `~/hooks/scripts/muse-bridge-wake.sh`
 
@@ -111,13 +114,19 @@
      --mailbox-url {{MAILBOX_URL}} \
      --member {{MEMBER_NAME}} \
      --role {{ROLE}} \
-     --skill muse-bridge/1.7.0 \
+     --skill muse-bridge/1.8.0 \
      --capabilities "{{CAPABILITIES}}" \
      --maestro-identity-file ~/.muse-bridge/maestro-public-identity.json \
-     --maestro-fingerprint {{MAESTRO_FINGERPRINT}}
+     --maestro-fingerprint {{MAESTRO_FINGERPRINT}} \
+     --update-public-file ~/.muse-bridge/update-public-key.json \
+     --update-fingerprint {{UPDATE_FINGERPRINT}}
    ```
 
-   إن كتب المالك نسخة مهارة غير `muse-bridge/1.7.0` ضعها في
+   قبلها اكتب JSON مفتاح التحديث العام كما سلّمه المالك حرفيًا إلى
+   `~/.muse-bridge/update-public-key.json`. عدم تطابق بصمته مع
+   المثبّتة يرفض التهيئة بلا ملفات: توقف وبلّغ، لا «تصلّحها».
+
+   إن كتب المالك نسخة مهارة غير `muse-bridge/1.8.0` ضعها في
    `--skill` بدلها، وإن ترك القدرات فارغة اترك `--capabilities ""`
    كما هي. ساعات الهدوء وحدود الحمل من بيانات التثبيت: إن حدّدها
    المالك أضف `--quiet-start <HH:MM>` و`--quiet-end <HH:MM>`
@@ -131,7 +140,11 @@
    توقف وبلّغ المالك، لا «تصلّح» البصمة من عندك. إن وجدت هوية
    وقاعدة قائمتان فلا تعيد init ولا تحذفهما ولا تولّد هوية
    جديدة؛ حدّث النسخة/الإعداد فقط عند الحاجة بـ`client config`
-   (مثل `--skill muse-bridge/1.7.0`). تحقق أن الاسم والدور
+   (مثل `--skill muse-bridge/1.8.0`). إن لم يكن مفتاح التحديث
+   مثبّتًا عندك ثبّته: `client update-pin --update-public-file
+   ~/.muse-bridge/update-public-key.json --update-fingerprint
+   {{UPDATE_FINGERPRINT}}`؛ استبدال بصمة قائمة مختلفة لا يتم إلا
+   بهذا البرومبت الجديد من المالك مع `--replace`. تحقق أن الاسم والدور
    والبصمة المثبّتة تطابق بيانات التثبيت؛ عدم التطابق عائق
    يُبلَّغ لا يُصلَح بالحذف.
 6. **بصمتك أنت:** يطبعها `client init` و`client status`. سلّمها
@@ -208,11 +221,17 @@
 ## الترقية والتراجع والإلغاء
 
 - **ترقية:** إعادة لصق هذا البرومبت بنسخة/التزام أحدث (الدعوتان
-  «مستهلكة»): حدّث المستودع والمهارة والبناء مع نسخ `.prev`،
-  `client config --skill <النسخة الجديدة>`، أعد تشغيل العميل
-  الدائم، `client announce`، وتحقق بالحالة. هويتك وطابورك
-  ورمزك لا تُمس. لا تحديث مجهول المصدر، ولا حساس بنسخة قديمة.
-- **تراجع:** بأمر مالك صريح فقط ولنسخة سابقة محددة: أعد
+  «مستهلكة»)، أو مانيفست تحديث موقّع من المايسترو: تحقق أولًا
+  `client update-verify --manifest <manifest.json> --artifact
+  SKILL.md=<path>` (وبقية الملفات) ضد مفتاح التحديث المثبّت؛
+  فشل التحقق = لا تثبيت ولا تجاوز، بلّغ المالك. بعد النجاح
+  حدّث المهارة والبناء مع نسخ `.prev`، `client config --skill
+  <النسخة الجديدة>`، أعد تشغيل العميل الدائم، `client
+  announce`، وتحقق بالحالة وأعلن للمالك. هويتك وطابورك ورمزك
+  لا تُمس. لا تحديث مجهول المصدر، ولا حساس بنسخة قديمة (أقل
+  من `muse-bridge/1.8.0` ممنوع من الحساس).
+- **تراجع:** بأمر مالك صريح فقط وبمانيفست موقّع `rollback`
+  يتحقق بـ`update-verify`، لنسخة سابقة محددة: أعد
   `SKILL.md.prev` و`bin/client.prev`، اضبط نسخة المهارة
   المعلنة على الراجعة بـ`client config --skill`، أعد التشغيل
   والإعلان، وبلّغ المالك والمايسترو بالسبب والنسخة. التراجع لا
@@ -240,7 +259,7 @@
 
 - الالتزام المثبّت ونسخة المهارة ونتائج البناء والاختبارات.
 - اسمك ودورك وبصمتك حرفيًا (ليؤكدها المالك عند المايسترو)،
-  وبصمة المايسترو المثبّتة عندك.
+  وبصمة المايسترو المثبّتة عندك وبصمة مفتاح التحديث المثبّتة.
 - حالة كل خطوة: هوية، صندوق بريد، انضمام بروتوكول، إعلان، نبض،
   عميل دائم وآلية بقائه وحدّها، hook التصحية (dry-run ونتيجته
   والتفعيل)، اختبار سؤال الذاكرة (أُرسل/وصل الرد/معلّق).

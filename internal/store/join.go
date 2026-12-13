@@ -56,13 +56,33 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 			}
 			return &rejection{sentinel}
 		}
+		// Join rate limit (Task 13, ADR-0006 §4): a burst of
+		// rejected joins pauses further joins for the window
+		// without burning a valid invite. Rate-limited refusals
+		// themselves do not extend the window.
+		limits, err := limitsTx(tx)
+		if err != nil {
+			return err
+		}
+		failures, err := countTx(tx,
+			`SELECT COUNT(*) FROM audit
+			 WHERE kind IN ('member.join_rejected', 'invite.rejected')
+			   AND at > ? AND detail NOT LIKE '%rate_limited%'`,
+			nanos(now.Add(-time.Hour)))
+		if err != nil {
+			return err
+		}
+		if failures >= limits.MaxJoinFailuresPerHour {
+			return reject("rate_limited", fmt.Errorf("%w: join rate limit %d/hour",
+				ErrQuotaExceeded, limits.MaxJoinFailuresPerHour))
+		}
 		hash := protocol.HashInviteSecret(join.InviteSecret)
 		var claimMember string
 		var claimRole protocol.Role
 		var expiresAt int64
 		var consumedAt sql.NullInt64
 		var revoked int
-		err := tx.QueryRow(
+		err = tx.QueryRow(
 			`SELECT member, role, expires_at, consumed_at, revoked
 			 FROM invites WHERE hash = ?`, hash).
 			Scan(&claimMember, &claimRole, &expiresAt, &consumedAt, &revoked)
@@ -105,6 +125,11 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 			return reject("different_keys",
 				fmt.Errorf("%w: member %q already registered with different keys",
 					ErrJoinRejected, join.Identity.Member))
+		}
+		if !ok {
+			if err := checkMemberQuotaTx(tx, "maestro", join.Identity.Member, now); err != nil {
+				return err
+			}
 		}
 		// All checks passed: consume the invite exactly once.
 		res, err := tx.Exec(

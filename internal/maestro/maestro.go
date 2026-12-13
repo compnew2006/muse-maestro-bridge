@@ -1024,6 +1024,13 @@ func (s *Service) CheckAlerts(ctx context.Context) ([]store.Alert, error) {
 		} else {
 			_, _ = s.store.ClearAlerts("member_absent", member.Name, now)
 		}
+		if !protocol.SkillAllowsSensitive(member.SkillVersion) {
+			raise("stale_skill", member.Name, fmt.Sprintf(
+				"member %s announced skill %q; sensitive work needs %s (signed update required)",
+				member.Name, member.SkillVersion, protocol.MinSensitiveSkillVersion))
+		} else {
+			_, _ = s.store.ClearAlerts("stale_skill", member.Name, now)
+		}
 		if depths[member.Name] > s.cfg.QueueDepthThreshold {
 			raise("queue_depth", member.Name, fmt.Sprintf(
 				"member %s has %d unacked queued (threshold %d)",

@@ -1,0 +1,92 @@
+package update
+
+import (
+	"bytes"
+	"errors"
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+
+func signedManifest(t *testing.T, key *Key, version string, rollback bool) (Manifest, map[string][]byte) {
+	t.Helper()
+	files := map[string][]byte{"SKILL.md": []byte("skill " + version), "client": []byte("binary " + version)}
+	m, err := NewManifest("skill", version, files, t0, t0.Add(24*time.Hour), rollback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err = Sign(key, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m, files
+}
+
+func TestSignedUpdateVerifyPinAndTamper(t *testing.T) {
+	key, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := GenerateKey()
+	m, files := signedManifest(t, key, "muse-bridge/1.8.0", false)
+	if err := Verify(key.Public(), key.Public().Fingerprint(), m, "muse-bridge/1.7.0", files, t0); err != nil {
+		t.Fatalf("valid update rejected: %v", err)
+	}
+	if err := Verify(other.Public(), key.Public().Fingerprint(), m, "muse-bridge/1.7.0", files, t0); !errors.Is(err, ErrPinMismatch) {
+		t.Fatalf("wrong key err=%v want pin mismatch", err)
+	}
+	if err := Verify(key.Public(), other.Public().Fingerprint(), m, "muse-bridge/1.7.0", files, t0); !errors.Is(err, ErrPinMismatch) {
+		t.Fatalf("wrong pin err=%v want pin mismatch", err)
+	}
+	files["SKILL.md"] = []byte("tampered")
+	if err := Verify(key.Public(), key.Public().Fingerprint(), m, "muse-bridge/1.7.0", files, t0); !errors.Is(err, ErrArtifactMismatch) {
+		t.Fatalf("tampered artifact err=%v", err)
+	}
+	m2, files2 := signedManifest(t, key, "muse-bridge/1.8.0", false)
+	m2.Artifacts[0].Size++
+	if err := Verify(key.Public(), key.Public().Fingerprint(), m2, "muse-bridge/1.7.0", files2, t0); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("tampered manifest err=%v", err)
+	}
+}
+
+func TestDowngradeOnlySignedRollbackAndExpiry(t *testing.T) {
+	key, _ := GenerateKey()
+	down, files := signedManifest(t, key, "muse-bridge/1.7.0", false)
+	if err := Verify(key.Public(), key.Public().Fingerprint(), down, "muse-bridge/1.8.0", files, t0); !errors.Is(err, ErrDowngrade) {
+		t.Fatalf("downgrade err=%v", err)
+	}
+	rollback, files := signedManifest(t, key, "muse-bridge/1.7.0", true)
+	if err := Verify(key.Public(), key.Public().Fingerprint(), rollback, "muse-bridge/1.8.0", files, t0); err != nil {
+		t.Fatalf("signed rollback rejected: %v", err)
+	}
+	if err := Verify(key.Public(), key.Public().Fingerprint(), rollback, "muse-bridge/1.8.0", files, t0.Add(25*time.Hour)); !errors.Is(err, ErrExpired) {
+		t.Fatalf("expired err=%v", err)
+	}
+}
+
+func TestKeyExportImportAndManifestStrictDecode(t *testing.T) {
+	key, _ := GenerateKey()
+	raw, err := key.ExportPrivate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("maestro")) {
+		t.Fatal("update key export unexpectedly tied to maestro identity")
+	}
+	loaded, err := ImportPrivate(raw)
+	if err != nil || loaded.Public().Fingerprint() != key.Public().Fingerprint() {
+		t.Fatalf("import: %v", err)
+	}
+	m, _ := signedManifest(t, key, "1.8.0", false)
+	encoded, err := EncodeManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeManifest(append(encoded, []byte(` {}`)...)); err == nil {
+		t.Fatal("trailing manifest data accepted")
+	}
+	if _, err := DecodeManifest([]byte(`{"version":"1.8.0","unknown":1}`)); err == nil {
+		t.Fatal("unknown manifest field accepted")
+	}
+}

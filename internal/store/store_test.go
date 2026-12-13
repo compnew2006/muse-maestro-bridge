@@ -77,7 +77,7 @@ func seedTeamAt(t *testing.T, st *Store, at time.Time) (maestro, worker, reviewe
 	worker = mustIdentity(t, "worker-a", protocol.RoleWorker)
 	reviewer = mustIdentity(t, "reviewer-a", protocol.RoleReviewer)
 	for _, id := range []*protocol.Identity{maestro, worker, reviewer} {
-		if _, err := st.RegisterMember(id.Public(), "skill-1", []string{"go"}, "owner", at); err != nil {
+		if _, err := st.RegisterMember(id.Public(), protocol.CurrentSkillVersion, []string{"go"}, "owner", at); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.ConfirmFingerprint(id.Member(), id.Fingerprint(), "owner", at); err != nil {

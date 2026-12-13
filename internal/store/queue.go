@@ -328,6 +328,26 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 		if idCount > 0 {
 			return reject("envelope_id_conflict", protocol.ErrIdempotencyConflict)
 		}
+		// Operating limit (Task 13): a full recipient queue refuses
+		// new mail visibly instead of growing without bound.
+		// Duplicates above still report duplicate, and
+		// owner.override always passes — stopping work must never
+		// be blocked by the queue it is stopping.
+		if queue && env.Type != protocol.MessageOwnerOverride {
+			limits, err := limitsTx(tx)
+			if err != nil {
+				return err
+			}
+			depth, err := countTx(tx,
+				`SELECT COUNT(*) FROM queue WHERE to_member = ? AND acked_at IS NULL`, env.To)
+			if err != nil {
+				return err
+			}
+			if depth >= limits.MaxQueuedPerMember {
+				return reject("queue_quota", fmt.Errorf("%w: max_queued_per_member cap %d for %s",
+					ErrQuotaExceeded, limits.MaxQueuedPerMember, env.To))
+			}
+		}
 		if _, err := tx.Exec(
 			`INSERT INTO dedup (from_member, idempotency_key, envelope_id, wire_hash, seen_at)
 			 VALUES (?, ?, ?, ?, ?)`,

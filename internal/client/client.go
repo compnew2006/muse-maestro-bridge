@@ -43,6 +43,7 @@ import (
 
 	"muse-maestro-bridge/internal/mailbox"
 	"muse-maestro-bridge/internal/protocol"
+	"muse-maestro-bridge/internal/update"
 )
 
 var (
@@ -97,6 +98,12 @@ type InitOptions struct {
 
 	Maestro            protocol.PublicIdentity
 	MaestroFingerprint string
+
+	// UpdatePublic/UpdateFingerprint pin the separate update-
+	// signing key (ADR-0006 §3). Both or neither; launch installs
+	// always set both from the owner prompt.
+	UpdatePublic      update.Public
+	UpdateFingerprint string
 
 	QuietStart string // "HH:MM", empty = no quiet hours
 	QuietEnd   string
@@ -204,6 +211,17 @@ func Init(opts InitOptions) (*Client, error) {
 	if opts.Member == opts.Maestro.Member {
 		return nil, errors.New("client: member name equals the maestro name")
 	}
+	if (len(opts.UpdatePublic.PublicKey) == 0) != (opts.UpdateFingerprint == "") {
+		return nil, errors.New("client: update public key and pinned fingerprint must be set together")
+	}
+	if opts.UpdateFingerprint != "" {
+		if err := opts.UpdatePublic.Validate(); err != nil {
+			return nil, err
+		}
+		if opts.UpdatePublic.Fingerprint() != opts.UpdateFingerprint {
+			return nil, fmt.Errorf("%w: update key fingerprint does not match the pinned fingerprint from the install prompt", update.ErrPinMismatch)
+		}
+	}
 	cfg := config{
 		skillVersion: opts.SkillVersion, capabilities: opts.Capabilities,
 		quietStart: opts.QuietStart, quietEnd: opts.QuietEnd, timezone: opts.Timezone,
@@ -245,6 +263,18 @@ func Init(opts InitOptions) (*Client, error) {
 		}
 		for key, value := range meta {
 			if err := setMetaTx(tx, key, value); err != nil {
+				return err
+			}
+		}
+		if opts.UpdateFingerprint != "" {
+			raw, err := json.Marshal(opts.UpdatePublic)
+			if err != nil {
+				return err
+			}
+			if err := setMetaTx(tx, "update_public_key", string(raw)); err != nil {
+				return err
+			}
+			if err := setMetaTx(tx, "update_fingerprint", opts.UpdateFingerprint); err != nil {
 				return err
 			}
 		}
@@ -493,8 +523,9 @@ func (cfg *config) applyDefaults() {
 // validated by building a throwaway announce envelope, so the
 // client enforces exactly the protocol's rules.
 func (cfg config) validate(member string, role protocol.Role) error {
-	if cfg.maxPending < 1 || cfg.maxConcurrent < 1 {
-		return errors.New("client: max pending and max concurrent must be at least 1")
+	if cfg.maxPending < 1 || cfg.maxPending > hardPendingCap ||
+		cfg.maxConcurrent < 1 || cfg.maxConcurrent > 16 {
+		return fmt.Errorf("client: max pending must be 1..%d and max concurrent 1..16 (operating limits)", hardPendingCap)
 	}
 	if cfg.pollInterval < time.Millisecond || cfg.pollInterval > time.Hour ||
 		cfg.heartbeatInterval < 10*time.Millisecond || cfg.heartbeatInterval > 24*time.Hour ||
@@ -752,33 +783,36 @@ func (c *Client) RevokePeer(member string) error {
 
 // Status is the operator-visible client state.
 type Status struct {
-	Member              string
-	Role                protocol.Role
-	Fingerprint         string
-	Maestro             string
-	MaestroFingerprint  string
-	SkillVersion        string
-	Capabilities        []string
-	MailboxURL          string
-	Joined              bool
-	JoinedAt            *time.Time
-	LastPollAt          *time.Time
-	LastHeartbeatAt     *time.Time
-	LastAnnounceAt      *time.Time
-	ConsecutiveFailures int
-	LastError           string
-	Pending             int
-	Claimed             int
-	Refused             int
-	Rejected            int
-	OutboundPending     int
-	OutboundFailed      int
-	QuietNow            bool
-	QuietStart          string
-	QuietEnd            string
-	Timezone            string
-	MaxPending          int
-	MaxConcurrent       int
+	Member               string
+	Role                 protocol.Role
+	Fingerprint          string
+	Maestro              string
+	MaestroFingerprint   string
+	SkillVersion         string
+	Capabilities         []string
+	MailboxURL           string
+	Joined               bool
+	JoinedAt             *time.Time
+	LastPollAt           *time.Time
+	LastHeartbeatAt      *time.Time
+	LastAnnounceAt       *time.Time
+	ConsecutiveFailures  int
+	LastError            string
+	Pending              int
+	Claimed              int
+	Refused              int
+	Rejected             int
+	OutboundPending      int
+	OutboundFailed       int
+	QuietNow             bool
+	QuietStart           string
+	QuietEnd             string
+	Timezone             string
+	MaxPending           int
+	MaxConcurrent        int
+	UpdateFingerprint    string
+	VerifiedSkillUpdate  string
+	VerifiedClientUpdate string
 }
 
 // Status reads current state, including visible failure and
@@ -799,6 +833,9 @@ func (c *Client) Status() (Status, error) {
 	if peer, ok, err := c.peer(c.maestroName); err == nil && ok {
 		status.MaestroFingerprint = peer.Fingerprint
 	}
+	status.UpdateFingerprint, _ = c.meta("update_fingerprint")
+	status.VerifiedSkillUpdate, _ = c.meta("update_verified_skill")
+	status.VerifiedClientUpdate, _ = c.meta("update_verified_client")
 	status.JoinedAt = c.metaTime("joined_at")
 	status.Joined = status.JoinedAt != nil
 	status.LastPollAt = c.metaTime("last_poll_at")

@@ -254,10 +254,11 @@ Before Tasks 10–12 deepen anything, the Task 0–9 slice (assign → execute �
 **Files:** Modify all; create `HANDOFF.md`
 **Interfaces:** Produces signed skill/client updates announced to the owner (no unknown-source installs), invite revocation, operating limits (quiet hours/load caps — **decision gate:** owner sets them), and the full five-account launch: maestro + two workers + two reviewers installed via the two fixed prompts only.
 
-- [ ] Failure drills: maestro restart mid-project, member offline then returns, stale skill version blocked from sensitive work, revoked invite rejected
-- [ ] End-to-end: owner gives a general task in maestro chat → assigned → executed → reviewed by sensitivity → accepted → summary back, owner intervenes once mid-flight and the team obeys and logs it
-- [ ] HANDOFF.md as the living record; README with the two install prompts
-- [ ] Commit; report to owner with evidence
+- [x] Failure drills: maestro restart mid-project, member offline then returns, stale skill version blocked from sensitive work, revoked invite rejected
+- [x] End-to-end: owner gives a general task in maestro chat → assigned → executed → reviewed by sensitivity → accepted → summary back, owner intervenes once mid-flight and the team obeys and logs it
+- [x] HANDOFF.md as the living record; README with the two install prompts
+- [x] Commit; report to owner with evidence
+  - Done 2026-12-13 (TDD, tests written first and observed red): signed updates with a separate pinned update key (`internal/update`, maestro update-keygen/sign, client update-pin/verify, downgrade only via signed rollback), invite revocation CLI, persisted operating limits enforced in store transactions (`maestro limits`), stale skill (< muse-bridge/1.8.0) blocked from sensitive execution/review with `stale_skill` alert, five named drills in `internal/maestro/drills_test.go`, hardened mailbox Worker with join/auth/send rate limits in `mailbox/` (node tests green; live deploy left as an owner-approved step — read-only Cloudflare check showed the live script with a single D1 binding and no secrets, but its source is not fetchable for comparison, so the live service was not touched), skill 1.8.0, both install prompts and README final. Five-account launch itself waits on the owner's accounts/invites/fingerprint confirmations. Evidence in HANDOFF.md.
 
 ## Owner decision gates inside the plan (not blockers to starting)
 

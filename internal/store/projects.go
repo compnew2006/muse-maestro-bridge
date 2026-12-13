@@ -352,6 +352,9 @@ func (s *Store) CreateProject(params CreateProjectParams, now time.Time) (Projec
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		if err := checkActiveProjectQuotaTx(tx, params.Actor, params.ID, now); err != nil {
+			return err
+		}
 		for i, step := range params.Steps {
 			if step.Member != "" {
 				if _, err := eligibleMemberTx(tx, step.Member, assigns[i].Sensitivity, true); err != nil {
