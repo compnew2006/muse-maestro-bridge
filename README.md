@@ -23,9 +23,8 @@ stops being the manual relay between chats.**
 ---
 
 You give the maestro one task. It checks who is actually present,
-assigns the work, wakes the right account, collects the result, sends
-it to review, and brings you the accepted output — while you sleep, if
-you want. Anything sensitive stops and waits for your recorded
+assigns the work, wakes the right account, collects the result, and
+sends it to review — while you sleep, if you want. Anything sensitive stops and waits for your recorded
 approval, even at 3 a.m.
 
 The bridge is infrastructure: it **transports, orders, records, and
@@ -52,10 +51,10 @@ service.
 | ⚖️ **Sensitivity-based review** | One reviewer for normal tasks, two independent reviewers for large or sensitive ones, no self-review, two repair rounds, then escalation to the owner |
 | 🛑 **Owner-approval gates** | Money, secrets/permissions, irreversible deletion, external publishing, production changes, data disclosure, and unresolved never-auto-retry actions wait for recorded owner approval |
 | 👑 **Owner override** | Intervene directly with any member at any time; it is recorded and the maestro is notified at once. Relayed overrides can only stop or narrow, never authorize |
-| 👀 **Presence before distribution** | The maestro checks announce/heartbeat freshness and assigns only to members who are actually there; it can also ask a member to open a topic side chat |
+| 👀 **Presence before distribution** | The maestro checks announce/heartbeat freshness before distributing from the available queue, so work goes to members who are actually there (named assignment still queues durably for an absent member); it can also ask a member to open a topic side chat |
 | 📁 **Files and long projects** | Versioned file transfer with explicit acceptance, multi-step projects with dependencies and checkpoints that resume after a crash |
 | 🔌 **MCP interface** | Five tools for an already-awake agent, in its own module. MCP wakes nobody; the client and hook do |
-| 📈 **DSPy learning sidecar** | Offline, maestro-only template optimization from real assignment traces. Candidates return only via human review and the signed update path |
+| 📈 **DSPy learning sidecar (experiment)** | Offline, maestro-only template optimization from real assignment traces. Candidates return only via human review and the signed update path |
 | 🪶 **One static binary per role** | Go 1.26, standard-library-first. No web framework, no ORM, no external broker |
 
 ## How it works
@@ -148,9 +147,13 @@ later resumed through the proper path.
 
 ⚠️ **Not yet:** the full five-account launch (maestro + two workers +
 two reviewers) is still being installed, so live results are waiting
-on a qualified reviewer to complete the review quorum. A member client
-is a background process that does not guarantee survival across an
-environment restart; the durable queue and wake hook remain. Details
+on a qualified reviewer to complete the review quorum, and a completed
+live review round is not yet proven. One live execution task stayed
+stuck in `assigned` despite a continuing heartbeat. The hardened
+mailbox Worker is built but not yet deployed over the live mailbox.
+A member client is a background process that does not guarantee
+survival across an environment restart; the durable queue and wake
+hook remain. Details
 and known limits: [docs/architecture.md](docs/architecture.md) and the
 execution record in [HANDOFF.md](HANDOFF.md).
 
