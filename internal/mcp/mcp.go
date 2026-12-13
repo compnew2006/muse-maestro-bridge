@@ -96,13 +96,13 @@ type VerificationInput struct {
 	Kind   string `json:"kind" jsonschema:"tests_passed, file_checksum, source_confirmed, qualified_review, or execution_receipt"`
 	Detail string `json:"detail" jsonschema:"what was checked and its result"`
 	SHA256 string `json:"sha256,omitempty" jsonschema:"64 lowercase hex; required for file_checksum"`
-	Ref    string `json:"ref,omitempty" jsonschema:"optional reference the evidence points at"`
+	Ref    string `json:"ref,omitempty" jsonschema:"reference the evidence points at; for file_checksum, when files are named it must match one of them"`
 }
 
 // StructuredErrorInput is an honest coded failure instead of a
 // completion claim; the gate returns it without completing.
 type StructuredErrorInput struct {
-	Code   string `json:"code" jsonschema:"structured error code, e.g. blocked, execution_failed, time_budget_exceeded"`
+	Code   string `json:"code" jsonschema:"member result-error code only (blocked, out_of_scope, tool_unavailable, time_budget_exceeded, permission_denied, execution_failed, source_unavailable); gate codes are not accepted"`
 	Detail string `json:"detail,omitempty" jsonschema:"human detail accompanying the code"`
 }
 
@@ -127,7 +127,7 @@ type ReviewVerdictInput struct {
 	Verdict        string   `json:"verdict" jsonschema:"accept, repair, or reject"`
 	Reason         string   `json:"reason" jsonschema:"why, recorded"`
 	Findings       []string `json:"findings" jsonschema:"actionable findings; repair and reject require at least one"`
-	FindingCodes   []string `json:"finding_codes,omitempty" jsonschema:"structured finding codes, at most one per finding"`
+	FindingCodes   []string `json:"finding_codes,omitempty" jsonschema:"finding codes only (finding_*), at most one per finding, repair/reject verdicts only"`
 	ResultRef      string   `json:"result_ref" jsonschema:"result envelope id under review"`
 	Round          int      `json:"round" jsonschema:"review round"`
 	CitedInsights  []string `json:"cited_insights,omitempty" jsonschema:"memory.answer envelope ids actually used"`
@@ -163,6 +163,9 @@ type MemberStatus struct {
 }
 
 // TaskStatus is one task line from the maestro record.
+// FalseCommits counts completion claims the verification gate
+// returned; HonestErrors counts honest structured errors it
+// returned — recorded, but not false commits.
 type TaskStatus struct {
 	TaskID        string `json:"task_id"`
 	Title         string `json:"title"`
@@ -171,6 +174,7 @@ type TaskStatus struct {
 	Sensitivity   string `json:"sensitivity"`
 	ContextHandle string `json:"context_handle,omitempty"`
 	FalseCommits  int    `json:"false_commits,omitempty"`
+	HonestErrors  int    `json:"honest_errors,omitempty"`
 }
 
 // TeamStatusOutput is scoped by host identity: the maestro sees

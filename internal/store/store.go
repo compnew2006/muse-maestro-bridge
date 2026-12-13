@@ -294,7 +294,9 @@ func (s *Store) migrate() error {
 		// False-commit log (ADR-0008): every result the
 		// verification gate returned — missing/invalid evidence,
 		// context-handle mismatch, honest structured error —
-		// with its structured code. Append-only history like
+		// with its structured code; honest-error rows are
+		// distinguished by their code and excluded from the
+		// false-commit count. Append-only history like
 		// task_results; one row per returned envelope, so a
 		// duplicate redelivery cannot inflate the count.
 		`CREATE TABLE IF NOT EXISTS false_commits (

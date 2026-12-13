@@ -201,3 +201,182 @@ func TestStructuredCodesInPayloads(t *testing.T) {
 		t.Fatal("unknown escalate code accepted")
 	}
 }
+
+// Code categories are enforced per field: a code borrowed from
+// another category is malformed, blocker_code requires blocker
+// text, and finding_codes never ride an accept verdict.
+func TestErrorCodeCategoriesPerField(t *testing.T) {
+	bad := []struct {
+		name  string
+		parse func() error
+	}{
+		{"decline_code blocker code", func() error {
+			_, err := ParseAccept([]byte(
+				`{"accepted":false,"reason":"busy","decline_code":"blocker_access","plan_revision":1}`))
+			return err
+		}},
+		{"decline_code gate code", func() error {
+			_, err := ParseAccept([]byte(
+				`{"accepted":false,"reason":"busy","decline_code":"honest_error_reported","plan_revision":1}`))
+			return err
+		}},
+		{"blocker_code decline code", func() error {
+			_, err := ParseProgress([]byte(
+				`{"state":"running","done":"x","next":"y","blocker":"waiting","blocker_code":"decline_busy","plan_revision":1}`))
+			return err
+		}},
+		{"blocker_code without blocker text", func() error {
+			_, err := ParseProgress([]byte(
+				`{"state":"running","done":"x","next":"y","blocker_code":"blocker_access","plan_revision":1}`))
+			return err
+		}},
+		{"blocker_code blank blocker text", func() error {
+			_, err := ParseProgress([]byte(
+				`{"state":"running","done":"x","next":"y","blocker":"  ","blocker_code":"blocker_access","plan_revision":1}`))
+			return err
+		}},
+		{"finding code wrong category", func() error {
+			_, err := ParseReviewVerdict([]byte(
+				`{"verdict":"repair","reason":"r","findings":["x"],"finding_codes":["blocked"],"result_ref":"env-1","round":1}`))
+			return err
+		}},
+		{"finding_codes on accept", func() error {
+			_, err := ParseReviewVerdict([]byte(
+				`{"verdict":"accept","reason":"r","findings":["x"],"finding_codes":["finding_incomplete"],"result_ref":"env-1","round":1}`))
+			return err
+		}},
+		{"result error gate code", func() error {
+			_, err := ParseResult([]byte(
+				`{"outcome":"failed","evidence":"e","open_risks":[],"plan_revision":1,` +
+					`"error":{"code":"missing_verification_evidence"}}`))
+			return err
+		}},
+		{"result error finding code", func() error {
+			_, err := ParseResult([]byte(
+				`{"outcome":"failed","evidence":"e","open_risks":[],"plan_revision":1,` +
+					`"error":{"code":"finding_correctness"}}`))
+			return err
+		}},
+		{"escalate gate code", func() error {
+			_, err := ParseEscalate([]byte(
+				`{"kind":"sensitivity-raise","task_id":"task-1","detail":"d","code":"context_handle_mismatch"}`))
+			return err
+		}},
+		{"escalate decline code", func() error {
+			_, err := ParseEscalate([]byte(
+				`{"kind":"sensitivity-raise","task_id":"task-1","detail":"d","code":"decline_busy"}`))
+			return err
+		}},
+		{"escalate finding code", func() error {
+			_, err := ParseEscalate([]byte(
+				`{"kind":"owner-approval","task_id":"task-1","detail":"d","code":"finding_safety","sensitive_actions":["money"]}`))
+			return err
+		}},
+	}
+	for _, tc := range bad {
+		if err := tc.parse(); err == nil {
+			t.Fatalf("%s: wrong-category code accepted", tc.name)
+		}
+	}
+	// Right categories still parse, including a blocker code in
+	// an escalate and a result-error code in an escalate.
+	if _, err := ParseEscalate([]byte(
+		`{"kind":"owner-approval","task_id":"task-1","detail":"d","code":"blocker_owner_decision","sensitive_actions":["money"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseReviewVerdict([]byte(
+		`{"verdict":"accept","reason":"r","findings":[],"result_ref":"env-1","round":1}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The maestro envelope path parses a result's contract fields
+// leniently so the gate judges them; strict ParseResult (sender
+// side) still refuses them, and non-contract malformation is
+// strict on both paths.
+func TestParseResultForGateDefersContractFields(t *testing.T) {
+	invalid := []string{
+		`{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1,"context_handle":"x!","verification":[{"kind":"execution_receipt","detail":"ran"}]}`,
+		`{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1,"context_handle":"ctx-task-1","verification":[{"kind":"vibes","detail":"trust"}]}`,
+		`{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1,"context_handle":"ctx-task-1","verification":[{"kind":"file_checksum","detail":"f","sha256":"xyz"}]}`,
+		`{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1,"context_handle":"ctx-task-1","verification":[{"kind":"execution_receipt","detail":""}]}`,
+		`{"outcome":"failed","evidence":"e","open_risks":[],"plan_revision":1,"error":{"code":"whatever"}}`,
+		`{"outcome":"failed","evidence":"e","open_risks":[],"plan_revision":1,"error":{"code":"honest_error_reported"}}`,
+	}
+	for _, payload := range invalid {
+		if _, err := ParseResult([]byte(payload)); err == nil {
+			t.Fatalf("strict ParseResult accepted %s", payload)
+		}
+		if _, err := ParseResultForGate([]byte(payload)); err != nil {
+			t.Fatalf("ParseResultForGate refused %s: %v", payload, err)
+		}
+	}
+	// Strict elsewhere on the gate path too.
+	for _, payload := range []string{
+		`{"outcome":"","evidence":"e","open_risks":[],"plan_revision":1,"context_handle":"x!"}`,
+		`{"outcome":"done","evidence":"e","plan_revision":1}`,
+		`{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":0}`,
+		`{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1,"bogus":true}`,
+	} {
+		if _, err := ParseResultForGate([]byte(payload)); err == nil {
+			t.Fatalf("ParseResultForGate accepted malformed %s", payload)
+		}
+	}
+}
+
+// file_checksum evidence binds to the result: with files named,
+// ref must match one of them; without files, the legacy shape
+// still passes (nothing mechanical to bind against).
+func TestVerifyResultChecksumRefBinding(t *testing.T) {
+	contract, _ := FillContract(&Contract{
+		RequiredEvidence: []EvidenceKind{EvidenceFileChecksum},
+	}, "task-1")
+	base := Result{
+		Outcome: "done", Evidence: "e", OpenRisks: []string{},
+		ContextHandle: contract.ContextHandle, PlanRevision: 1,
+		Files: []string{"report.pdf"},
+		Verification: []VerificationEvidence{
+			{Kind: EvidenceFileChecksum, Detail: "report.pdf",
+				SHA256: strings.Repeat("a", 64), Ref: "report.pdf"}},
+	}
+	if code, detail, ok := VerifyResult(contract, base); !ok {
+		t.Fatalf("bound checksum returned: %s %s", code, detail)
+	}
+	for name, mutate := range map[string]func(*Result){
+		"ref mismatch": func(r *Result) { r.Verification[0].Ref = "other.pdf" },
+		"ref absent":   func(r *Result) { r.Verification[0].Ref = "" },
+	} {
+		result := base
+		result.Verification = append([]VerificationEvidence{}, base.Verification...)
+		mutate(&result)
+		if code, _, ok := VerifyResult(contract, result); ok ||
+			code != ErrCodeInvalidEvidence {
+			t.Fatalf("%s: code=%s ok=%v, want invalid evidence", name, code, ok)
+		}
+	}
+	legacy := base
+	legacy.Files = nil
+	legacy.Verification = append([]VerificationEvidence{}, base.Verification...)
+	legacy.Verification[0].Ref = ""
+	if code, detail, ok := VerifyResult(contract, legacy); !ok {
+		t.Fatalf("legacy no-files checksum returned: %s %s", code, detail)
+	}
+}
+
+// Over-cap verification lists are gate-judged invalid evidence,
+// not a parse rejection on the envelope path.
+func TestVerifyResultVerificationCap(t *testing.T) {
+	contract, _ := FillContract(nil, "task-1")
+	result := Result{
+		Outcome: "done", Evidence: "e", OpenRisks: []string{},
+		ContextHandle: contract.ContextHandle, PlanRevision: 1,
+	}
+	for i := 0; i < MaxContractListEntries+1; i++ {
+		result.Verification = append(result.Verification,
+			VerificationEvidence{Kind: EvidenceExecutionReceipt, Detail: "ran"})
+	}
+	if code, _, ok := VerifyResult(contract, result); ok ||
+		code != ErrCodeInvalidEvidence {
+		t.Fatalf("over-cap verification: code=%s ok=%v", code, ok)
+	}
+}

@@ -489,10 +489,17 @@ func isTaskLifecycleReply(typ protocol.MessageType) bool {
 // and applies the checks only a reader can: memory payloads must
 // match the strict scoped-insight shape and task lifecycle
 // payloads their strict shapes (a malformed one is refused and
-// audited, never queued and never a transition), a result/verdict's
-// cited_insights are extracted for the reuse measurement, and a
-// lifecycle reply's parsed content becomes the TaskEvent the store
-// applies inside the accept transaction. A malformed citation list
+// audited, never queued and never a transition) — except a
+// result's contract fields (context_handle, verification entries,
+// error code), which are parsed leniently here so the
+// verification gate judges them inside the accept transaction
+// and returns an invalid result (returned_unverified, member
+// notified, return logged) instead of this pre-auth check
+// rejecting it with no disposition or record (ADR-0008). A
+// result/verdict's cited_insights are extracted for the reuse
+// measurement, and a lifecycle reply's parsed content becomes
+// the TaskEvent the store applies inside the accept transaction.
+// A malformed citation list
 // does not reject the result — Task 8 owns review schemas — but
 // reports CitationInvalid so the store audits it inside the accept
 // transaction (authenticated, non-duplicate only) and records no
@@ -517,9 +524,15 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 			_ = s.store.RejectUndecodable(env.From, "task_undecryptable", now)
 			return opts, fmt.Errorf("%w: task payload from %q does not open", task.ErrInvalidPayload, env.From)
 		}
-		if err := task.ValidatePayload(env.Type, payload); err != nil {
-			_ = s.store.RejectUndecodable(env.From, "invalid_task_payload", now)
-			return opts, err
+		// A result's contract fields are gate-judged, not
+		// parse-rejected here (see above); accept/progress keep
+		// the strict shape, and a result malformed outside its
+		// contract fields still refuses via ParseResultForGate.
+		if env.Type != protocol.MessageTaskResult {
+			if err := task.ValidatePayload(env.Type, payload); err != nil {
+				_ = s.store.RejectUndecodable(env.From, "invalid_task_payload", now)
+				return opts, err
+			}
 		}
 		event := store.TaskEvent{}
 		switch env.Type {
@@ -542,8 +555,9 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 			event.BlockerCode = progress.BlockerCode
 			event.PlanRevision = progress.PlanRevision
 		case protocol.MessageTaskResult:
-			result, err := task.ParseResult(payload)
+			result, err := task.ParseResultForGate(payload)
 			if err != nil {
+				_ = s.store.RejectUndecodable(env.From, "invalid_task_payload", now)
 				return opts, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
 			}
 			event.Kind = "result"
@@ -658,7 +672,7 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 			event := store.TaskEvent{
 				Detail: esc.Detail, NarrowedScope: esc.NarrowedScope,
 				Sensitivity: esc.Sensitivity, SensitiveActions: esc.SensitiveActions,
-				OwnerAction: esc.Action,
+				OwnerAction: esc.Action, EscalateCode: esc.Code,
 			}
 			switch kind {
 			case task.EscalateOwnerOverrideDirect:

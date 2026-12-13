@@ -183,7 +183,10 @@ func (c *cliEnv) cmdTasks(args []string) error {
 		return err
 	}
 	if total, err := st.CountFalseCommits(""); err == nil && total > 0 {
-		fmt.Fprintf(c.stdout, "false_commits=%d (results returned by the verification gate; see task-show)\n", total)
+		fmt.Fprintf(c.stdout, "false_commits=%d (completion claims returned by the verification gate; see task-show)\n", total)
+	}
+	if total, err := st.CountHonestErrors(""); err == nil && total > 0 {
+		fmt.Fprintf(c.stdout, "honest_errors=%d (honest structured errors returned by the gate; not false commits)\n", total)
 	}
 	if len(tasks) == 0 {
 		fmt.Fprintln(c.stdout, "no tasks")
@@ -230,10 +233,22 @@ func (c *cliEnv) cmdTaskShow(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "false_commits=%d\n", len(falseCommits))
+	falseCount, honestCount := 0, 0
 	for _, commit := range falseCommits {
-		fmt.Fprintf(c.stdout, "false_commit %s from=%s code=%s detail=%q at=%s\n",
-			commit.EnvelopeID, commit.From, commit.Code, commit.Detail,
+		if commit.Honest {
+			honestCount++
+		} else {
+			falseCount++
+		}
+	}
+	fmt.Fprintf(c.stdout, "false_commits=%d honest_errors=%d\n", falseCount, honestCount)
+	for _, commit := range falseCommits {
+		kind := "false_commit"
+		if commit.Honest {
+			kind = "honest_error"
+		}
+		fmt.Fprintf(c.stdout, "%s %s from=%s code=%s detail=%q at=%s\n",
+			kind, commit.EnvelopeID, commit.From, commit.Code, commit.Detail,
 			commit.At.Format(time.RFC3339))
 	}
 	rounds, err := st.ReviewRounds(*taskID)

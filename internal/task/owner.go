@@ -172,7 +172,10 @@ const (
 // Escalate is the strict shape for owner-gate escalations a member
 // sends the maestro: an approval request at the gate, a direct
 // owner intervention report, or a sensitivity raise. TaskID binds
-// it to the task record; the envelope task_id must match.
+// it to the task record; the envelope task_id must match. Code is
+// the optional structured reason (result-error or blocker
+// category, ADR-0008); the maestro carries it into the task
+// event and audit record.
 type Escalate struct {
 	Kind             string            `json:"kind"`
 	TaskID           string            `json:"task_id"`
@@ -237,8 +240,9 @@ func ParseEscalate(payload []byte) (Escalate, error) {
 	if err := optionalText("needs", raw.Needs, MaxReasonBytes); err != nil {
 		return Escalate{}, err
 	}
-	if raw.Code != "" && !raw.Code.Valid() {
-		return Escalate{}, fmt.Errorf("task: unknown escalate code %q", raw.Code)
+	if raw.Code != "" && !raw.Code.IsEscalateCode() {
+		return Escalate{}, fmt.Errorf(
+			"task: escalate code %q is not a result-error or blocker code", raw.Code)
 	}
 	esc := Escalate{
 		Kind: raw.Kind, TaskID: raw.TaskID, Detail: raw.Detail,

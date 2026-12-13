@@ -440,15 +440,24 @@ func (s *Service) CancelTask(ctx context.Context, taskID, reason string) (store.
 	return updated, nil
 }
 
-// FalseCommits returns the false-commit log (ADR-0008), one task
+// FalseCommits returns the gate-return log (ADR-0008), one task
 // or all: results the verification gate returned, with codes.
+// Honest-error returns are included, marked Honest.
 func (s *Service) FalseCommits(taskID string) ([]store.FalseCommit, error) {
 	return s.store.FalseCommits(taskID)
 }
 
-// CountFalseCommits counts returned false commits, one task or all.
+// CountFalseCommits counts returned false commits, one task or
+// all. Honest structured errors are excluded — they are not
+// false commits.
 func (s *Service) CountFalseCommits(taskID string) (int, error) {
 	return s.store.CountFalseCommits(taskID)
+}
+
+// CountHonestErrors counts honest structured errors the gate
+// returned, one task or all.
+func (s *Service) CountHonestErrors(taskID string) (int, error) {
+	return s.store.CountHonestErrors(taskID)
 }
 
 // RecordAcceptedResult re-records the review-accepted winner
@@ -546,18 +555,27 @@ func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, o
 		case store.ResultReturnedUnverified:
 			// Verification gate return (ADR-0008): the member is
 			// told the structured code and the handle to echo,
-			// the false commit is in the durable log, and the
-			// task stays theirs to repair — no review opens.
+			// the return is in the durable log, and the task
+			// stays theirs to repair — no review opens. An
+			// honest structured error is alerted as itself,
+			// never as a false commit.
 			s.notifyMemberCoded(ctx, env.From, "task_result_returned", env.TaskID,
 				fmt.Sprintf("result %s for task %s was returned unverified (%s: %s); the task stays %s — resubmit echoing context_handle %q with the contract's required verification evidence, or an honest structured error",
 					env.ID, env.TaskID, outcome.ErrorCode, outcome.ErrorDetail,
 					outcome.Task.State, outcome.ContextHandle),
 				outcome.ErrorCode, outcome.ContextHandle,
 				"task-notice:"+env.ID+":task_result_returned")
-			s.raiseAlert(ctx, "task_false_commit", env.From,
-				fmt.Sprintf("false commit: result %s for task %s from %s returned (%s: %s); logged in false_commits, task stays %s",
-					env.ID, env.TaskID, env.From, outcome.ErrorCode,
-					outcome.ErrorDetail, outcome.Task.State))
+			if outcome.ErrorCode == task.ErrCodeHonestError {
+				s.raiseAlert(ctx, "task_honest_error", env.From,
+					fmt.Sprintf("honest error: result %s for task %s from %s returned (%s: %s); recorded in false_commits as an honest error, not a false commit, task stays %s",
+						env.ID, env.TaskID, env.From, outcome.ErrorCode,
+						outcome.ErrorDetail, outcome.Task.State))
+			} else {
+				s.raiseAlert(ctx, "task_false_commit", env.From,
+					fmt.Sprintf("false commit: result %s for task %s from %s returned (%s: %s); logged in false_commits, task stays %s",
+						env.ID, env.TaskID, env.From, outcome.ErrorCode,
+						outcome.ErrorDetail, outcome.Task.State))
+			}
 		case store.ResultLate:
 			s.raiseAlert(ctx, "task_result_late", env.From,
 				fmt.Sprintf("late result %s for task %s from %s logged, not substituted (state %s, assignee %s)",

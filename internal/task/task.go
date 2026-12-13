@@ -355,8 +355,8 @@ func ParseAccept(payload []byte) (Accept, error) {
 		if *raw.Accepted {
 			return Accept{}, fmt.Errorf("task: decline_code is only for a decline")
 		}
-		if !raw.DeclineCode.Valid() {
-			return Accept{}, fmt.Errorf("task: unknown decline_code %q", raw.DeclineCode)
+		if !raw.DeclineCode.IsDeclineCode() {
+			return Accept{}, fmt.Errorf("task: decline_code %q is not a decline code", raw.DeclineCode)
 		}
 	}
 	if raw.PlanRevision < 1 {
@@ -388,8 +388,15 @@ func ParseProgress(payload []byte) (Progress, error) {
 	if err := optionalText("blocker", progress.Blocker, MaxBlockerBytes); err != nil {
 		return Progress{}, err
 	}
-	if progress.BlockerCode != "" && !progress.BlockerCode.Valid() {
-		return Progress{}, fmt.Errorf("task: unknown blocker_code %q", progress.BlockerCode)
+	if progress.BlockerCode != "" {
+		if !progress.BlockerCode.IsBlockerCode() {
+			return Progress{}, fmt.Errorf("task: blocker_code %q is not a blocker code", progress.BlockerCode)
+		}
+		// A code classifies a blocker; it does not replace
+		// saying what is blocked.
+		if strings.TrimSpace(progress.Blocker) == "" {
+			return Progress{}, fmt.Errorf("task: blocker_code requires blocker text")
+		}
 	}
 	if progress.PlanRevision < 1 {
 		return Progress{}, fmt.Errorf("task: plan_revision must be >= 1")
@@ -397,10 +404,33 @@ func ParseProgress(payload []byte) (Progress, error) {
 	return progress, nil
 }
 
-// ParseResult strictly decodes a task.result payload. open_risks
-// must be present (possibly empty): unstated risk is how a result
+// ParseResult strictly decodes a task.result payload, contract
+// fields included: this is the sender-side shape (client send,
+// review request), where a malformed handle, evidence item, or
+// error code is refused before sealing. open_risks must be
+// present (possibly empty): unstated risk is how a result
 // oversells itself.
 func ParseResult(payload []byte) (Result, error) {
+	return parseResult(payload, false)
+}
+
+// ParseResultForGate decodes a task.result payload for the
+// maestro's envelope-accept path: strict everywhere except the
+// contract fields (context_handle, verification entries, error
+// code), whose validation is deferred to the verification gate
+// inside the accept transaction (VerifyResult). A result with a
+// malformed handle, unknown evidence kind, bad checksum, or
+// unknown error code therefore reaches the gate and returns as
+// returned_unverified — member notified with the code, return
+// logged — instead of being parse-rejected pre-auth in
+// inspectLocalPayload with no disposition, notice, or log row.
+// Only the maestro receive path may use this; senders keep the
+// strict ParseResult.
+func ParseResultForGate(payload []byte) (Result, error) {
+	return parseResult(payload, true)
+}
+
+func parseResult(payload []byte, lenientContract bool) (Result, error) {
 	var raw struct {
 		Outcome       string                 `json:"outcome"`
 		Evidence      string                 `json:"evidence"`
@@ -443,21 +473,25 @@ func ParseResult(payload []byte) (Result, error) {
 	if raw.PlanRevision < 1 {
 		return Result{}, fmt.Errorf("task: plan_revision must be >= 1")
 	}
-	if raw.ContextHandle != "" &&
-		!contextHandlePattern.MatchString(raw.ContextHandle) {
-		return Result{}, fmt.Errorf("task: context_handle %q is malformed", raw.ContextHandle)
-	}
-	if len(raw.Verification) > MaxContractListEntries {
-		return Result{}, fmt.Errorf("task: verification has %d entries, cap is %d",
-			len(raw.Verification), MaxContractListEntries)
-	}
-	for _, evidence := range raw.Verification {
-		if err := evidence.Validate(); err != nil {
+	if !lenientContract {
+		// Contract fields: strict here, deferred to the gate on
+		// the maestro envelope path (ParseResultForGate).
+		if raw.ContextHandle != "" &&
+			!contextHandlePattern.MatchString(raw.ContextHandle) {
+			return Result{}, fmt.Errorf("task: context_handle %q is malformed", raw.ContextHandle)
+		}
+		if len(raw.Verification) > MaxContractListEntries {
+			return Result{}, fmt.Errorf("task: verification has %d entries, cap is %d",
+				len(raw.Verification), MaxContractListEntries)
+		}
+		for _, evidence := range raw.Verification {
+			if err := evidence.Validate(); err != nil {
+				return Result{}, err
+			}
+		}
+		if err := raw.Error.Validate(); err != nil {
 			return Result{}, err
 		}
-	}
-	if err := raw.Error.Validate(); err != nil {
-		return Result{}, err
 	}
 	return Result{
 		Outcome: raw.Outcome, Evidence: raw.Evidence, Files: raw.Files,
@@ -602,14 +636,18 @@ func ParseReviewVerdict(payload []byte) (ReviewVerdict, error) {
 			return ReviewVerdict{}, err
 		}
 	}
+	if raw.Verdict == VerdictAccept && len(raw.FindingCodes) > 0 {
+		return ReviewVerdict{}, fmt.Errorf(
+			"task: finding_codes are only for a repair/reject verdict, not accept")
+	}
 	if len(raw.FindingCodes) > len(*raw.Findings) {
 		return ReviewVerdict{}, fmt.Errorf(
 			"task: finding_codes has %d entries for %d findings",
 			len(raw.FindingCodes), len(*raw.Findings))
 	}
 	for _, code := range raw.FindingCodes {
-		if !code.Valid() {
-			return ReviewVerdict{}, fmt.Errorf("task: unknown finding code %q", code)
+		if !code.IsFindingCode() {
+			return ReviewVerdict{}, fmt.Errorf("task: finding code %q is not a finding code", code)
 		}
 	}
 	if err := requireText("result_ref", raw.ResultRef, 128); err != nil {

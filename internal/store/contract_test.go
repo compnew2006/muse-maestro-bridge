@@ -126,15 +126,24 @@ func TestVerificationGateReturnsAndLogsFalseCommits(t *testing.T) {
 		commits[0].From != "worker-a" || commits[0].EnvelopeID != "env-r1" {
 		t.Fatalf("first false commit = %+v", commits[0])
 	}
-	if n, err := st.CountFalseCommits(""); err != nil || n != 4 {
-		t.Fatalf("count all = %d err=%v", n, err)
+	// The honest error is recorded with its code but is not a
+	// false commit: headline count excludes it, honest count
+	// carries it, and the log row is marked.
+	if !commits[3].Honest || commits[3].Code != task.ErrCodeHonestError {
+		t.Fatalf("honest log row = %+v", commits[3])
+	}
+	if n, err := st.CountFalseCommits(""); err != nil || n != 3 {
+		t.Fatalf("false-commit count all = %d err=%v, want 3 (honest excluded)", n, err)
+	}
+	if n, err := st.CountHonestErrors("task-1"); err != nil || n != 1 {
+		t.Fatalf("honest count = %d err=%v, want 1", n, err)
 	}
 	out = submitResult(t, st, "task-1", "env-r1", base, t0.Add(14*time.Minute))
 	if out.Disposition != ResultReturnedUnverified {
 		t.Fatalf("duplicate outcome = %+v", out)
 	}
-	if n, _ := st.CountFalseCommits("task-1"); n != 4 {
-		t.Fatalf("count after duplicate = %d, want 4", n)
+	if n, _ := st.CountFalseCommits("task-1"); n != 3 {
+		t.Fatalf("count after duplicate = %d, want 3", n)
 	}
 
 	// A corrected result with the required evidence passes the

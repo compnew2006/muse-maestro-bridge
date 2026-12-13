@@ -50,12 +50,23 @@ the requirement was never declared.
    effective contract is the same deterministic default, which
    `sendAssign` puts on the wire, so wire, gate, and status
    cannot disagree.
-2. **Structured error codes.** A closed `ErrorCode` set travels
-   in result `error {code, detail}`, accept `decline_code`,
-   progress `blocker_code`, verdict `finding_codes`, escalate
-   `code`, gate-return notices, and audit metadata. Unknown codes
-   are malformed payloads, refused at whichever end can read
-   them. Detail text accompanies a code; it never replaces it.
+2. **Structured error codes.** A closed, categorised `ErrorCode`
+   set travels in result `error {code, detail}`, accept
+   `decline_code`, progress `blocker_code`, verdict
+   `finding_codes`, escalate `code`, gate-return notices, and
+   audit metadata. Each field accepts only its own category:
+   `decline_code` only decline codes, `blocker_code` only
+   blocker codes (and requires blocker text), `finding_codes`
+   only finding codes and never on an accept verdict, a result
+   `error.code` only member result-error codes (never a gate
+   code — that is the maestro's judgment), and an escalate
+   `code` only result-error/blocker codes. The escalate code is
+   carried into the task event and audit record; the client
+   senders set it where one applies (approval request and
+   sensitivity raise default `permission_denied`, a direct
+   escalate report `blocked`, explicit code wins). Unknown or
+   wrong-category codes are malformed. Detail text accompanies
+   a code; it never replaces it.
 3. **Executable verification gate at the maestro store.** Inside
    the envelope-accept transaction, a candidate result (the
    assignee's, from running/repair/stuck-from-running/
@@ -64,32 +75,53 @@ the requirement was never declared.
    required kind, and does not honestly report an error.
    Otherwise it is **returned** (`returned_unverified`): the task
    stays running/repair (stuck returns to its pre-stuck state;
-   outcome-unknown stays unresolved), no review round opens, the
-   member is notified with the structured code and the handle to
-   echo (`task_result_returned`), and a `task_false_commit` alert
-   is raised. Codes: `missing_verification_evidence`,
+   outcome-unknown stays unresolved), no review round opens, and
+   the member is notified with the structured code and the
+   handle to echo (`task_result_returned`). Codes:
+   `missing_verification_evidence`,
    `invalid_verification_evidence`, `context_handle_mismatch`,
-   `honest_error_reported`. An honest structured error returns
-   without completion — reporting failure is correct behaviour,
-   not a completion and not an offence.
+   `honest_error_reported`. The result's contract fields
+   (handle, verification entries, error code) are parsed
+   leniently on the maestro envelope path
+   (`task.ParseResultForGate`; strict everywhere else, including
+   sender-side `ParseResult`) precisely so invalid evidence —
+   bad SHA-256, unknown kind, empty detail, malformed handle,
+   unknown/wrong-category error code — reaches this gate and
+   returns with notice and log row instead of being
+   parse-rejected pre-auth with no disposition or record.
+   `file_checksum` evidence binds to the result: when the
+   result names `files`, the evidence `ref` must match one of
+   them, else the evidence is invalid. An honest structured
+   error returns without completion — reporting failure is
+   correct behaviour, not a completion and not an offence: it
+   is recorded in the log with its code but is **not** a false
+   commit, is excluded from the false-commit headline count,
+   and alerts as `task_honest_error`, never `task_false_commit`
+   (which completion-claim returns raise).
 4. **False-commit log.** Every gate return is a durable,
    append-only `false_commits` row (task, envelope, member, code,
    detail, time; one row per envelope, so redelivery cannot
-   inflate it), plus an audit event in the same transaction.
-   Queryable/countable per task or overall
-   (`Store.FalseCommits`/`CountFalseCommits`), surfaced in
-   `maestro task-show`/`tasks` and MCP `team_status`. This is the
+   inflate it), plus an audit event in the same transaction
+   (`false_commit`/`honest_error` flags distinguish the two).
+   Queryable per task or overall (`Store.FalseCommits`, honest
+   rows marked `Honest`); `CountFalseCommits` is the headline
+   number and excludes honest errors, which
+   `CountHonestErrors` counts separately. Surfaced in
+   `maestro task-show`/`tasks` (`false_commits=` /
+   `honest_errors=`) and MCP `team_status`
+   (`false_commits`/`honest_errors` per task). This is the
    measurement instrument: whether contracts reduce false
-   commits is read from this log, not asserted.
+   commits is read from this log, not asserted — and honest
+   failure reporting must never inflate it.
 5. **Reviewers judge against the contract.** `review.request`
    carries the contract and the criteria name the handle and
    required evidence. The gate checks presence, shape, and
    handle; the truth of claimed evidence remains reviewer
    judgment (skill section 16 honest limit).
 6. **Surfaces.** CLI `task-assign` contract flags, `printTask`
-   handle/required-evidence, MCP `send_task` contract fields,
-   `submit_result` handle/verification/error, `review_verdict`
-   finding codes. Skill bumped to `muse-bridge/1.10.0`; the
+   handle/required-evidence, client owner-gate `--code` flags,
+   MCP `send_task` contract fields, `submit_result`
+   handle/verification/error, `review_verdict` finding codes. Skill bumped to `muse-bridge/1.10.0`; the
    sensitive-work floor moves with it, so a member on 1.9.0 takes
    no sensitive work until updated.
 

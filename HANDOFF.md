@@ -10,15 +10,24 @@
   maestro default when the caller omits one; the client refuses a
   contract-less assign (`contract_missing`) and legacy stored
   payloads still parse against the same default. Structured error
-  codes (closed set) in result errors, declines, blockers, findings,
-  and escalations. Executable verification gate in the store's
-  accept transaction: missing/invalid evidence, context-handle
-  mismatch, or an honest structured error returns the result
+  codes (closed, categorised set — each field only its own
+  category; escalate code carried into the audit record, client
+  senders default it where one applies) in result errors,
+  declines, blockers, findings, and escalations. Executable
+  verification gate in the store's accept transaction:
+  missing/invalid evidence, context-handle mismatch, or an
+  honest structured error returns the result
   (`returned_unverified`), task stays running/repair, member
-  notified with the code, no review round opens. Durable
+  notified with the code, no review round opens. A result's
+  contract fields are parsed leniently on the envelope path so
+  invalid evidence reaches the gate and returns with notice and
+  log row instead of being parse-rejected pre-auth;
+  `file_checksum` ref must match a named result file. Durable
   append-only false-commit log (`false_commits`, schema v9) with
   audit event, surfaced in `task-show`/`tasks` and MCP
-  `team_status`. ADR-0008 records the design input
+  `team_status`; an honest error is recorded there with its code
+  but is not a false commit (excluded from the headline count,
+  counted as `honest_errors`, alerted as `task_honest_error`). ADR-0008 records the design input
   (arXiv:2612.16953) as a preprint/proof-of-concept with explicit
   attribution limits. Skill `muse-bridge/1.10.0` (sensitive floor
   moves with it). Honest limits: the gate checks evidence

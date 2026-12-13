@@ -933,8 +933,22 @@ func applyOwnerEventTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, ev
 		outcome.Refusal = code
 		_, err := appendAuditTx(tx, env.From, "owner.event_refused", env.TaskID,
 			map[string]any{"envelope_id": env.ID, "kind": event.Kind,
-				"reason": code, "state": string(t.State)}, now)
+				"reason": code, "state": string(t.State),
+				"code": string(event.EscalateCode)}, now)
 		return outcome, err
+	}
+	// auditEscalateCode records the escalate payload's structured
+	// code (ADR-0008) for the kinds whose own audit event is
+	// written by a shared helper (approval request, direct
+	// override) that does not carry it.
+	auditEscalateCode := func() error {
+		if event.EscalateCode == "" {
+			return nil
+		}
+		_, err := appendAuditTx(tx, env.From, "owner.escalate", env.TaskID,
+			map[string]any{"envelope_id": env.ID, "kind": event.Kind,
+				"code": string(event.EscalateCode)}, now)
+		return err
 	}
 	if !found {
 		return refuse("unknown_task")
@@ -979,7 +993,8 @@ func applyOwnerEventTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, ev
 		if _, err := appendAuditTx(tx, env.From, "task.sensitivity_raised", t.ID,
 			map[string]any{"from": "member", "reason": event.Detail,
 				"approval_id": outcome.ApprovalID, "state": string(t.State),
-				"envelope_id": env.ID}, now); err != nil {
+				"envelope_id": env.ID,
+				"code":        string(event.EscalateCode)}, now); err != nil {
 			return outcome, err
 		}
 		outcome.Task = t
@@ -1010,11 +1025,21 @@ func applyOwnerEventTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, ev
 		if err := updateTaskTx(tx, t, now); err != nil {
 			return outcome, err
 		}
+		if err := auditEscalateCode(); err != nil {
+			return outcome, err
+		}
 		outcome.Task = t
 		return outcome, nil
 
 	case "owner_direct":
-		return applyDirectTx(tx, t, env, event, now, outcome, refuse)
+		outcome, err := applyDirectTx(tx, t, env, event, now, outcome, refuse)
+		if err != nil {
+			return outcome, err
+		}
+		if err := auditEscalateCode(); err != nil {
+			return outcome, err
+		}
+		return outcome, nil
 	}
 	return refuse("unknown_owner_event")
 }

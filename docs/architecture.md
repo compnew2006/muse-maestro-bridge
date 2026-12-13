@@ -72,8 +72,15 @@
   `returned_unverified`, task stays running/repair, member notified
   with the code, no review round opens — and logs it in the durable,
   append-only `false_commits` table (schema v9) with an audit event.
-  Declines, blockers, findings, and escalations carry structured codes
-  from a closed set instead of free text alone. The gate checks
+  A result's contract fields are parsed leniently on the envelope
+  path so invalid evidence reaches the gate and returns, rather
+  than being parse-rejected pre-auth. An honest structured error
+  is recorded in the same log but is not a false commit: excluded
+  from the headline count, counted as `honest_errors`, alerted as
+  `task_honest_error`. Declines, blockers, findings, and
+  escalations carry structured codes from a closed, categorised
+  set (each field only its own category) instead of free text
+  alone; the escalate code is carried into the audit record. The gate checks
   presence, shape, and handle; the truth of claimed evidence remains
   reviewer judgment, and declared bounds are recorded, not enforced
   against the member's machine. Design input: arXiv:2612.16953, a

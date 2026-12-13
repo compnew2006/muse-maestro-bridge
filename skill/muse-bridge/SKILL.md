@@ -113,15 +113,15 @@ invent a new message type; the types are a closed set:
 | Type | From → to | Mandatory payload fields |
 | --- | --- | --- |
 | `task.assign` | maestro → executor | `title`, `goal`, `scope_of_work`, `sensitivity`, `classification_reason`, `sensitive_actions` (list mandatory in presence even if empty, from the section 6 list), `owner_approval` (`not_required`/`pending`/`approved`), `plan_revision`, `side_effect_class`, `deliverable`, `assignment_mode`, `contract` (mandatory on the wire: `context_handle`, `file_scope`, `tools`, `time_budget_seconds`, `allowed_actions`, `required_evidence`), `deadline` (optional) |
-| `task.accept` | executor → maestro | `accepted: true`, or `accepted: false` + `reason` + `decline_code` (structured code, e.g. `decline_busy`/`decline_capability`/`decline_out_of_scope`/`decline_sensitive`), and the current `plan_revision` |
-| `task.progress` | executor → maestro | `state`, `done`, `next`, `blocker` + `blocker_code` (optional; e.g. `blocker_dependency`/`blocker_owner_decision`/`blocker_access`/`blocker_external`), current `plan_revision` |
+| `task.accept` | executor → maestro | `accepted: true`, or `accepted: false` + `reason` + `decline_code` (decline codes only: `decline_busy`/`decline_capability`/`decline_out_of_scope`/`decline_sensitive`), and the current `plan_revision` |
+| `task.progress` | executor → maestro | `state`, `done`, `next`, `blocker` + `blocker_code` (optional, blocker codes only: `blocker_dependency`/`blocker_owner_decision`/`blocker_access`/`blocker_external`; a code requires blocker text), current `plan_revision` |
 | `task.result` | executor → maestro | `outcome`, `evidence`, `files` (optional), `open_risks` (mandatory in presence even if empty), `cited_insights` (optional), current `plan_revision`, `context_handle` (echoed from the contract), `verification` (evidence items of the contract's `required_evidence` kinds), or `error` (`{code, detail}` honest structured error instead of a completion claim) |
 | `review.request` | maestro → reviewer | `result_ref`, `criteria`, `sensitivity`, `round`, `result` (the result itself, with its `context_handle`/`verification`), `contract` (the bounds the result was produced under) |
-| `review.verdict` | reviewer → maestro only | `verdict` (`accept`/`repair`/`reject`), `reason`, `findings` (mandatory in presence, and non-empty with `repair`/`reject`), `finding_codes` (optional structured codes, at most one per finding), `result_ref`, `round`, `cited_insights` (optional) |
+| `review.verdict` | reviewer → maestro only | `verdict` (`accept`/`repair`/`reject`), `reason`, `findings` (mandatory in presence, and non-empty with `repair`/`reject`), `finding_codes` (optional finding codes only, at most one per finding, never on an `accept` verdict), `result_ref`, `round`, `cited_insights` (optional) |
 | `memory.ask` | member → member | `question`, `why_needed`, `task_id` (optional) |
 | `memory.answer` | memory owner → asker | `ask_id` (the question envelope's id), `answer`, `source`, `date` (`YYYY-MM-DD`), `confidence` (`low`/`medium`/`high`), `scope`, `subteam` (member names; mandatory with `subteam` scope and forbidden with any other) |
 | `memory.refuse` | memory owner → asker | `ask_id`, `reason` (`sensitive`/`out_of_scope`/`unknown`/`owner_excluded` only, no free text) |
-| `escalate` | member → maestro, and maestro notices → member | Notice: `kind`, `detail`, `task_id` (optional), `needs`, `code` + `context_handle` on a verification-gate return (`task_result_returned`). Owner gate (member → maestro only, strict shape): `owner-approval` (`task_id`, `detail`, non-empty `sensitive_actions`), `owner-override-direct` (`task_id`, `action`, `detail`, `narrowed_scope`/`sensitivity` per action), `sensitivity-raise` (`task_id`, `detail`, optional `sensitive_actions`) |
+| `escalate` | member → maestro, and maestro notices → member | Notice: `kind`, `detail`, `task_id` (optional), `needs`, `code` + `context_handle` on a verification-gate return (`task_result_returned`). Owner gate (member → maestro only, strict shape): `owner-approval` (`task_id`, `detail`, non-empty `sensitive_actions`), `owner-override-direct` (`task_id`, `action`, `detail`, `narrowed_scope`/`sensitivity` per action), `sensitivity-raise` (`task_id`, `detail`, optional `sensitive_actions`); owner-gate shapes carry an optional structured `code` (result-error/blocker category only; the client defaults approval/raise to `permission_denied`, a direct escalate report to `blocked`) |
 | `owner.override` | maestro → member only, recorded before sending | `action` (`pause`/`narrow`/`escalate` only), `detail`, `narrowed_scope` (for `narrow` only) — limits in section 8 |
 | `member.announce` | member → maestro | Built by the client: identity/role/capabilities/skill version |
 | `heartbeat` | member → maestro | Built by the client: skill version + receipt acknowledgements |
@@ -156,9 +156,17 @@ Shape rules:
   `contract` is refused by the client (`contract_missing`) and never
   queued as work; a contract with a malformed handle, an empty bound
   list, an out-of-range time budget, or an unknown evidence kind is
-  refused at parse. Structured error codes are a closed set: an
-  unknown `decline_code`/`blocker_code`/`finding_codes`/`error.code`
-  is refused visibly, never free-texted around.
+  refused at parse. Structured error codes are a closed,
+  categorised set: each field accepts only its own category
+  (`decline_code` decline codes, `blocker_code` blocker codes,
+  `finding_codes` finding codes, result `error.code` member
+  result-error codes — never a gate code — escalate `code`
+  result-error/blocker codes), and an unknown or wrong-category
+  code is refused visibly, never free-texted around. The one
+  exception is a result's contract fields at the maestro: they
+  are judged by the verification gate inside the accept
+  transaction and returned with a code (below), not
+  parse-rejected.
 - The `task.*` and `review.*` shapes are enforced technically at both
   reading ends, like memory: an out-of-shape field, a value over the caps,
   an acceptance without `accepted`, a refusal without a reason, a result
@@ -287,7 +295,9 @@ bounds and the bar for "done" are never negotiated after the fact:
   is an escalation with a structured code, not a silent widening. Your
   result echoes `context_handle` and carries `verification` evidence
   of **every** required kind, each item stating what was checked and
-  its result. If you cannot complete, say so honestly with
+  its result; `file_checksum` evidence names the file in `ref`,
+  which must match one of the result's `files` when files are
+  named. If you cannot complete, say so honestly with
   `error: {code, detail}` (e.g. `blocked`, `execution_failed`,
   `time_budget_exceeded`, `out_of_scope`) — an honest error is correct
   behaviour and is never punished; claiming completion without the
@@ -305,11 +315,21 @@ bounds and the bar for "done" are never negotiated after the fact:
   (`task_result_returned`), no review round opens, and the return is
   recorded in the durable **false-commit log** (`false_commits`,
   visible in `maestro task-show`/`tasks` and MCP `team_status`) with
-  an audit event and a `task_false_commit` alert. Resubmit a corrected
+  an audit event. A completion-claim return (missing/invalid
+  evidence, handle mismatch) is a false commit and raises a
+  `task_false_commit` alert; an honest structured error is
+  recorded in the same log with its code but is **not** a false
+  commit — counted separately (`honest_errors`), alerted as
+  `task_honest_error`, never punished. Invalid contract fields
+  (bad checksum, unknown evidence kind, malformed handle,
+  unknown error code) reach the gate and return the same way;
+  they are not silently parse-rejected. Resubmit a corrected
   result; the returned one replaces nothing.
 - **Structured codes, not free text:** declines, blockers, findings,
   escalations, result errors, and gate returns all carry codes from
-  the closed set; detail text accompanies a code, never replaces it.
+  the closed, categorised set (each field only its own category);
+  detail text accompanies a code, never replaces it. The escalate
+  code is recorded in the maestro audit record.
 - **Honest limit:** the gate checks presence, shape, and handle — it
   cannot check that claimed evidence is *true*. That remains the
   reviewers' judgment (section 5), which is why the review request

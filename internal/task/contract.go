@@ -19,8 +19,10 @@ package task
 // structured error, and the maestro store's verification gate
 // returns (never completes) a result whose evidence is missing or
 // malformed, whose context handle does not match, or which
-// honestly reports an error. Returned false commits are logged
-// durably at the maestro (store false_commits).
+// honestly reports an error. Gate returns are logged durably at
+// the maestro (store false_commits); an honest error is recorded
+// there with its code but is not a false commit and is never
+// counted or alerted as one.
 
 import (
 	"crypto/sha256"
@@ -31,10 +33,16 @@ import (
 	"strings"
 )
 
-// ErrorCode is a structured failure signal. The set is closed:
-// an unknown code is a malformed payload, refused at whichever
-// end can read it. Detail text may accompany a code; it never
-// replaces it.
+// ErrorCode is a structured failure signal. The set is closed
+// and categorised: each field that carries a code accepts only
+// its own category (decline_code only decline codes, and so on —
+// see the Is*Code helpers), so a code cannot be borrowed across
+// meanings. An unknown or wrong-category code is malformed:
+// refused at parse on the sender paths, and for a result's
+// contract fields judged by the verification gate inside the
+// maestro accept transaction (ParseResultForGate), which returns
+// the result instead of parse-rejecting it pre-auth. Detail text
+// may accompany a code; it never replaces it.
 type ErrorCode string
 
 const (
@@ -74,26 +82,82 @@ const (
 )
 
 func (c ErrorCode) Valid() bool {
+	return c.IsGateCode() || c.IsResultErrorCode() ||
+		c.IsDeclineCode() || c.IsBlockerCode() || c.IsFindingCode()
+}
+
+// IsGateCode reports whether c is a verification-gate return code
+// (maestro → member). Gate codes are the maestro's judgment, so a
+// member may not claim one as its own result error or escalation.
+func (c ErrorCode) IsGateCode() bool {
 	switch c {
 	case ErrCodeMissingEvidence, ErrCodeInvalidEvidence,
 		ErrCodeContextMismatch, ErrCodeHonestError,
-		ErrCodeContractViolation, ErrCodeBlocked, ErrCodeOutOfScope,
-		ErrCodeToolUnavailable, ErrCodeTimeBudget,
-		ErrCodePermissionDenied, ErrCodeExecutionFailed,
-		ErrCodeSourceUnavailable, ErrCodeDeclineBusy,
-		ErrCodeDeclineCapability, ErrCodeDeclineScope,
-		ErrCodeDeclineSensitive, ErrCodeBlockerDependency,
-		ErrCodeBlockerOwner, ErrCodeBlockerAccess,
-		ErrCodeBlockerExternal, ErrCodeFindingEvidence,
-		ErrCodeFindingCorrectness, ErrCodeFindingScope,
-		ErrCodeFindingIncomplete, ErrCodeFindingSafety,
-		ErrCodeFindingContract, ErrCodeFindingUnverifiable:
+		ErrCodeContractViolation:
 		return true
 	}
 	return false
 }
 
-// StructuredError is a coded failure with optional human detail.
+// IsResultErrorCode reports whether c is a member-reported result
+// error code — the only category a result's error.code may carry.
+func (c ErrorCode) IsResultErrorCode() bool {
+	switch c {
+	case ErrCodeBlocked, ErrCodeOutOfScope, ErrCodeToolUnavailable,
+		ErrCodeTimeBudget, ErrCodePermissionDenied,
+		ErrCodeExecutionFailed, ErrCodeSourceUnavailable:
+		return true
+	}
+	return false
+}
+
+// IsDeclineCode reports whether c is a decline code — the only
+// category task.accept's decline_code may carry.
+func (c ErrorCode) IsDeclineCode() bool {
+	switch c {
+	case ErrCodeDeclineBusy, ErrCodeDeclineCapability,
+		ErrCodeDeclineScope, ErrCodeDeclineSensitive:
+		return true
+	}
+	return false
+}
+
+// IsBlockerCode reports whether c is a progress blocker code —
+// the only category task.progress's blocker_code may carry.
+func (c ErrorCode) IsBlockerCode() bool {
+	switch c {
+	case ErrCodeBlockerDependency, ErrCodeBlockerOwner,
+		ErrCodeBlockerAccess, ErrCodeBlockerExternal:
+		return true
+	}
+	return false
+}
+
+// IsFindingCode reports whether c is a review finding code — the
+// only category review.verdict's finding_codes may carry.
+func (c ErrorCode) IsFindingCode() bool {
+	switch c {
+	case ErrCodeFindingEvidence, ErrCodeFindingCorrectness,
+		ErrCodeFindingScope, ErrCodeFindingIncomplete,
+		ErrCodeFindingSafety, ErrCodeFindingContract,
+		ErrCodeFindingUnverifiable:
+		return true
+	}
+	return false
+}
+
+// IsEscalateCode reports whether c may ride an owner-gate
+// escalate payload: the member is reporting why it cannot
+// proceed, so result-error and blocker codes fit; gate, decline,
+// and finding codes are other actors' judgments and do not.
+func (c ErrorCode) IsEscalateCode() bool {
+	return c.IsResultErrorCode() || c.IsBlockerCode()
+}
+
+// StructuredError is a result's honest coded failure with
+// optional human detail. Its code is a member-reported result
+// error code only: a gate code (the maestro's judgment), decline,
+// blocker, or finding code here is malformed.
 type StructuredError struct {
 	Code   ErrorCode `json:"code"`
 	Detail string    `json:"detail,omitempty"`
@@ -103,8 +167,8 @@ func (e *StructuredError) Validate() error {
 	if e == nil {
 		return nil
 	}
-	if !e.Code.Valid() {
-		return fmt.Errorf("task: unknown error code %q", e.Code)
+	if !e.Code.IsResultErrorCode() {
+		return fmt.Errorf("task: error code %q is not a result error code", e.Code)
 	}
 	return optionalText("error detail", e.Detail, MaxReasonBytes)
 }
@@ -344,7 +408,17 @@ func EffectiveContract(assign Assign, taskID string) Contract {
 // one result against its contract. ok=false returns the result
 // with a structured code; the task does not complete. An honest
 // structured error is a return too — reporting failure honestly
-// is correct behaviour, and it is not a completion.
+// is correct behaviour, and it is not a completion (nor a false
+// commit: the caller distinguishes ErrCodeHonestError).
+//
+// This is where a result's contract fields are judged on the
+// envelope path: the maestro parses them leniently
+// (ParseResultForGate) so a malformed handle, unknown evidence
+// kind, bad checksum, empty detail, or unknown/wrong-category
+// error code reaches this gate inside the accept transaction and
+// returns as returned_unverified — notified and logged — instead
+// of being parse-rejected pre-auth with no record. A malformed
+// handle simply does not match the contract handle.
 func VerifyResult(contract Contract, result Result) (code ErrorCode, detail string, ok bool) {
 	if result.Error != nil {
 		if err := result.Error.Validate(); err != nil {
@@ -361,10 +435,34 @@ func VerifyResult(contract Contract, result Result) (code ErrorCode, detail stri
 			"result context_handle %q does not match contract context_handle %q",
 			result.ContextHandle, contract.ContextHandle), false
 	}
+	if len(result.Verification) > MaxContractListEntries {
+		return ErrCodeInvalidEvidence, fmt.Sprintf(
+			"task: verification has %d entries, cap is %d",
+			len(result.Verification), MaxContractListEntries), false
+	}
 	present := map[EvidenceKind]bool{}
 	for _, evidence := range result.Verification {
 		if err := evidence.Validate(); err != nil {
 			return ErrCodeInvalidEvidence, err.Error(), false
+		}
+		// A file_checksum vouches for a delivered file: when the
+		// result names its files, the evidence ref must name one
+		// of them, binding the checksum to this result instead
+		// of an unrelated file. With no files named there is
+		// nothing mechanical to bind against (legacy shape).
+		if evidence.Kind == EvidenceFileChecksum && len(result.Files) > 0 {
+			bound := false
+			for _, file := range result.Files {
+				if evidence.Ref == file {
+					bound = true
+					break
+				}
+			}
+			if !bound {
+				return ErrCodeInvalidEvidence, fmt.Sprintf(
+					"task: file_checksum evidence ref %q does not match any of the result's files",
+					evidence.Ref), false
+			}
 		}
 		present[evidence.Kind] = true
 	}

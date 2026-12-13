@@ -24,7 +24,7 @@ mailbox/              hardened Cloudflare Worker mailbox + node tests +
                       deploy/rollback guide (not yet deployed over live)
 prompts/              the two fixed install prompts (canonical copies)
 skill/muse-bridge/    the unified team skill (muse-bridge/1.10.0)
-docs/adr/             architecture decision records 0001-0007
+docs/adr/             architecture decision records 0001-0008
 docs/examples/        ready-to-use example task prompts (software, video,
                       YouTube channels, e-commerce) with sensitivity gates
 sidecar/              DSPy learning sidecar (maestro-only, offline
@@ -49,7 +49,9 @@ a durable queue, proven live), `0004-go-stack.md` (Go 1.26,
 standard-library-first), `0005-transport.md` (owner-owned Worker mailbox,
 proven live), `0006-trust-root.md` (identity, owner intervention, signed
 updates, and the owner-approved sensitive-action list),
-`0007-dspy-learning-sidecar.md` (offline template-learning experiment).
+`0007-dspy-learning-sidecar.md` (offline template-learning experiment),
+`0008-agent-contract-protocol.md` (per-task contract, structured error
+codes, executable verification gate, false-commit log).
 
 ## Build and test
 

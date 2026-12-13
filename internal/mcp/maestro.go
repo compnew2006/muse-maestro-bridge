@@ -142,11 +142,13 @@ func (b *MaestroBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatus
 		out.TaskCounts[string(t.State)]++
 		contract, _ := store.EffectiveContract(t)
 		falseCommits, _ := b.svc.CountFalseCommits(t.ID)
+		honestErrors, _ := b.svc.CountHonestErrors(t.ID)
 		out.Tasks = append(out.Tasks, TaskStatus{
 			TaskID: t.ID, Title: t.Title, State: string(t.State),
 			Assignee: t.Assignee, Sensitivity: string(t.Sensitivity),
 			ContextHandle: contract.ContextHandle,
 			FalseCommits:  falseCommits,
+			HonestErrors:  honestErrors,
 		})
 	}
 	if out.Members == nil {

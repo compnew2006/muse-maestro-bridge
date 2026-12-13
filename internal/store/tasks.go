@@ -77,6 +77,8 @@ const (
 	// mismatch, or an honest structured error. The task does not
 	// complete; it stays running/repair for a corrected result,
 	// and the return is logged in false_commits with its code.
+	// An honest error is recorded there but is not a false
+	// commit (see store contract.go).
 	ResultReturnedUnverified = "returned_unverified"
 )
 
@@ -614,6 +616,7 @@ type TaskEvent struct {
 	DeclineCode      task.ErrorCode
 	BlockerCode      task.ErrorCode
 	FindingCodes     []task.ErrorCode
+	EscalateCode     task.ErrorCode
 	NarrowedScope    string
 	Sensitivity      task.Sensitivity
 	SensitiveActions []task.SensitiveAction
@@ -803,7 +806,8 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 	// required kind, and does not honestly report an error.
 	// Otherwise it is returned: disposition returned_unverified,
 	// a false_commits row and audit event with the structured
-	// code, and the task stays running/repair (a stuck task
+	// code (an honest error's row is marked honest, not a false
+	// commit), and the task stays running/repair (a stuck task
 	// returns to its pre-stuck state: the result proves life,
 	// it just does not prove completion). The gate applies
 	// whenever the task carries a contract (every assignment
@@ -921,10 +925,14 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 	}
 	outcome.Disposition = disposition
 	outcome.Refusal = refusalCode
+	// An honest structured error is returned and logged with
+	// its code, but it is not a false commit.
+	honest := returned && outcome.ErrorCode == task.ErrCodeHonestError
 	_, err = appendAuditTx(tx, env.From, auditKind, env.TaskID,
 		map[string]any{"envelope_id": env.ID, "disposition": disposition,
 			"reason": refusalCode, "code": string(outcome.ErrorCode),
-			"detail": outcome.ErrorDetail, "false_commit": returned,
+			"detail": outcome.ErrorDetail, "false_commit": returned && !honest,
+			"honest_error":   honest,
 			"context_handle": outcome.ContextHandle,
 			"state":          string(t.State), "assignee": t.Assignee}, now)
 	return outcome, err
