@@ -1,209 +1,224 @@
-# ADR-0006: جذر الثقة — الهوية وتدخل المالك والتحديثات
+# ADR-0006: Trust root — identity, owner intervention, and updates
 
-- الحالة: معتمد كتصميم (Task 1B، 2026-12-12). وقسم «قائمة
-  الأفعال الحساسة ومن يصنّفها» **اعتمده المالك كما هو
-  2026-12-12 23:39**، فهو قرار محسوم لا مقترح.
-- المصدر: خطة التنفيذ Task 1B وInterfaces، التصميم (الأمان،
-  تسلسل الثقة، الدعوات والتحديث)، ADR-0002/0003/0005،
-  و`docs/threat-model.md` المرافق.
+- Status: approved as a design (Task 1B, 2026-12-12). The section
+  "Sensitive-action list and who classifies it" was **approved by the owner
+  as-is on 2026-12-12 23:39**, so it is a settled decision, not a proposal.
+- Source: implementation plan Task 1B and Interfaces, the design (security,
+  trust order, invites and updates), ADR-0002/0003/0005, and the companion
+  `docs/threat-model.md`.
 
-## السياق
+## Context
 
-البوابة المزدوجة أُغلقت حيًا بنموذج throwaway: دعوة لمرة واحدة
-تُستبدل برمز عضو يُحفظ هاشه، وجسم الرسالة نص صريح في D1
-(ADR-0005). هذا يكفي لإثبات النقل والتصحية ولا يكفي هويةً
-للفريق: الرمز يثبت للصندوق أن حامله انضم، ولا يثبت لعضو آخر من
-أرسل رسالة، ولا يمنع الصندوق أو المايسترو من ادعاء مرسل. قبل
-بناء المغلّف (Task 2) لازم حسم: من أين تأتي هوية كل عضو، كيف
-تُوزَّع وتُدوَّر وتُلغى، كيف يتحقق عضو أن تدخل المالك من المالك
-فعلًا لا ادعاء مايسترو، ما جذر ثقة توقيع التحديثات، ما مخاطر
-تسليم الدعوة، وما حساسية سجل التدقيق واحتفاظه.
+The double gate closed live with a throwaway prototype: a one-time invite
+redeemed for a member token stored as a hash, and the message body plaintext
+in D1 (ADR-0005). That suffices to prove transport and wake and does not
+suffice as team identity: the token proves to the mailbox that its holder
+joined, and does not prove to another member who sent a message, nor prevent
+the mailbox or the maestro from claiming a sender. Before building the
+envelope (Task 2), these had to be settled: where each member's identity
+comes from, how it is distributed, rotated, and revoked; how a member
+verifies that an owner intervention really came from the owner and not a
+maestro claim; what the update-signing trust root is; what the invite
+delivery risks are; and how sensitive the audit log is and how it is retained.
 
-## القرار
+## Decision
 
-### 1. نموذج الهوية لكل عضو
+### 1. Per-member identity model
 
-- **زوج مفاتيح توقيع Ed25519 لكل عضو** (`crypto/ed25519` من
-  المكتبة القياسية، ADR-0004)، يولَّد **محليًا على حساب العضو**
-  عند التثبيت. المفتاح الخاص لا يغادر الحساب أبدًا: لا عبر
-  الجسر، لا للمايسترو، لا في git ولا في ذاكرة ولا في سجل نصي؛
-  يُحفظ خارج المستودع بصلاحيات مقيدة (600).
-- **زوج مفاتيح تشفير X25519 منفصل لكل عضو** لتشفير حمولة
-  المغلّف للمستقبِل، حتى يرى صندوق البريد نصًا مشفرًا وبيانات
-  وصفية فقط (تهديد الوسيط في نموذج التهديدات). فصل مفتاح
-  التوقيع عن مفتاح التشفير مقصود: تدوير أحدهما لا يكسر الآخر.
-- **التوزيع:** المفتاحان العامان يُعلنان عند الانضمام
-  (`member.announce`) مربوطين باسم العضو ودوره في قائمة
-  المايسترو، والإعلان نفسه موقّع بمفتاح التوقيع. البصمة هاش
-  قصير قابل للقراءة يغطي **المفتاحين معًا** (التوقيع والتشفير)،
-  ويؤكدها **المالك فقط** مقابل بصمة يقرأها مباشرة من شات العضو
-  أو قيمة متوقعة سجّلها عند المايسترو مسبقًا — تأكيد المايسترو
-  وحده من إعلان الانضمام تأكيد ذاتي لا قيمة له ضد دعوة مسروقة.
-  قبل تأكيد المالك العضو منضم لكن لا يُسند إليه حساس. هذا
-  يضيّق نافذة دعوة مسروقة ولا يلغيها: الغريب يبقى منضمًا لغير
-  الحساس حتى يُكتشف ويُلغى، لكنه لا ينال شغلًا حساسًا.
-- **جذر الثقة الأول:** برومبت التثبيت الذي يلصقه المالك بنفسه
-  في شات العضو يحمل بصمة مفتاح المايسترو العام؛ العضو يثبّتها
-  (pinning) ولا يقبل مايسترو بغيرها. الثقة هنا مصدرها قناة
-  المالك نفسها (لصقه المباشر)، لا الشبكة ولا الصندوق.
-- **التدوير:** عضو يولّد زوجًا جديدًا ويوقّع إعلان التدوير
-  بالمفتاح القديم؛ المايسترو يسجّل التغيير بسببه ووقته ويبلّغ
-  المالك. تدوير بلا توقيع قديم (مفتاح ضائع/مخترق) يعامل
-  كانضمام جديد: دعوة جديدة وتأكيد بصمة من المالك.
-- **الإلغاء:** المايسترو يلغي هوية عضو (ودعوته إن لم تُستهلك)
-  دون مساس بالباقين؛ بعد الإلغاء تُرفض رسائله الموقعة بالمفتاح
-  الملغي وتُسجَّل، ولا يُسند إليه شغل. الإلغاء نفسه يُسجَّل في
-  سجل التدقيق ويُعلن للمالك. إلغاء هوية المايسترو أو مفتاح
-  تحديثاته لا يتم إلا ببرومبت تثبيت جديد من المالك.
-- التنفيذ والاختبارات في Task 2 (مغلّف وتوقيع ودعوات) وTask 4
-  (إعلان العميل) وTask 13 (تدريبات الإلغاء).
+- **An Ed25519 signing key pair per member** (`crypto/ed25519` from the
+  standard library, ADR-0004), generated **locally on the member's account**
+  at install. The private key never leaves the account: not across the
+  bridge, not to the maestro, not into git, memory, or a text log; stored
+  outside the repository with restricted permissions (600).
+- **A separate X25519 encryption key pair per member** for encrypting the
+  envelope payload to the recipient, so the mailbox sees ciphertext and
+  metadata only (the relay threat in the threat model). Separating the
+  signing key from the encryption key is deliberate: rotating one does not
+  break the other.
+- **Distribution:** both public keys are announced at join
+  (`member.announce`) bound to the member's name and role in the maestro's
+  roster, and the announcement itself is signed with the signing key. The
+  fingerprint is a short readable hash covering **both keys together**
+  (signing and encryption), confirmed by **the owner alone** against a
+  fingerprint read directly from the member's chat or an expected value
+  pre-recorded at the maestro — confirmation by the maestro alone from the
+  join announcement is self-confirmation, worthless against a stolen invite.
+  Before owner confirmation the member is joined but is assigned no sensitive
+  work. This narrows the stolen-invite window without eliminating it: a
+  stranger stays joined for non-sensitive work until detected and revoked,
+  but receives no sensitive work.
+- **The first trust root:** the install prompt the owner pastes personally
+  into the member's chat carries the maestro public key's fingerprint; the
+  member pins it and accepts no maestro with a different one. Trust here
+  comes from the owner's own channel (the owner's direct paste), not the
+  network or the mailbox.
+- **Rotation:** a member generates a fresh pair and signs the rotation
+  announcement with the old key; the maestro records the change with its
+  reason and time and notifies the owner. Rotation with no old signature
+  (lost/compromised key) is treated as a fresh join: a fresh invite and
+  owner fingerprint confirmation.
+- **Revocation:** the maestro revokes a member's identity (and its invite if
+  unconsumed) without affecting the others; after revocation, messages signed
+  with the revoked key are refused and recorded, and no work is assigned.
+  Revocation itself is recorded in the audit log and announced to the owner.
+  Revoking the maestro identity or its update key happens only through a
+  fresh owner install prompt.
+- Implementation and tests in Task 2 (envelope, signing, invites), Task 4
+  (client announce), and Task 13 (revocation drills).
 
-### 2. التحقق أن تدخل المالك من المالك فعلًا
+### 2. Verifying that an owner intervention really came from the owner
 
-المالك إنسان بلا مفتاح توقيع في هذا التصميم، وتدخّله يصل
-بطريقين مختلفين في القوة، ولا يُخلط بينهما:
+The owner is a human with no signing key in this design, and the intervention
+arrives by two paths of different strength, never to be confused:
 
-- **تدخل مباشر:** المالك يكتب في شات العضو نفسه. مصدره قناة
-  Muse نفسها، وهي أقوى ما عندنا: العضو ينفّذ فورًا كأعلى
-  سلطة، ويبلّغ المايسترو ليُسجَّل. التنفيذ والإبلاغ التزام
-  مهارة لا ضمان تقني (نموذج التهديدات).
-- **تدخل منقول عبر المايسترو** (`owner.override` داخل مغلّف
-  موقّع بمفتاح المايسترو): هذا يثبت أن **المايسترو يدّعي** أن
-  المالك تدخّل، ولا يثبت تدخل المالك نفسه. لذلك صلاحيته
-  محدودة بالاتجاه الآمن فقط:
-  - يقدر **يوقف** مهمة جارية أو يضيّق نطاقها أو يطلب تصعيدًا،
-    فورًا ودون انتظار تأكيد، لأن الخطأ في الإيقاف قابل
-    للإصلاح.
-  - لا يقدر **يأذن** بفعل حساس، ولا يوسّع صلاحية، ولا يلغي
-    قاعدة مهارة، ولا يستأنف مهمة أوقفها تدخل مباشر. أي توسيع
-    يحتاج تأكيد المالك مباشرة: في شات العضو، أو في شات
-    المايسترو حيث يقرأه المايسترو من مصدره ثم ينقله — ويبقى
-    عندها ادعاء مايسترو عند العضو، فلا يكفي وحده للحساس.
-  - عند تعارض تدخل منقول مع إسناد جارٍ: المهمة تتوقف، الأمران
-    يُسجَّلان، ولا يكمل أحد على خطة قديمة حتى يحسم المالك أو
-    المايسترو بتفويضه (Task 9).
-- بديل مرفوض للنسخة الأولى: مفتاح توقيع بيد المالك يوقّع به
-  كل تدخل. أقوى نظريًا، لكنه عبء تشغيلي على إنسان يتدخل من
-  شات، ومفتاحه لو سُرق صار سلطة كاملة. يُعاد النظر فيه فقط إن
-  ظهرت حاجة فعلية لتدخل منقول يوسّع الصلاحية.
+- **Direct intervention:** the owner writes in the member's own chat. Its
+  source is the Muse channel itself, the strongest we have: the member
+  executes immediately as highest authority and reports to the maestro for
+  recording. Execution and reporting are a skill obligation, not a technical
+  guarantee (threat model).
+- **Relayed intervention through the maestro** (`owner.override` inside an
+  envelope signed with the maestro's key): this proves the **maestro claims**
+  the owner intervened, and does not prove the intervention itself. Its
+  authority is therefore limited to the safe direction only:
+  - It may **pause** a running task, narrow its scope, or request escalation,
+    immediately and without waiting for confirmation, because an error in
+    pausing is repairable.
+  - It may not **authorize** a sensitive action, widen permission, cancel a
+    skill rule, or resume a task a direct intervention paused. Any widening
+    needs the owner's direct confirmation: in the member's chat, or in the
+    maestro's chat where the maestro reads it from its source and then relays
+    it — and it remains a maestro claim at the member, so it alone never
+    suffices for sensitive work.
+  - When a relayed intervention conflicts with a running assignment: the task
+    stops, both orders are recorded, and nobody continues on an old plan
+    until the owner decides, or the maestro under its delegation (Task 9).
+- Rejected alternative for v1: a signing key in the owner's hand signing every
+  intervention. Stronger in theory, but an operational burden on a human
+  intervening from a chat, and if the key were stolen it would become full
+  authority. Revisit only if a real need appears for a relayed intervention
+  that widens permission.
 
-### 3. جذر ثقة توقيع التحديثات
+### 3. Update-signing trust root
 
-- تحديثات المهارة والعميل موقعة بمفتاح **تحديث منفصل** عن
-  مفتاح هوية المايسترو اليومي، بصمته مثبّتة عند كل عضو من
-  برومبت التثبيت الذي لصقه المالك. فصل المفتاحين يعني اختراق
-  خدمة المايسترو اليومية لا يكفي وحده لدفع تحديث خبيث إن بقي
-  مفتاح التحديث خارج الخدمة الجارية.
-- العضو لا يثبّت تحديثًا غير موقّع أو مجهول المصدر، ولا نسخة
-  أقدم من الحالية إلا بتراجع صريح يعلنه المالك (rollback
-  موقّع ومُعلن). كل تحديث يُعلن للمالك قبل أو عند تطبيقه،
-  ونسخة المهارة تُعلن عند كل اتصال فيمنع المايسترو الشغل
-  الحساس عن نسخة قديمة (Task 5/13).
-- حدّ صريح: مفتاح التحديث عند حساب المايسترو؛ اختراق الحساب
-  نفسه يخترق الجذر. العلاج الوحيد عندها برومبت تثبيت جديد من
-  المالك ببصمة جديدة وإلغاء القديمة. لا ندّعي جذرًا خارجيًا
-  (جهة شهادات/مفتاح مالك منفصل) غير موجود في هذا التصميم.
+- Skill and client updates are signed with an **update key separate** from
+  the maestro's daily identity key, its fingerprint pinned at every member
+  from the install prompt the owner pasted. Separating the keys means
+  compromising the daily maestro service alone does not suffice to push a
+  malicious update if the update key stays outside the running service.
+- A member never installs an unsigned or unknown-source update, nor a version
+  older than the current one except by an explicit owner-announced rollback
+  (signed and announced). Every update is announced to the owner before or at
+  applying it, and the skill version is announced at every connection so the
+  maestro bars sensitive work from a stale version (Task 5/13).
+- Explicit limit: the update key lives on the maestro account; compromising
+  the account itself compromises the root. The only remedy then is a fresh
+  owner install prompt with a fresh fingerprint and revocation of the old
+  one. We claim no external root (certificate authority / separate owner key)
+  that does not exist in this design.
 
-### 4. مخاطر تسليم الدعوة
+### 4. Invite delivery risks
 
-- الدعوة تمر عبر شات المالك مع برومبت العميل؛ أي نسخ أو تسريب
-  قبل استهلاكها يفتح نافذة انضمام باسم العضو المقصود. لا توجد
-  قناة تسليم سرية أخرى في هذا التصميم، فالخطر يُضيَّق لا يُلغى:
-  دعوة لكل عضو مربوطة باسمه ودوره، لمرة واحدة، قصيرة العمر،
-  هاش فقط عند الخادم (ثبت الاستهلاك الذري ورفض إعادة
-  الاستخدام حيًا، ADR-0005)، rate-limit على محاولات الانضمام
-  (Task 3/13)، وتأكيد بصمة مفتاح المنضم قبل الشغل الحساس
-  (قسم 1 أعلاه).
-- الدعوة لا تُعرض في شات عام، ولا تُحفظ في ذاكرة ولا سجل نصي
-  ولا git؛ بعد استهلاكها أو انتهائها قيمتها صفر، والدعوة
-  المشكوك فيها تُلغى وتُستبدل دون مساس بغيرها.
+- The invite passes through the owner's chat with the client prompt; any copy
+  or leak before consumption opens a join window in the intended member's
+  name. There is no other secret delivery channel in this design, so the risk
+  is narrowed, not eliminated: one invite per member bound to name and role,
+  one-time, short-lived, hash-only at the server (atomic consumption and reuse
+  refusal proven live, ADR-0005), rate-limiting join attempts (Task 3/13),
+  and confirming the joiner's key fingerprint before sensitive work (section 1
+  above).
+- The invite is never shown in a public chat and never saved to memory, a text
+  log, or git; after consumption or expiry its value is zero, and a suspect
+  invite is revoked and replaced without affecting the others.
 
-### 5. سجل التدقيق: الحساسية والاحتفاظ
+### 5. Audit log: sensitivity and retention
 
-- السجل عند المايسترو إلحاقي فقط: كل رسالة وقرار وتغيير دور
-  وتدخل مالك وانتقال حالة مهمة، بوقته وفاعله وسببه. محتواه
-  حساس بطبيعته: نصوص مهام وإجابات ذاكرة وأسباب تدخلات مجمعة
-  في مكان واحد، فهو أصل محمي لا مجرد سجل تقني.
-- حمايته: سلسلة هاش على القيود مع **تثبيت رأس السلسلة دوريًا
-  خارج المايسترو** (شات المالك أو نسخة لا يعدّلها المايسترو)
-  يجعل التلاعب اللاحق قابلًا للكشف؛ السلسلة وحدها بلا مرساة
-  خارجية لا تكشف مايسترو مخترقًا يعيد حسابها كاملة (Task 3)؛
-  نسخ احتياطي مجرّب الاستعادة ضمان توفر لا دليل تلاعب، والنسخة
-  تحمل حساسية الأصل فتُحفظ بنفس القيود؛ لا أسرار ولا دعوات
-  ولا مفاتيح خاصة في السجل أبدًا (تُسجَّل الأحداث والبصمات،
-  لا القيم السرية).
-- **الاحتفاظ والحذف قرار مالك** قبل تصليب Task 6 (بوابة قرار
-  في الخطة)، ولم يُحسم هنا. حتى يُحسم: لا حذف تلقائي، وحذف
-  منتهي الاحتفاظ — متى حُدد — يزيل المنتهي فقط ويُسجَّل حذفه
-  نفسه (اختبار Task 3). استثناءات الذاكرة من المشاركة قرار
-  مالك في البوابة نفسها.
+- The log at the maestro is append-only: every message, decision, role
+  change, owner intervention, and task state transition, with its time, actor,
+  and reason. Its content is sensitive by nature — task texts, memory answers,
+  and intervention reasons gathered in one place — so it is a protected asset,
+  not merely a technical log.
+- Its protection: a hash chain over entries with the **chain head periodically
+  anchored outside the maestro** (the owner's chat, or a copy the maestro
+  cannot edit) makes later tampering detectable; the chain alone with no
+  external anchor does not catch a compromised maestro recomputing it in full
+  (Task 3); a restore-tested backup is an availability guarantee, not tamper
+  evidence, and the backup carries the original's sensitivity and is kept
+  under the same constraints; no secrets, invites, or private keys are ever in
+  the log (events and fingerprints are recorded, never secret values).
+- **Retention and deletion are an owner decision** before Task 6 hardening (a
+  decision gate in the plan), and were not settled here. Until settled: no
+  automatic deletion, and deletion of retention-expired entries — when defined
+  — removes only the expired and records the deletion itself (Task 3 test).
+  Memory-sharing exceptions are an owner decision at the same gate.
 
-## قائمة الأفعال الحساسة ومن يصنّفها (اعتماد المالك 2026-12-12 23:39)
+## Sensitive-action list and who classifies it (owner approval 2026-12-12 23:39)
 
-> اعتمد المالك هذا القسم **كما هو** 2026-12-12 23:39، فأُغلقت
-> بوابة قرار Task 1B في الخطة. القائمة مبنية على ما ورد في
-> التصميم والخطة (فلوس، كلمات سر، حذف، إرسال/نشر خارجي، تغيير
-> إعدادات) موسّعًا بما يلزم تشغيليًا، ولم يتغير مضمونها عند
-> الاعتماد.
+> The owner approved this section **as-is** on 2026-12-12 23:39, closing the
+> Task 1B decision gate in the plan. The list is built on what the design and
+> plan contained (money, passwords, deletion, external sending/publishing,
+> configuration changes), expanded as operationally necessary, and its content
+> did not change at approval.
 
-**فعل حساس يحتاج موافقة المالك قبل التنفيذ، ولو الفريق يعمل
-والمالك نائم (ينتظر ولا يتجاوز):**
+**A sensitive action needs owner approval before execution, even while the
+team works and the owner is asleep (it waits and does not bypass):**
 
-1. مال: دفع، شراء، اشتراك، تحويل، أو أي التزام مالي.
-2. أسرار وصلاحيات: الوصول لكلمات سر/مفاتيح/رموز أو تغييرها،
-   منح صلاحية أو دعوة عضو جديد، تغيير أدوار الفريق.
-3. حذف أو تعديل لا يُسترجع: حذف ملفات/بيانات/حسابات، أو كتابة
-   فوق نسخة رسمية بلا إصدار سابق محفوظ.
-4. إرسال أو نشر خارجي باسم المالك أو فريقه: رسالة، منشور،
-   بريد، أو رفع ملف لجهة خارجية.
-5. تغيير إعدادات حساب أو خدمة إنتاجية، أو نشر/تحديث يمس
-   خدمة حية.
-6. إفشاء بيانات شخصية أو مالية لطرف ثالث، أو التزام قانوني/
-   تعاقدي باسم المالك.
-7. أي فعل صنفه الجانبي «لا يُعاد تلقائيًا أبدًا» ومصير محاولة
-   سابقة منه غير محسوم.
+1. Money: payment, purchase, subscription, transfer, or any financial
+   commitment.
+2. Secrets and permissions: accessing or changing passwords/keys/tokens,
+   granting permission or inviting a new member, changing team roles.
+3. Irreversible deletion or modification: deleting files/data/accounts, or
+   writing over an official version with no saved previous version.
+4. External sending or publishing in the owner's or the team's name: a
+   message, post, email, or uploading a file to an external party.
+5. Changing account or production-service configuration, or a deploy/update
+   touching a live service.
+6. Disclosing personal or financial data to a third party, or a
+   legal/contractual commitment in the owner's name.
+7. Any action whose side-effect class is "never auto-retry" and whose previous
+   attempt's fate is unresolved.
 
-**من يصنّف الحساسية:**
+**Who classifies sensitivity:**
 
-- المايسترو يصنّف كل مهمة عند الإسناد (عادية/حساسة) ويُسجَّل
-  تصنيفه وسببه؛ الحساسة بمراجعين اثنين (Task 8) وبوابة مالك
-  قبل التنفيذ (Task 9).
-- أي عضو (منفّذ أو مراجع) يقدر **يرفع** التصنيف لحساس في أي
-  وقت، ولا أحد يقدر **يخفضه** إلا المالك؛ الرفع يُسجَّل ولا
-  يُعاقَب عليه.
-- الأفعال في القائمة أعلاه حساسة **بذاتها** مهما صنّفها
-  المايسترو؛ التصنيف لا يلغي القائمة.
-- الشك يُحسم لصالح الحساس: مهمة غير واضحة الحساسية تعامل
-  حساسة حتى يوضحها المايسترو أو المالك.
-- ما عدا الحساس، المايسترو يعتمد وحده والفريق يعمل والمالك
-  نائم، كما في قرارات التصميم.
+- The maestro classifies every task at assignment (normal/sensitive) and its
+  classification and reason are recorded; sensitive work takes two reviewers
+  (Task 8) and an owner gate before execution (Task 9).
+- Any member (executor or reviewer) may **raise** the classification to
+  sensitive at any time, and nobody may **lower** it except the owner; a raise
+  is recorded and never punished.
+- The actions in the list above are sensitive **in themselves** however the
+  maestro classified them; classification never cancels the list.
+- Doubt resolves in favor of sensitive: a task of unclear sensitivity is
+  treated as sensitive until the maestro or the owner clarifies.
+- Apart from sensitive work, the maestro approves alone and the team works
+  while the owner is asleep, as in the design decisions.
 
-## البدائل المرفوضة
+## Rejected alternatives
 
-1. **رمز عضو للصندوق هويةً كاملة** (وضع النموذج الحالي):
-   يثبت الانضمام للصندوق ولا يثبت المرسل لعضو، ويترك المحتوى
-   نصًا صريحًا للوسيط. يبقى وسيلة وصول للصندوق، لا هوية فريق.
-2. **مفاتيح يولّدها المايسترو ويوزّعها:** أبسط توزيعًا، لكن
-   المايسترو عندها يقدر التوقيع باسم أي عضو، وينهار فصل
-   السلطات وادعاء التدخل يصير غير قابل للتمييز.
-3. **مفتاح توقيع بيد المالك لكل تدخل:** انظر قسم 2؛ عبء
-   ومخاطرة سرقة لا يقابلان حاجة حالية.
-4. **جهة شهادات خارجية أو وسيط هوية:** تعقيد واعتماد خارجي
-   لفريق كل حساباته للمالك نفسه؛ بصمة مثبّتة من قناة المالك
-   تكفي لهذا الحجم.
+1. **A mailbox member token as full identity** (the prototype's state): proves
+   joining the mailbox and does not prove the sender to a member, and leaves
+   content plaintext to the relay. It stays a mailbox access mechanism, not a
+   team identity.
+2. **Keys generated and distributed by the maestro:** simpler distribution, but
+   then the maestro can sign in any member's name, separation of powers
+   collapses, and an intervention claim becomes indistinguishable.
+3. **An owner-held signing key for every intervention:** see section 2; a
+   burden and a theft risk with no current need offsetting them.
+4. **An external certificate authority or identity broker:** complexity and an
+   external dependency for a team whose accounts all belong to the same owner;
+   a fingerprint pinned from the owner's channel suffices at this size.
 
-## النتائج
+## Consequences
 
-- Task 2 يبني المغلّف والتوقيع والتشفير والدعوات على هذا
-  النموذج؛ Task 3 يبني القائمة والسجل بسلسلة هاش؛ Task 4
-  إعلان العميل وبصمته؛ Task 5 تسلسل الثقة في المهارة وبرومبتا
-  التثبيت ببصمة المايسترو؛ Task 9 تدخل المالك بحدود قسم 2
-  وبوابات القائمة المعتمدة أعلاه؛ Task 13 تدريبات الإلغاء
-  والتحديث الموقّع.
-- قائمة الأفعال الحساسة ومن يصنّفها اعتمدها المالك كما هي
-  2026-12-12 23:39. يبقى مفتوحًا عند المالك: استثناءات
-  الذاكرة ومدة احتفاظ السجل قبل تصليب Task 6.
-- حدود صريحة لا تُدّعى عكسها: حمايات المهارة في نموذج
-  التهديدات اتفاق لا ضمان؛ الوسيط يرى بيانات وصفية حتى بعد
-  التشفير؛ اختراق حساب المايسترو يخترق جذر التحديث؛ نافذة
-  الدعوة قبل استهلاكها قائمة وتُضيَّق فقط.
+- Task 2 builds the envelope, signing, encryption, and invites on this model;
+  Task 3 builds the roster and the hash-chained log; Task 4 the client
+  announce and fingerprint; Task 5 the skill trust order and the two install
+  prompts with the maestro fingerprint; Task 9 owner intervention within
+  section 2's limits and the approved list's gates; Task 13 revocation drills
+  and signed updates.
+- The sensitive-action list and who classifies it were approved by the owner
+  as-is on 2026-12-12 23:39. Still open with the owner: memory exceptions and
+  log retention duration, before Task 6 hardening.
+- Explicit limits never claimed otherwise: the threat model's skill
+  protections are an agreement, not a guarantee; the relay sees metadata even
+  after encryption; compromising the maestro account compromises the update
+  root; the pre-consumption invite window exists and is only narrowed.

@@ -1,3 +1,72 @@
+# HANDOFF — Muse–Muse Bridge execution record
+
+## Current status (English summary, 2026-12-13)
+
+- **Built and merged:** Tasks 0–13 are merged to `main`, each on its own
+  branch and PR with independent review before merge (PRs #5–#18). The
+  bridge core is Go 1.26, standard-library-first: maestro service, member
+  client, signed/payload-encrypted envelopes, RoMem-lite memory, task
+  lifecycle, sensitivity-based review, owner-approval gates and owner
+  intervention, hybrid file transfer, long multi-step projects, an MCP
+  interface for an awake agent, signed updates, operating limits/quotas,
+  invite revocation, and named failure drills. The unified skill is
+  `muse-bridge/1.8.0`. Evidence per task is in the historical log below.
+- **Proven live between two real accounts:** the double gate closed on the
+  night of 2026-12-12 between the maestro account and `member-b` through
+  the owner-owned Cloudflare Worker mailbox — one-time invite join with
+  reuse rejected, two-way exchange, safe acknowledgement, duplicate
+  delivery without a second copy, unauthenticated mail rejected, and wake
+  measured at 15.467 s creation-to-turn-start (`gate-wake-1`), then
+  11.3–35.6 s across the seven-message live trial on 2026-12-13. In that
+  trial the gate-era hook returned wake receipts only
+  (`content_executed: false`); no task content was executed yet.
+- **Official install and content execution (2026-12-13):** member-b then
+  installed officially from the client install prompt, joined the bridge
+  protocol, and its fingerprint was confirmed by the owner from member-b's
+  own chat. Memory, research, and code-review tasks were then executed by
+  member-b and their results arrived back at the maestro — but they are
+  sitting in `awaiting_review`, not accepted, because no qualified
+  reviewer was available to complete the review quorum. One execution task
+  stayed stuck in `assigned` despite a continuing heartbeat, up to the time
+  of the report. A sensitive task stopped at the owner-approval gate and a
+  simulation of executing it anyway was refused. A relayed owner
+  intervention paused work, which was later resumed through the proper
+  path.
+- **Waiting on the owner:** installing the remaining members of the
+  five-account launch (maestro + two workers + two reviewers) beyond
+  member-b — a qualified reviewer is what unblocks the live
+  `awaiting_review` results — plus seeding their mailbox invites,
+  confirming each fingerprint from that member's own chat, and deploying
+  the hardened mailbox Worker in `mailbox/` over the live mailbox (an
+  owner-approved step; see `mailbox/README.md`). Retention policy and
+  memory-sharing exceptions remain owner decisions; default retention is
+  keep-forever.
+- **Known limits:** background-client durability across VM replacement is
+  not guaranteed (member-b's gate client died twice that way); memory scope
+  and direct-intervention reporting are skill obligations, not technical
+  guarantees; the update-signing key lives on the maestro account, so
+  compromising that account compromises the root; peer pinning is manual;
+  one running task per member in v1.
+- **Documentation language (2026-12-13, PR #19):** the README, the unified
+  skill, both install prompts, `GLOSSARY.md`, `docs/threat-model.md`, the
+  ADRs, and the other living documents are in English, with a step-by-step
+  install-values guide (source / generator / safe delivery / secrecy for
+  every value) in the README, both prompts, and the skill, and example
+  task prompts in `docs/examples/`. `docs/superpowers/` and the historical
+  log below are kept as written, in Arabic, as the historical record; the
+  English documents are the living source of truth.
+
+---
+
+> **Historical log — kept as written.** Everything below this line is the
+> original execution record in Arabic, preserved verbatim as evidence
+> (what was done, verification output, next steps, and what waited on the
+> owner at the time). It is not updated or translated; for current status
+> read the English summary above and the README. The full plan is in
+> `docs/superpowers/plans/2026-12-12-muse-bridge.md` and the design in
+> `docs/superpowers/specs/2026-12-12-muse-bridge-design.md` — likewise a
+> historical record.
+
 # HANDOFF — السجل الحي لجسر Muse–Muse
 
 يُحدَّث هذا الملف بعد كل مهمة مكتملة: ما تم، دليل التحقق، الخطوة التالية،

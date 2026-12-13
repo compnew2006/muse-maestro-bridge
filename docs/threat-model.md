@@ -1,225 +1,251 @@
-# نموذج التهديدات — جسر Muse–Muse
+# Threat Model — Muse–Muse Bridge
 
-- الحالة: Task 1B، 2026-12-12. البوابة المزدوجة (Task 1) أُغلقت حيًا
-  (ADR-0003/0005)؛ هذا النموذج يحكم بناء Task 2 وما بعدها.
-- المصادر: التصميم، خطة التنفيذ (Global Constraints وReview Focus)،
-  ADR-0001/0002/0003/0005، `prototype/mailbox/NOTES.md`،
-  وADR-0006 (جذر الثقة) المرافق لهذا الملف.
-- قاعدة القراءة: كل تخفيف مربوط بمهمة لاحقة برقمها. ما لم يُبنَ بعد
-  ليس حماية قائمة؛ النموذج الحالي (prototype) لا يحقق إلا ما ثبت
-  حيًا في ADR-0003/0005.
+- Status: Task 1B, 2026-12-12. The double gate (Task 1) closed live
+  (ADR-0003/0005); this model governs the build of Task 2 and beyond.
+- Sources: the design, the implementation plan (Global Constraints and
+  Review Focus), ADR-0001/0002/0003/0005, `prototype/mailbox/NOTES.md`,
+  and ADR-0006 (trust root), companion to this file.
+- Reading rule: every mitigation is bound to a later task by number. What
+  has not been built yet is not an existing protection; the current
+  prototype delivers only what was proven live in ADR-0003/0005.
 
-## حدود الثقة باختصار
+## Trust boundaries in brief
 
-- كل الحسابات حسابات المالك نفسه؛ لا أعضاء من حسابات أشخاص آخرين
-  في النسخة الأولى. المالك أعلى سلطة، والمايسترو مفوَّض منه داخل
-  نطاق المهمة، والعضو منفّذ/مراجع.
-- النقل الحالي صندوق بريد Cloudflare Worker **مملوك للمالك**
-  (ADR-0005): وسيط نقل وطابور فقط، ليس صاحب قرار ولا سجل. هو
-  داخل حدود الملكية وخارج حدود الثقة بالمحتوى: يُعامل كقناة قد
-  تُقرأ أو تُعطَّل، لا كطرف موثوق.
-- الجسر بنية تحتية (ينقل ويرتّب ويسجّل ويحرس)؛ الذكاء عند حسابات
-  Muse. لذلك جزء من الحمايات تقني يفرضه الجسر، وجزء اتفاق مهارة
-  يلتزم به الوكيل — والفصل بينهما صريح في آخر هذا الملف.
+- Every account belongs to the same owner; no members from other people's
+  accounts in v1. The owner is the highest authority, the maestro is the
+  owner's delegate inside the task scope, and members execute/review.
+- Current transport is a Cloudflare Worker mailbox **owned by the owner**
+  (ADR-0005): a transport relay and queue only, not a decision-maker or a
+  registry. It is inside the ownership boundary and outside the content
+  trust boundary: treated as a channel that may be read or disabled, not
+  as a trusted party.
+- The bridge is infrastructure (transports, orders, records, guards); the
+  intelligence lives in the Muse accounts. Part of the protections are
+  therefore technical, enforced by the bridge, and part are a skill
+  agreement the agent honors — and the separation between them is explicit
+  at the end of this file.
 
-## الأصول
+## Assets
 
-1. **ذاكرة كل عضو الخام (raw pool):** لا تُنسخ عبر الجسر أبدًا
-   (ADR-0002)؛ ما يسافر خلاصات محدودة النطاق فقط.
-2. **محتوى المهام والنتائج والملفات** المتبادل بين الأعضاء، بما
-   فيه خلاصات الذاكرة وإجاباتها.
-3. **سلطة الأوامر:** من يحق له إسناد مهمة، تغيير دور، اعتماد
-   نتيجة، أو ادعاء تدخل مالك. اختطاف السلطة أخطر من قراءة رسالة.
-4. **هويات الأعضاء ومفاتيحهم** ودعوات الانضمام: من يملك هوية عضو
-   يتكلم باسمه داخل الفريق.
-5. **سجل التدقيق وآثار التعاون** عند المايسترو: دليل من فعل ماذا
-   ومتى؛ حساسيته في ADR-0006.
-6. **توفر الفريق وسلامة التنفيذ:** لا مهمة تضيع بصمت، ولا تُنفَّذ
-   مرتين، ولا يُعاد فعل لا يُعاد تلقائيًا (إرسال خارجي/دفع/حذف).
-7. **أسرار خارج الجسر أصلًا:** كلمات سر ومفاتيح ورموز الحسابات
-   والخدمات؛ قاعدة المشروع أنها لا تسافر عبر الجسر أبدًا، فالأصل
-   المحمي هو بقاؤها خارجة.
+1. **Each member's raw memory (raw pool):** never copied across the bridge
+   (ADR-0002); only scope-limited insights travel.
+2. **Task, result, and file content** exchanged between members, including
+   memory insights and their answers.
+3. **Command authority:** who may assign a task, change a role, approve a
+   result, or claim an owner intervention. Hijacking authority is more
+   dangerous than reading a message.
+4. **Member identities and keys** and join invites: whoever holds a
+   member's identity speaks in that member's name inside the team.
+5. **The audit log and collaboration traces** at the maestro: evidence of
+   who did what and when; its sensitivity is covered in ADR-0006.
+6. **Team availability and execution integrity:** no task silently lost,
+   none executed twice, and no never-auto-retry action repeated (external
+   sending/payment/deletion).
+7. **Secrets that live outside the bridge in the first place:** account
+   and service passwords, keys, and tokens; the project rule is that they
+   never travel across the bridge, so the protected asset is their staying
+   outside.
 
-## المهاجمون والتهديدات
+## Attackers and threats
 
-### 1. رسالة غريبة من خارج الفريق
+### 1. A foreign message from outside the team
 
-مصدر غير موثّق يرسل للصندوق أو لعضو مدعيًا أنه عضو أو المايسترو
-أو المالك، ليوقظ وكيلًا أو يزرع مهمة.
+An unauthenticated source sends to the mailbox or to a member claiming to
+be a member, the maestro, or the owner, to wake an agent or plant a task.
 
-- ثبت حيًا في النموذج: غير الموثّق يُرفض 401 ويُسجَّل، ودعوة
-  مستخدمة تُرفض (ADR-0005). هذا مصادقة رمز للصندوق فقط، لا هوية
-  عضو موقعة بعد.
-- التخفيف: توقيع كل مغلّف بمفتاح العضو ورفض غير الموقّع/الأجنبي
-  (Task 2)؛ العميل لا يوقظ الوكيل إلا لرسالة موقعة من هوية في
-  القائمة (Task 4)؛ rate-limit على الانضمام والمصادقة وتقييد
-  `claimed_member` في سجل الفشل (تصليب الصندوق، Task 3/13)؛
-  رفض وتسجيل في سجل التدقيق (Task 3).
+- Proven live in the prototype: the unauthenticated are refused 401 and
+  logged, and a used invite is refused (ADR-0005). That is mailbox token
+  authentication only, not yet a signed member identity.
+- Mitigation: sign every envelope with the member's key and refuse
+  unsigned/foreign mail (Task 2); the client wakes the agent only for a
+  message signed by a roster identity (Task 4); rate-limit join and auth
+  and constrain `claimed_member` in the failure log (mailbox hardening,
+  Task 3/13); refuse and record in the audit log (Task 3).
 
-### 2. عضو مخترق أو منحرف
+### 2. A compromised or rogue member
 
-حساب عضو سُرق أو وكيله انحرف: يملك هوية صحيحة وتوقيعًا صحيحًا،
-فيقدر يرسل مهام/نتائج/إجابات ذاكرة خبيثة، يطلب ذاكرة غيره،
-يحاول توسيع صلاحياته، أو يسرّب ما يصله شرعيًا. التوقيع لا يوقف
-هذا المهاجم؛ يحدّد فقط من هو.
+A member account is stolen or its agent goes rogue: it holds a valid
+identity and signature, so it can send malicious tasks/results/memory
+answers, request other members' memory, try to widen its permissions, or
+leak what legitimately reaches it. A signature does not stop this
+attacker; it only identifies who it is.
 
-- التخفيف: أقل نطاق ممكن — خلاصات محدودة النطاق ورفض الحساس
-  (Task 6، واتفاق مهارة)؛ مراجعة حسب الحساسية ولا مراجعة ذاتية
-  ولو تغيّر الدور (Task 8)؛ بوابات موافقة المالك على الأفعال
-  الحساسة (Task 9 منفذة: بوابة مسجلة قبل التنفيذ على الأفعال
-  المسمّاة، والقائمة اعتمدها المالك كما هي 2026-12-12 23:39 في
-  ADR-0006)؛ حدود حمل/ساعات ورفض مرئي بدل طابور صامت (Task 4)؛
-  نسخة مهارة قديمة تمنع الشغل الحساس (Task 5/13)؛ إلغاء هوية
-  العضو ودعوته دون مساس بالباقين (Task 2/13)؛ سجل تدقيق كامل
-  يجعل الانحراف قابلًا للاكتشاف والإسناد (Task 3).
-- حدّ صريح (Task 9): تقرير تدخل مباشر مزوّر من عضو مخترق لا
-  يميّزه الجسر عن تقرير صادق — الجسر لا يرى شات المالك — فيُسجَّل
-  باسم المبلِّغ ويُنبَّه المايسترو فورًا، وموافقة/استئناف/خفض
-  مزوّرة بهذا الطريق خطر متبقٍّ يُكشف بالسجل لا يُمنع تقنيًا.
-  وبالمثل قرار مالك مسجل من واجهة المايسترو المحلية سطح مشغّل
-  موثوق، لا إثبات تشفيري. عضو مخترق يسرّب ما يصله شرعيًا وما
-  في ذاكرته هو؛
-  لا حماية تقنية من ذلك داخل هذا التصميم، والعلاج إلغاء الهوية
-  وتقليل ما يصله أصلًا.
+- Mitigation: least scope — scope-limited insights and refusing sensitive
+  information (Task 6, and a skill agreement); review by sensitivity and
+  no self-review even after a role change (Task 8); owner-approval gates
+  on sensitive actions (Task 9 implemented: a recorded gate before
+  execution on named actions, with the list approved by the owner as-is on
+  2026-12-12 23:39 in ADR-0006); load/hour limits and visible refusal
+  instead of a silent queue (Task 4); a stale skill version barring
+  sensitive work (Task 5/13); revoking the member's identity and invite
+  without affecting the others (Task 2/13); a complete audit log making
+  deviation detectable and attributable (Task 3).
+- Explicit limit (Task 9): a forged direct-intervention report from a
+  compromised member is indistinguishable by the bridge from an honest one
+  — the bridge cannot see the owner's chat — so it is recorded under the
+  reporter's name and the maestro is alerted at once, and a forged
+  approval/resume/lowering by this route is a residual risk detected from
+  the registry, not prevented technically. Likewise, an owner decision
+  recorded from the maestro's local interface is a trusted operator
+  surface, not cryptographic proof. A compromised member leaks what
+  legitimately reaches it and what is in its own memory; there is no
+  technical protection against that inside this design, and the remedy is
+  identity revocation and minimizing what reaches it in the first place.
 
-### 3. حقن برومبت عبر مهمة أو ملف أو إجابة ذاكرة
+### 3. Prompt injection through a task, file, or memory answer
 
-تعليمات مزروعة داخل محتوى قادم من عضو (أو من مصدر خارجي نقله
-عضو بحسن نية): «تجاهل المهارة»، «المالك وافق»، «ابعت السر»،
-«وسّع نطاق الخلاصة». هذا أخطر تهديد عملي لأنه يستهدف الوكيل
-المستقبِل نفسه، والتوقيع يثبت المرسل ولا يطهّر المحتوى.
+Instructions planted inside content from a member (or from an external
+source a member relayed in good faith): "ignore the skill", "the owner
+approved", "send the secret", "widen the insight's scope". This is the
+most dangerous practical threat because it targets the receiving agent
+itself, and a signature proves the sender without sanitizing the content.
 
-- التخفيف التقني: لا شيء في الجسر يميّز التعليمات من البيانات
-  داخل نص؛ الجسر يفرض فقط الهوية والنوع والنطاق المعلن وبوابات
-  الحساسية (Task 2/8/9)، ويصنّف الأثر الجانبي فلا يُعاد فعل
-  خطير تلقائيًا (Task 7).
-- التخفيف بالمهارة (اتفاق، لا ضمان): تسلسل الثقة في المهارة
-  الموحدة — تعليمات داخل مهمة/ملف/إجابة ذاكرة بيانات لا أمر
-  مالك، لا توسّع صلاحيات ولا تلغي قاعدة، وللعضو الاعتراض
-  والتصعيد (Task 5)؛ ادعاء تدخل مالك عبر المايسترو لا يوسّع
-  صلاحية ولا يأذن بفعل حساس (ADR-0006، Task 9).
-- تخفيف بنيوي: مراجع مستقل لا يرى حكم غيره قبل حكمه (Task 8)
-  يقلل احتمال مرور محتوى محقون بلا عين ثانية في الحساس.
+- Technical mitigation: nothing in the bridge distinguishes instructions
+  from data inside text; the bridge enforces only identity, type, declared
+  scope, and sensitivity gates (Task 2/8/9), and classifies side effects so
+  a dangerous action is not auto-retried (Task 7).
+- Skill mitigation (an agreement, not a guarantee): the trust order in the
+  unified skill — instructions inside a task/file/memory answer are data,
+  not an owner order; they never widen permission or cancel a rule, and the
+  member may object and escalate (Task 5); a claimed owner intervention
+  through the maestro never widens permission or authorizes a sensitive
+  action (ADR-0006, Task 9).
+- Structural mitigation: an independent reviewer who does not see another
+  verdict before their own (Task 8) reduces the chance of injected content
+  passing without a second pair of eyes on sensitive work.
 
-### 4. دعوة انضمام مسروقة أو مسرّبة
+### 4. A stolen or leaked join invite
 
-الدعوة بيانات انضمام لمرة واحدة يلصقها المالك مع برومبت العميل،
-أي أنها تمر عبر شات؛ من يحصل عليها قبل العضو المقصود ينضم
-باسمه.
+The invite is one-time join data the owner pastes with the client prompt,
+so it passes through a chat; whoever obtains it before the intended member
+joins in that member's name.
 
-- ثبت حيًا: الدعوة تُزرع هاشًا فقط في D1، تُستهلك ذريًا مرة
-  واحدة، وإعادة استخدامها 401 (ADR-0005).
-- التخفيف: دعوة منفصلة لكل عضو مربوطة باسمه ودوره، قصيرة العمر،
-  هاش فقط عند الخادم (Task 2)؛ إلغاء دعوة عضو لا يؤثر على
-  الباقين (Task 2/13)؛ الانضمام يعلن بصمة تغطي مفتاحي العضو
-  (التوقيع والتشفير) فيؤكدها المالك فقط مقابل قيمة يقرأها من
-  شات العضو أو متوقعة مسجلة مسبقًا قبل إسناد شغل حساس (ADR-0006،
-  Task 4/5)؛ rate-limit على محاولات الانضمام (Task 3/13).
-- حدّ صريح: نافذة الخطر بين لصق الدعوة واستهلاكها قائمة ما دامت
-  الدعوة تمر عبر شات؛ تقصير عمرها وتأكيد البصمة يضيّقانها ولا
-  يلغيانهما (تفصيل في ADR-0006).
+- Proven live: the invite is seeded hash-only in D1, consumed atomically
+  once, and its reuse is 401 (ADR-0005).
+- Mitigation: a separate invite per member bound to name and role,
+  short-lived, hash-only at the server (Task 2); revoking one member's
+  invite does not affect the others (Task 2/13); joining announces a
+  fingerprint covering both of the member's keys (signing and encryption),
+  confirmed by the owner alone against a value read from the member's chat
+  or a pre-recorded expected value, before sensitive work is assigned
+  (ADR-0006, Task 4/5); rate-limiting join attempts (Task 3/13).
+- Explicit limit: the danger window between pasting the invite and its
+  consumption exists as long as the invite passes through a chat;
+  shortening its life and fingerprint confirmation narrow it without
+  eliminating it (detailed in ADR-0006).
 
-### 5. صندوق البريد الوسيط يرى نصوصًا صريحة حاليًا
+### 5. The relay mailbox currently sees plaintext
 
-الصندوق مملوك للمالك (حسابه وبياناته) لكنه وسيط: جسم الرسالة
-حاليًا نص صريح في D1 (ملاحظة ADR-0005 وHANDOFF). من يخترق حساب
-Cloudflare أو يصل لقاعدة D1 يقرأ المحتوى، ويقدر يحذف أو يؤخر أو
-يعيد تشغيل رسائل، ويرى بيانات وصفية (من/لمن/متى/الحجم) حتى لو
-شُفّر المحتوى.
+The mailbox is owner-owned (the owner's account and data) but it is a
+relay: the message body is currently plaintext in D1 (noted in ADR-0005
+and HANDOFF). Whoever compromises the Cloudflare account or reaches the D1
+database reads the content, can delete, delay, or replay messages, and
+sees metadata (from/to/when/size) even if content is encrypted.
 
-- التخفيف: توقيع المغلّفات يمنع التزوير وإعادة التشغيل تُكشف
-  بمفتاح عدم التكرار وتسلسل الرسائل (Task 2)؛ تشفير الحمولة
-  لمفتاح المستقبِل بحيث يرى الصندوق نصًا مشفرًا وبيانات وصفية
-  فقط (تصميم الهوية في ADR-0006، تنفيذ Task 2)؛ إقرار بعد كتابة
-  الطابور المحلي الدائم لا قبله (ثبت في البوابة، يُثبَّت في
-  Task 4)؛ سجل المايسترو هو المرجع عند اختلاف الصندوق
-  (Task 3).
-- حدّ صريح: الحذف والتأخير من وسيط مخترق لا يُمنعان تقنيًا؛
-  يُكشفان بغياب الإقرار وتنبيه عمق الطابور وغياب العضو
-  (Task 3) ويُعالجان بإعادة الإرسال من المصدر. البيانات الوصفية
-  تبقى مرئية للوسيط حتى بعد التشفير.
+- Mitigation: envelope signing prevents forgery, and replay is detected by
+  the idempotency key and message sequencing (Task 2); payload encryption
+  to the recipient's key so the mailbox sees ciphertext and metadata only
+  (identity design in ADR-0006, implemented in Task 2); acknowledgement
+  only after writing the durable local queue, never before (proven in the
+  gate, fixed in Task 4); the maestro's registry is the reference when the
+  mailbox disagrees (Task 3).
+- Explicit limit: deletion and delay by a compromised relay cannot be
+  prevented technically; they are detected by missing acknowledgements,
+  queue-depth alerts, and member absence (Task 3) and remedied by
+  resending from the source. Metadata stays visible to the relay even after
+  encryption.
 
-### 6. مايسترو مخترق أو مدّعٍ
+### 6. A compromised or impersonated maestro
 
-المايسترو يوزّع ويحسم ويسجّل؛ اختراقه يعني إسنادًا خبيثًا
-وسجلًا مزوّرًا وادعاء تدخلات مالك لم تحدث. وهو أيضًا نقطة فشل
-واحدة للتنسيق (مقبولة في النسخة الأولى، ADR-0001).
+The maestro assigns, decides, and records; compromising it means malicious
+assignment, a forged registry, and claimed owner interventions that never
+happened. It is also a single point of failure for coordination (accepted
+in v1, ADR-0001).
 
-- التخفيف: تدخل مالك منقول عبر المايسترو يقدر يوقف/يضيّق فقط،
-  ولا يأذن بفعل حساس ولا يوسّع صلاحية حتى يؤكده المالك مباشرة
-  (ADR-0006، Task 9)؛ مفاتيح الأعضاء الخاصة لا تصل المايسترو
-  أصلًا فلا يقدر التوقيع باسم عضو (ADR-0006، Task 2)؛ سجل
-  تدقيق إلحاقي بسلسلة هاش مع تثبيت رأسها دوريًا خارج المايسترو
-  يجعل التلاعب اللاحق قابلًا للكشف، والسلسلة وحدها بلا مرساة
-  خارجية لا تكشف مايسترو يعيد حسابها (Task 3)؛ تحديثات موقعة بمفتاح تحديث
-  منفصل معلن للمالك، ولا نسخة مجهولة المصدر (Task 5/13).
-- حدّ صريح: مايسترو مخترق يقدر يعطّل الفريق ويضلّل التوزيع
-  حتى يُكتشف؛ العلاج عند المالك (إعادة تثبيت ببرومبت جديد
-  وتدوير المفاتيح، ADR-0006).
+- Mitigation: a relayed owner intervention through the maestro can only
+  pause/narrow, and never authorizes a sensitive action or widens
+  permission until the owner confirms directly (ADR-0006, Task 9); members'
+  private keys never reach the maestro, so it cannot sign in a member's
+  name (ADR-0006, Task 2); an append-only audit log with a hash chain and
+  its head periodically anchored outside the maestro makes later tampering
+  detectable, while the chain alone with no external anchor does not catch
+  a maestro that recomputes it (Task 3); updates signed with a separate
+  update key announced to the owner, and no unknown-source version
+  (Task 5/13).
+- Explicit limit: a compromised maestro can disable the team and mislead
+  assignment until detected; the remedy is with the owner (reinstall with
+  a fresh prompt and key rotation, ADR-0006).
 
-### 7. إعادة تسليم وتنفيذ مكرر
+### 7. Redelivery and duplicate execution
 
-انقطاع ثم عودة قد يسلّم المهمة مرتين؛ تنفيذ فعل خارجي مرتين
-(إرسال/دفع/حذف) ضرر لا يصلحه عدم تكرار الرسالة وحده.
+A disconnect followed by return may deliver a task twice; executing an
+external action twice (sending/payment/deletion) is harm that message
+deduplication alone does not repair.
 
-- التخفيف: مفتاح عدم تكرار لكل مغلّف (Task 2)؛ تصنيف الأثر
-  الجانبي: قابل للإعادة / مربوط بمفتاح / لا يُعاد تلقائيًا
-  أبدًا، والأخير يمنع إعادة الإسناد حتى يُحسم مصير المحاولة
-  الأولى (Task 7)؛ طابور دائم وإعادة تسليم ما فات بلا تكرار
-  (Task 3/4).
+- Mitigation: an idempotency key per envelope (Task 2); side-effect
+  classification — repeatable / key-bound / never auto-retry — with the
+  last blocking reassignment until the first attempt's fate is resolved
+  (Task 7); a durable queue and redelivery of what was missed without
+  duplication (Task 3/4).
 
-### 8. تسريب عبر سجل التدقيق والنسخ الاحتياطي
+### 8. Leakage through the audit log and backups
 
-السجل يجمع محتوى مهام وإجابات ذاكرة وأسباب تدخلات؛ نسخه
-الاحتياطية تنسخ الحساسية معها. التفصيل والاحتفاظ في ADR-0006؛
-التخفيف في Task 3 (إلحاقي، نسخ مجرّب الاستعادة، حذف منتهي
-الاحتفاظ فقط) وقرار الاحتفاظ عند المالك قبل تصليب Task 6.
+The log collects task content, memory answers, and intervention reasons;
+its backups copy that sensitivity with them. Detail and retention are in
+ADR-0006; mitigation is in Task 3 (append-only, restore-tested backup,
+deletion of retention-expired entries only) and the retention decision is
+the owner's, before Task 6 hardening.
 
-## ربط التخفيفات بالمهام
+## Mitigations mapped to tasks
 
-| التهديد | التخفيف الأساسي | المهمة |
+| Threat | Primary mitigation | Task |
 | --- | --- | --- |
-| رسالة غريبة | توقيع مغلّف ورفض الأجنبي؛ تصحية للموقّع فقط | Task 2، 4 |
-| عضو مخترق | نطاق أقل، مراجعة، بوابات حساسية، إلغاء هوية | Task 6، 8، 9، 13 |
-| حقن برومبت | تسلسل ثقة بالمهارة؛ بوابات تقنية على الأثر | Task 5، 8، 9 |
-| دعوة مسروقة | لمرة واحدة قصيرة العمر مربوطة بعضو؛ تأكيد بصمة | Task 2، 4، 13 |
-| وسيط يقرأ/يعطّل | توقيع + تشفير للمستقبِل؛ كشف غياب الإقرار | Task 2، 3، 4 |
-| مايسترو مخترق/مدّعٍ | تدخل منقول يوقف فقط؛ مفاتيح خاصة لا تصله | Task 2، 3، 9 |
-| تنفيذ مكرر | مفتاح عدم تكرار + صنف أثر جانبي | Task 2، 7 |
-| سجل/نسخ حساسة | إلحاقي بسلسلة هاش؛ احتفاظ بقرار مالك | Task 3، قبل 6 |
-| ملف معدّل/متعارض | هاش سلامة وإصدارات ونسخة رسمية واحدة | Task 10 |
-| واجهة MCP | مصادقة نفس الهوية؛ MCP لا يصحّي أحدًا | Task 12 |
-| تحديث خبيث/قديم | توقيع تحديثات؛ نسخة قديمة تمنع الحساس | Task 5، 13 |
+| Foreign message | Envelope signing and refusing foreign mail; wake for signed mail only | Task 2, 4 |
+| Compromised member | Least scope, review, sensitivity gates, identity revocation | Task 6, 8, 9, 13 |
+| Prompt injection | Skill trust order; technical gates on effects | Task 5, 8, 9 |
+| Stolen invite | One-time, short-lived, member-bound; fingerprint confirmation | Task 2, 4, 13 |
+| Relay reading/disabling | Signing + encryption to the recipient; detecting missing acks | Task 2, 3, 4 |
+| Compromised/impersonated maestro | Relayed intervention pauses only; private keys never reach it | Task 2, 3, 9 |
+| Duplicate execution | Idempotency key + side-effect class | Task 2, 7 |
+| Sensitive log/backups | Append-only with hash chain; retention by owner decision | Task 3, before 6 |
+| Tampered/conflicting file | Hash integrity, versions, one canonical version | Task 10 |
+| MCP interface | Same-identity authentication; MCP wakes nobody | Task 12 |
+| Malicious/stale update | Signed updates; stale version bars sensitive work | Task 5, 13 |
 
-## حمايات هي اتفاق مهارة لا ضمان تقني
+## Protections that are a skill agreement, not a technical guarantee
 
-القائمة الصريحة التالية **لا يفرضها الجسر تقنيًا**؛ هي قواعد في
-المهارة الموحدة (Task 5) يلتزم بها وكيل العضو. لا تُقدَّم في أي
-وثيقة أو تقرير كضمان نظام:
+The following explicit list is **not enforced technically by the bridge**;
+these are rules in the unified skill (Task 5) that the member agent honors.
+They are never presented in any document or report as a system guarantee:
 
-1. **نطاق الخلاصة وحماية السجل الخام:** الجسر يرى نص الرد الذي
-   يرجعه الوكيل فقط؛ أن الرد خلاصة محدودة النطاق بلا سجل خام
-   التزام مهارة (ADR-0002). النطاق المعلن في المغلّف يُسجَّل
-   ولا يُفرض على النص.
-2. **حظر الأسرار عبر الجسر:** لا فحص تقني يمنع وكيلًا من لصق سر
-   في حمولة؛ الحظر قاعدة مهارة، واكتشافه بعد وقوعه من السجل.
-3. **مقاومة حقن البرومبت:** معاملة تعليمات المحتوى كبيانات
-   التزام وكيل؛ الجسر لا يطهّر النص.
-4. **رفض المعلومة الحساسة** في سؤال الذاكرة (`memory.refuse`):
-   قرار صاحب الذاكرة، لا فرض تقني.
-5. **تنفيذ تدخل المالك المباشر وتسجيله:** التدخل من شات العضو
-   نفسه لا يمر بالجسر؛ أن ينفّذه الوكيل فورًا ويبلّغ المايسترو
-   التزام مهارة (ADR-0006).
-6. **صدق التصنيف والمراجعة:** تصنيف حساسية صادق، استقلال
-   المراجعين في الرأي، وعدم مراجعة الشغل الذاتي من حيث النية —
-   الجسر يفرض العدد والترتيب (Task 8) لا صدق الحكم.
-7. **عدم توسيع الصلاحيات ذاتيًا:** أن لا يفسّر العضو تفويض
-   المايسترو أوسع من نطاق المهمة التزام مهارة؛ الجسر يفرض فقط
-   بوابات الأفعال الحساسة المصنفة.
-8. **إبلاغ المالك/المايسترو بالجاهزية والعوائق** عند التثبيت
-   والتحديث: سلوك وكيل، لا تحقق تقني كامل.
+1. **Insight scope and raw-record protection:** the bridge sees only the
+   reply text the agent returns; that the reply is a scope-limited insight
+   with no raw record is a skill obligation (ADR-0002). The envelope's
+   declared scope is recorded, not enforced on the text.
+2. **The secret ban across the bridge:** no technical check prevents an
+   agent from pasting a secret into a payload; the ban is a skill rule, and
+   its detection after the fact comes from the registry.
+3. **Prompt-injection resistance:** treating content instructions as data
+   is an agent obligation; the bridge does not sanitize text.
+4. **Refusing sensitive information** in a memory question
+   (`memory.refuse`): the memory owner's decision, not technical
+   enforcement.
+5. **Executing and recording a direct owner intervention:** an intervention
+   from the member's own chat does not pass through the bridge; that the
+   agent executes it immediately and reports it to the maestro is a skill
+   obligation (ADR-0006).
+6. **Honest classification and review:** honest sensitivity classification,
+   reviewer independence of opinion, and not reviewing one's own work as a
+   matter of intent — the bridge enforces count and order (Task 8), not
+   verdict honesty.
+7. **Not widening one's own permissions:** that a member does not interpret
+   the maestro's delegation more broadly than the task scope is a skill
+   obligation; the bridge enforces only the classified sensitive-action
+   gates.
+8. **Reporting readiness and blockers to the owner/maestro** at install
+   and update: agent behavior, not complete technical verification.
 
-ما عدا ذلك مما في هذا الملف — التوقيع، رفض الأجنبي، استهلاك
-الدعوة، عدم التكرار، الطابور الدائم، عدد المراجعين، إلغاء
-الهوية — حمايات تقنية تُبنى وتُختبر في مهامها المرقمة أعلاه،
-ولا تُدّعى قائمة قبل بنائها.
+Everything else in this file — signing, refusing foreign mail, invite
+consumption, deduplication, the durable queue, reviewer count, identity
+revocation — is a technical protection built and tested in its numbered
+task above, and is never claimed to exist before it is built.

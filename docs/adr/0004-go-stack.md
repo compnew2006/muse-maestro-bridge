@@ -1,69 +1,85 @@
-# ADR-0004: Go 1.26 للقلب — مكتبة قياسية أولًا، بلا إطار ولا وسيط
+# ADR-0004: Go 1.26 for the core — standard-library-first, no framework, no broker
 
-- الحالة: معتمد ونهائي (قرار مالك، 2026-12-12؛ أُكّد مساء اليوم نفسه بعد
-  مراجعة هندسية)
-- المصدر: مستند التصميم، قسم «ما يُترك للمنفّذ»؛ خطة التنفيذ، قسم
-  Tech Stack والقيود العامة.
+- Status: approved and final (owner decision, 2026-12-12; confirmed the same
+  evening after an engineering review)
+- Source: the design document, "Left to the implementer"; the implementation
+  plan, Tech Stack and global constraints.
 
-## السياق
+## Context
 
-الجسر خدمة تنسيق باتصال دائم: مايسترو يستضيف طابورًا وسجلًا ويوجّه
-رسائل، وعميل دائم عند كل عضو يعيد الاتصال ويستلم ما فاته ويصحّي وكيله.
-المالك حسم معيار الاختيار: **أخف وأسرع وأكثر اعتمادًا** لهذا النوع من
-الخدمات، وحسم معه حدّ المشروع:
+The bridge is a coordination service with a persistent connection: a maestro
+hosting a queue and log and routing messages, and a persistent client at
+each member reconnecting, receiving what it missed, and waking its agent.
+The owner set the selection criterion: **lightest, fastest, and most
+dependable** for this kind of service, and set the project boundary with it:
 
-> الجسر بنية تحتية: ينقل ويرتّب ويسجّل ويحرس. الذكاء عند حسابات Muse.
+> The bridge is infrastructure: it transports, orders, records, and guards.
+> The intelligence lives in the Muse accounts.
 
-أي أن القلب لا يفهم المحتوى ولا يحلّله ولا يقطّر ذاكرة؛ هذا شغل الوكلاء.
-لا توجد في التصميم أو الخطة أرقام أداء مقارنة بين اللغات، ولا يُبنى هذا
-القرار على أرقام مخترعة؛ يُبنى على ملاءمة اللغة لخدمة اتصال دائم طويلة
-العمر تُثبَّت عند حسابات متعددة بجهد أقل ما يمكن.
+That is, the core does not understand or analyze content and does not distill
+memory; that is the agents' work. The design and plan contain no comparative
+performance numbers between languages, and this decision is not built on
+invented numbers; it is built on the language's fit for a long-lived
+persistent-connection service installed on multiple accounts with the least
+possible effort.
 
-## القرار
+## Decision
 
-- **Go 1.26** للقلب كله، بمكتبة قياسية أولًا (stdlib-first).
-- **ملف تنفيذي ثابت واحد لكل دور**: `maestro` للخدمة المضيفة و`client`
-  لعميل العضو؛ التثبيت نسخ ملف واحد، بلا بيئة تشغيل ولا تبعيات نظام.
-- الاتصال الدائم: `net/http` + `coder/websocket` (ISC؛ وصفته الخطة بأنه
-  minimal/idiomatic ونشط الصيانة).
-- التخزين عند المايسترو: SQLite عبر `modernc.org/sqlite` (Go خالص بلا
-  CGO، وضع WAL) للطابور والسجل وآثار التعاون — فيبقى الملف التنفيذي
-  ثابتًا وقابلًا للنقل كما هو.
-- صيغ وتوقيع وسجلات من المكتبة القياسية: `encoding/json` للمغلّفات،
-  `crypto/ed25519` لتوقيع الرسائل، `log/slog` للسجلات.
-- SDK الرسمي لـMCP بلغة Go محصور داخل وحدة MCP وحدها (Task 12)؛ القلب
-  بلا أي تبعية MCP، لأن MCP واجهة للوكيل الصاحي لا وسيلة تنبيه.
-- **لا إطار ويب، لا ORM، لا وسيط رسائل خارجي** (انظر ADR-0001 لرفض NATS).
+- **Go 1.26** for the whole core, standard-library-first.
+- **One static binary per role**: `maestro` for the host service and
+  `client` for the member client; installation is copying one file, with no
+  runtime environment and no system dependencies.
+- Persistent connection: `net/http` + `coder/websocket` (ISC; described by
+  the plan as minimal/idiomatic and actively maintained).
+- Storage at the maestro: SQLite via `modernc.org/sqlite` (pure Go, no CGO,
+  WAL mode) for the queue, log, and collaboration traces — so the binary
+  stays static and portable as-is.
+- Formats, signing, and logging from the standard library: `encoding/json`
+  for envelopes, `crypto/ed25519` for message signing, `log/slog` for logs.
+- The official Go MCP SDK is confined to the MCP module alone (Task 12); the
+  core has no MCP dependency, because MCP is an interface for an awake
+  agent, not a notification mechanism.
+- **No web framework, no ORM, no external message broker** (see ADR-0001 for
+  rejecting NATS).
 
-على جهاز التطوير الحالي الأدوات عند `~/go/bin/go` (go1.26.0) وليست على
-PATH؛ أوامر البناء والاختبار في README تستخدم هذا المسار صراحة.
+On the current development machine the toolchain is at `~/go/bin/go`
+(go1.26.0) and not on PATH; the build and test commands in the README use
+that path explicitly.
 
-## البدائل التي دُرست
+## Alternatives considered
 
-الخطة تطلب توثيق الاختيار مقابل Rust وElixir وNode وPython. التقييم
-التالي بمعايير المالك (الخفة والسرعة والاعتمادية لخدمة اتصال دائم
-تُثبَّت عند عدة حسابات)، وهو تقييم ملاءمة لا قياس أداء:
+The plan requires documenting the choice against Rust, Elixir, Node, and
+Python. The following assessment uses the owner's criteria (lightness, speed,
+and dependability for a persistent-connection service installed on several
+accounts) and is a fit assessment, not a performance measurement:
 
-- **Rust:** أداء وأمان ذاكرة ممتازان، لكن كلفة تطوير وصيانة أعلى بكثير
-  لقلب بنية تحتية لا يحتاج هذا المستوى؛ الثقل في غير محله ما دام الجسر
-  لا يحلّل محتوى.
-- **Elixir:** نموذج عملياته مناسب نظريًا للاتصالات الدائمة، لكنه بيئة
-  تشغيل إضافية عند كل حساب وخبرة أقل توفرًا في فريق التنفيذ، مقابل مكسب
-  لا تحتاجه خدمة بهذا الحجم.
-- **Node/TypeScript:** سريع التطوير، لكن خدمة دائمة بتبعيات npm وبيئة
-  تشغيل عند كل عضو أثقل تثبيتًا وتشغيلًا من ملف تنفيذي ثابت واحد،
-  والاعتمادية طويلة العمر هي المعيار الحاسم هنا.
-- **Python:** ممتاز للسكربتات، لكنه الأثقل في التثبيت عند حسابات متعددة
-  (بيئة وحزم) والأقل ملاءمة لخدمة اتصال دائم واحدة ثابتة بلا تبعيات.
+- **Rust:** excellent performance and memory safety, but far higher
+  development and maintenance cost for an infrastructure core that does not
+  need that level; the weight is misplaced as long as the bridge does not
+  analyze content.
+- **Elixir:** its process model suits persistent connections in theory, but
+  it is an extra runtime environment on every account with less available
+  expertise in the implementation team, for a gain a service of this size
+  does not need.
+- **Node/TypeScript:** fast to develop, but a persistent service with npm
+  dependencies and a runtime environment at every member is heavier to
+  install and run than one static binary, and long-lived dependability is
+  the decisive criterion here.
+- **Python:** excellent for scripts, but the heaviest to install across
+  multiple accounts (environment and packages) and the least fit for one
+  static, dependency-free persistent-connection service.
 
-## النتائج
+## Consequences
 
-- تثبيت العضو الجديد نسخ ملف تنفيذي واحد + المهارة الموحدة؛ برومبت
-  التثبيت الثابت يبقى قصيرًا وقابلًا للإصلاح بإعادة اللصق.
-- القلب صغير السطح: مكتبة قياسية + تبعيتان مقصودتان (websocket وSQLite)
-  + SDK الـMCP معزولًا في وحدته. كل تبعية جديدة تمر ببحث GitHub أولًا
-  (نجوم، صيانة، ترخيص) قبل إضافتها.
-- **شرط إعادة النظر الوحيد:** إن اضطر الجسر نفسه يومًا أن يحلّل أو يقطّر
-  الذاكرة بدل نقل الخلاصات فقط، يُعاد فتح قرار اللغة؛ ما دام الحدّ قائمًا
-  (بنية تحتية تنقل وترتّب وتسجّل وتحرس، والذكاء عند حسابات Muse) فالقرار
-  نهائي ولا يُعاد طرحه مع كل مهمة.
+- Installing a new member is copying one binary plus the unified skill; the
+  fixed install prompt stays short and repairable by re-pasting.
+- The core has a small surface: standard library + two deliberate
+  dependencies (websocket and SQLite) + the MCP SDK isolated in its module.
+  Every new dependency passes GitHub research first (stars, maintenance,
+  license) before being added.
+- **The single condition for revisiting:** if the bridge itself one day has
+  to analyze or distill memory instead of only transporting insights, the
+  language decision is reopened; as long as the boundary holds
+  (infrastructure transports, orders, records, and guards, and the
+  intelligence lives in the Muse accounts), the decision is final and is not
+  re-raised with every task.
