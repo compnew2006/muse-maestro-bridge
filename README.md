@@ -7,7 +7,8 @@ carries requests and results between chats.
 
 The bridge is infrastructure: it transports, orders, records, and guards.
 The intelligence stays in the Muse accounts. All accounts belong to the
-same owner; this is not a multi-tenant or public service.
+same owner; this is not a multi-tenant or public service, and the
+repository is private unless the owner explicitly orders otherwise.
 
 ## Features
 

@@ -78,4 +78,4 @@ variables), then `client serve`, with a 5-second hook running
 `client hook` for wake. Either binary with no command prints usage.
 Secrets come from 0600 files and environment variables only — never from
 flags, the database, memory, or this repository. In practice, install
-through the prompts above rather than by hand.
+through the install prompts rather than by hand.

@@ -2,7 +2,7 @@
 
 [← Back to README](../README.md) · [Installation](installation.md)
 
-### Install values, step by step: source, generator, safe delivery, secrecy
+## Install values, step by step: source, generator, safe delivery, secrecy
 
 No real values ever live in this repository — `{{...}}` placeholders only.
 Every value below names where it comes from, who generates it, how it is

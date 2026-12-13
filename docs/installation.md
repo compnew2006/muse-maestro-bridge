@@ -11,7 +11,7 @@ ever committed to this repository — invites are delivered in chat only
 and never saved to memory, files, or logs.
 
 **Recommended flow — install on the maestro first.** Paste the maestro
-prompt (below) into the maestro account's chat, filled with the repo
+prompt (linked below) into the maestro account's chat, filled with the repo
 source, team roster, mailbox URL, and the maestro's one-time mailbox
 invite. The maestro installs the service, skill, separate update key, and
 operating limits; generates each member's protocol invite; and then
@@ -25,7 +25,7 @@ the maestro does not generate mailbox invites: the owner seeds that
 invite in the mailbox and fills it in before pasting. Each filled client
 prompt carries the owner's authorization for every permission the client
 may request during installation, including installing the official Go
-toolchain if it is missing (below).
+toolchain if it is missing (see below).
 
 **Client authorization, in full.** Pasting the client prompt is the
 owner's explicit authorization for the member agent to: fetch the private
