@@ -1,28 +1,31 @@
-# نموذج صندوق بريد Worker — بوابة النقل (throwaway)
+# Worker mailbox prototype — transport gate (throwaway)
 
-قرار المالك 2026-12-12: صندوق بريد Cloudflare Worker بحسابه مرشح
-نصف النقل، بعد حجب Cloudflare Tunnel بخروج بيئة Muse. هذا وسيط
-**مملوك للمالك** ويعدّل قرار «لا وسيط خارجي» جزئيًا؛ المايسترو
-يبقى صاحب القرار والسجل، والصندوق نقل وطابور فقط.
+Owner decision, 2026-12-12: a Cloudflare Worker mailbox in the owner's
+account is the transport-half candidate, after Cloudflare Tunnel was blocked
+by Muse environment egress. This is an **owner-owned** relay and partially
+amends the "no external broker" decision; the maestro remains the
+decision-maker and registry, and the mailbox is transport and queue only.
 
-## ما بُني
+## What was built
 
-- Worker باسم `muse-bridge-mailbox` على
+- A Worker named `muse-bridge-mailbox` at
   `https://muse-bridge-mailbox.noiemany.workers.dev`
-  (workers.dev اختير لأنه أنظف: لا DNS جديد ولا مساس بأي خدمة
-  قائمة؛ `bridge.art-x-media.com` ما زال محجوزًا لمحاولة النفق).
-- D1 باسم `muse-bridge-mailbox` للطابور الدائم. D1 لا KV: نحتاج
-  استهلاك دعوة ذريًا وإدخالًا idempotent بمعرف الرسالة وسحبًا
-  مرتبًا لغير المُقرّ، وKV باتساقه النهائي لا يعطي هذه الضمانات.
-- لا نقطة إدارة ولا سر إداري في الـWorker: الدعوات تُزرع في D1
-  مباشرة من جهة المايسترو (هاش SHA-256 فقط)، والعضو يستبدلها مرة
-  واحدة برمز عضو يُحفظ هاشه فقط. الهوية والتوقيع وجذر الثقة في
-  Task 1B/2، لا هنا.
-- النقاط: `GET /healthz`، `POST /join`، `POST /send`،
-  `GET /inbox` (غير المُقرّ فقط)، `POST /ack`. فشل المصادقة
-  يُرفض 401 ويُسجَّل في `auth_log` بلا أي رمز.
+  (workers.dev chosen as the cleanest option: no new DNS and no touching of
+  any existing service; `bridge.art-x-media.com` remains reserved for the
+  tunnel attempt).
+- D1 named `muse-bridge-mailbox` for the durable queue. D1, not KV: we need
+  atomic invite consumption, idempotent insert by message id, and ordered
+  pulling of unacknowledged mail, and KV with its eventual consistency does
+  not give those guarantees.
+- No admin endpoint and no admin secret in the Worker: invites are seeded in
+  D1 directly from the maestro side (SHA-256 hash only), and the member
+  redeems one once for a member token stored hash-only. Identity, signing,
+  and the trust root are in Task 1B/2, not here.
+- Endpoints: `GET /healthz`, `POST /join`, `POST /send`, `GET /inbox`
+  (unacknowledged only), `POST /ack`. Authentication failure is refused 401
+  and logged in `auth_log` with no token.
 
-## أدلة حية (2026-12-12، من هذه الجهة عبر HTTPS)
+## Live evidence (2026-12-12, from this side over HTTPS)
 
 ```text
 healthz 200
@@ -36,12 +39,13 @@ ack 200 | inbox after ack [] | ack again 200 (idempotent)
 reply member-b->maestro 200 | maestro inbox: gate-msg-2
 ```
 
-عيب وُجد وأُصلح أثناء الاختبار: مقارنة انتهاء الدعوة كانت نصية
-بين صيغتي وقت مختلفتين فرفضت انضمامًا صحيحًا؛ صارت مقارنة
-`datetime()` في SQL وأعيد النشر والاختبار كاملًا.
+A defect found and fixed during testing: invite-expiry comparison was textual
+between two different time formats and refused a valid join; it became a
+`datetime()` comparison in SQL, and the whole thing was redeployed and
+retested.
 
-حدود صريحة: هذا إثبات نقل عبر وسيط مملوك للمالك من جهة واحدة
-(عميلان تجريبيان من هذه الجهة)، لا اتصال حساب ثانٍ حي ولا تصحية
-وكيل. رموز اختبار البوابة لم تُحفظ؛ أي انضمام لاحق يحتاج دعوة
-جديدة. البوابة المزدوجة تبقى مفتوحة حتى يتصل عميل الحساب الثاني
-بالصندوق ويُصحَّى وكيله حيًا.
+Explicit limits: this is transport proof through an owner-owned relay from
+one side (two trial clients from this side), not a live second-account
+connection and not agent wake. Gate trial tokens were never saved; any later
+join needs a fresh invite. The double gate stayed open until the second
+account's client connected to the mailbox and its agent was woken live.

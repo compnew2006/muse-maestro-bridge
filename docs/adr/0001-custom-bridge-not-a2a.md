@@ -1,70 +1,81 @@
-# ADR-0001: جسر خفيف مصمم للفريق، لا A2A ولا NATS كأساس
+# ADR-0001: A light bridge designed for the team — not A2A or NATS as the base
 
-- الحالة: معتمد (قرار مالك، 2026-12-12)
-- المصدر: مستند التصميم، قسم «طرق البناء التي دُرست» وقرارات المالك 13؛
-  خطة التنفيذ، قسم Architecture.
+- Status: approved (owner decision, 2026-12-12)
+- Source: the design document, "Build approaches considered" and owner
+  decision 13; the implementation plan, Architecture section.
 
-## السياق
+## Context
 
-المالك عنده عدة حسابات Muse، كل حساب بذاكرته وسياقه وجهازه، وهو اليوم
-الوسيط اليدوي بينهم. المطلوب جسر تنسيق دائم: مايسترو مضيف يدير الشغل،
-عاملان ينفذان، مراجعان يراجعان، والمالك يتدخل مباشرة مع أي عضو في أي
-وقت، لمهام عامة متنوعة لا للبرمجة فقط. كل الحسابات حسابات المالك نفسه.
+The owner has several Muse accounts, each with its own memory, context, and
+machine, and is today the manual relay between them. What is needed is a
+durable coordination bridge: a host maestro managing the work, two workers
+executing, two reviewers reviewing, and the owner intervening directly with
+any member at any time, for varied general tasks, not programming only. All
+accounts belong to the same owner.
 
-حقائق مؤكدة من التصميم:
+Confirmed facts from the design:
 
-- [مؤكد] Muse لا يدعم A2A دعمًا أصيلًا مدمجًا (لا إعداد ولا Agent Card
-  ولا نقطة A2A في المنتج).
-- [مؤكد] Muse يدعم MCP عبر مسار الموصل المخصص، لكن MCP طلب من الوكيل
-  لأداة، فلا يصحّي وحده وكيلًا نائمًا عند وصول مهمة؛ فهو واجهة تعامل
-  للوكيل الصاحي، لا وسيلة تنبيه.
-- كل حساب له جهاز Linux دائم، فيمكن تثبيت خدمة مضيفة عند المايسترو وعميل
-  دائم عند كل عضو.
+- [Confirmed] Muse has no native built-in A2A support (no setting, no Agent
+  Card, no A2A endpoint in the product).
+- [Confirmed] Muse supports MCP through the custom-connector path, but MCP
+  is a request from the agent to a tool, so it does not by itself wake a
+  sleeping agent when a task arrives; it is an interaction interface for an
+  awake agent, not a notification mechanism.
+- Every account has a durable Linux machine, so a host service can be
+  installed at the maestro and a persistent client at each member.
 
-بحث GitHub قبل الاقتراح (2026-12-12، كما في التصميم):
+GitHub research before proposing (2026-12-12, as in the design):
 
-- `a2aproject/A2A`: بروتوكول Agent2Agent الرسمي، ~26.9 ألف نجمة،
-  Apache-2.0، وSDKs نشطة منها Go (~527 نجمة).
-- `nats-io/nats-server`: خادم رسائل، ~21.4 ألف نجمة، Apache-2.0.
-- بحث لاحق في نفس اليوم عن مشروعات مشابهة لتصميمنا لم يجد مشروعًا مطابقًا؛
-  أقرب ما وُجد مشروعات صغيرة جدًا (أكبرها ★8)، تصلح لاستعارة أفكار محددة
-  (wake hook، سجل مهام، بوابة أمان) من مشروعات MIT بعد فحص كودها، ولا
-  يوجد جاهز يغني عن البناء.
+- `a2aproject/A2A`: the official Agent2Agent protocol, ~26.9k stars,
+  Apache-2.0, with active SDKs including Go (~527 stars).
+- `nats-io/nats-server`: a messaging server, ~21.4k stars, Apache-2.0.
+- A later search the same day for projects similar to our design found no
+  matching project; the closest were very small projects (largest ★8),
+  suitable for borrowing specific ideas (wake hook, task log, security
+  gate) from MIT projects after inspecting their code, with nothing ready
+  that removes the need to build.
 
-## القرار
+## Decision
 
-نبني **جسرًا خفيفًا مصممًا لهذا الفريق بالكامل**: خدمة عند المايسترو
-باتصال دائم وطابور دائم وسجل تدقيق وآثار تعاون، وعميل دائم عند كل عضو،
-ومهارة موحدة فوقهما. نستعير أفكار A2A في شكل الرسائل ودورة حياة المهمة
-(بطاقة وكيل، حالات مهمة) حتى لا يُغلق باب التوافق لاحقًا، من غير اعتماد
-على البروتوكول نفسه.
+We build a **light bridge designed entirely for this team**: a service at
+the maestro with a persistent connection, durable queue, audit log, and
+collaboration traces; a persistent client at each member; and a unified
+skill above both. We borrow A2A ideas in message shape and task lifecycle
+(agent card, task states) so the door to later compatibility stays open,
+without depending on the protocol itself.
 
-الجسر بنية تحتية فقط: ينقل ويرتّب ويسجّل ويحرس. الذكاء — فهم المهمة
-وتنفيذها ومراجعتها والإجابة عن الذاكرة — عند حسابات Muse نفسها.
+The bridge is infrastructure only: it transports, orders, records, and
+guards. The intelligence — understanding a task, executing it, reviewing
+it, and answering memory questions — lives in the Muse accounts themselves.
 
-## البدائل المرفوضة
+## Rejected alternatives
 
-1. **مبني على A2A:** بروتوكول معياري جاهز لتعريف الوكيل والمهام والرسائل،
-   لكنه غير مصمم لفرقة بأدوار ومراجعين وسؤال ذاكرة وتدخل مالك، فنضيف
-   طبقتنا فوقه بتعقيد زائد. وبما أن Muse لا يدعمه أصلًا، سنبني طبقة
-   التصحية والعميل الدائم بأنفسنا على أي حال؛ فلا مكسب يقابل التعقيد.
-2. **NATS عند المايسترو:** توصيل وطوابير مجرّبة للتنبيه الفوري، لكنه خادم
-   إضافي يديره المايسترو، ولسه نحتاج فوقه نموذج المهام والأدوار والمراجعة
-   والمهارة. وسيط خارجي لا يحل مشكلتنا الصعبة (التصحية) ويضيف تشغيلًا.
-3. **البدء من مشروع قائم مشابه:** رفضه المالك 2026-12-12 مساءً بعد عرض
-   البدائل؛ نبني خفيفًا من الصفر ونستعير أفكارًا فقط، لا نبدأ من أي مشروع
-   قائم كقاعدة.
+1. **Built on A2A:** a ready standard protocol for defining agents, tasks,
+   and messages, but not designed for an ensemble with roles, reviewers,
+   memory asks, and owner intervention, so we would add our layer on top of
+   it with extra complexity. And since Muse does not support it natively,
+   we would build the wake layer and persistent client ourselves anyway; no
+   gain offsets the complexity.
+2. **NATS at the maestro:** proven delivery and queues for instant
+   notification, but an extra server for the maestro to run, and we would
+   still need the task/role/review/skill model above it. An external broker
+   does not solve our hard problem (wake) and adds operations.
+3. **Starting from an existing similar project:** rejected by the owner on
+   the evening of 2026-12-12 after the alternatives were presented; we build
+   light from scratch and borrow ideas only, starting from no existing
+   project as a base.
 
-## النتائج
+## Consequences
 
-- تحكم كامل في الأدوار والمراجعة وسؤال الذاكرة وتدخل المالك، بصيغ مصممة
-  للفريق لا مكيّفة من بروتوكول عام.
-- الثمن: بناء الأساس (اتصال دائم، طابور، سجل، توقيع رسائل) بأنفسنا
-  وصيانته.
-- لا توافق رسمي مع A2A في النسخة الأولى (لا-هدف صريح في التصميم)؛ شكل
-  الرسائل المستعار يبقي الباب مفتوحًا من غير التزام.
-- المايسترو نقطة فشل واحدة للتنسيق الجديد: مقبولة في النسخة الأولى بقرار
-  الاستضافة عند القائد، وتُخفَّف بالطابور والسجل الدائمين والنسخ الاحتياطي
-  المجرّب الاستعادة (Task 3).
-- أي قدرة ناقصة أثناء البناء تُبحث في GitHub أولًا (نجوم، آخر تحديث،
-  ترخيص — MIT مفضل وAGPL يُعلَّم) قبل كتابتها من الصفر.
+- Full control over roles, review, memory asks, and owner intervention, in
+  shapes designed for the team rather than adapted from a general protocol.
+- The price: building the foundation (persistent connection, queue, log,
+  message signing) ourselves and maintaining it.
+- No official A2A compatibility in v1 (an explicit non-goal in the design);
+  the borrowed message shape keeps the door open with no commitment.
+- The maestro is a single point of failure for new coordination: accepted in
+  v1 by the host-at-the-leader decision, and mitigated by the durable queue
+  and log and a restore-tested backup (Task 3).
+- Any missing capability during the build is researched on GitHub first
+  (stars, last update, license — MIT preferred, AGPL flagged) before being
+  written from scratch.

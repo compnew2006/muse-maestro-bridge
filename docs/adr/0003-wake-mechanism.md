@@ -1,57 +1,67 @@
-# ADR-0003: آلية التصحية — hook يفحص طابورًا دائمًا (البوابة أُغلقت حيًا 2026-12-12)
+# ADR-0003: Wake mechanism — a hook polling a durable queue (gate closed live 2026-12-12)
 
-- الحالة: **مقبول ومثبت حيًا (2026-12-12)** — نصف التصحية من البوابة
-  المزدوجة أُغلق بتجربة حية على الحساب الثاني (member-b) بلا تدخل
-  المالك أثناء القياس.
-- المصدر: خطة التنفيذ Task 1 (البوابة المزدوجة)، التصميم قسم «قيود
-  وحقائق مؤكدة» و«بوابة الإثبات الأولى»، و`prototype/wake/NOTES.md`.
+- Status: **accepted and proven live (2026-12-12)** — the wake half of the
+  double gate closed in a live experiment on the second account (member-b)
+  with no owner intervention during measurement.
+- Source: implementation plan Task 1 (the double gate), the design's
+  "Constraints and confirmed facts" and "First proof gate", and
+  `prototype/wake/NOTES.md`.
 
-## السياق
+## Context
 
-المشروع كله واقف على قدرة واحدة غير مؤكدة: عميل دائم على حساب عضو
-يصحّي وكيل Muse على حسابه فورًا عند وصول رسالة، والمالك نائم، بلا
-تدخله (قرارا المالك 8 و15). MCP لا يصحّي (طلب من وكيل صاحٍ لأداة)،
-ولا A2A أصيل في Muse. السابقة الأقرب، usedhonda/muse-agent-bridge
-(MIT)، تستخدم wake hook بفحص كل 5 ثوانٍ — لكن بفحص كودها ووثائقها
-تبين أنها **لا توفر الـhook**: تطلب تسجيله في runtime موجود وتفترضه
-افتراضًا، واختباراتها offline لا تثبت قبولًا حيًا (التفصيل والنسب في
-NOTES.md؛ لم يُنسخ كود).
+The whole project rests on one unconfirmed capability: a persistent client
+on a member account waking that account's Muse immediately when a message
+arrives, while the owner is asleep, with no owner intervention (owner
+decisions 8 and 15). MCP does not wake (a request from an awake agent to a
+tool), and Muse has no native A2A. The closest precedent,
+usedhonda/muse-agent-bridge (MIT), uses a wake hook polling every 5 seconds
+— but inspecting its code and docs shows it **does not provide the hook**:
+it asks for the hook to be registered in an existing runtime and assumes it,
+and its offline tests do not prove live acceptance (detail and attribution
+in NOTES.md; no code was copied).
 
-## الحكم المحلي
+## Local ruling
 
-**المرشح الأول لآلية التصحية: Muse hook رسمي يفحص طابورًا محليًا
-دائمًا كل 5 ثوانٍ، فيوقظ worker agent عند وجود رسالة غير مسلّمة.**
-العميل الدائم (خدمة systemd على الـguest) مسؤوليته الاستقبال وكتابة
-الطابور فقط؛ التصحية مسؤولية الـhook؛ التنفيذ دور الوكيل المستيقظ.
-فصل ثلاثي على درس السابقة، بسطح موثق بدل سطح مفترض.
+**First candidate for the wake mechanism: an official Muse hook polling a
+durable local queue every 5 seconds, waking a worker agent when an
+undelivered message exists.** The persistent client (a systemd service on
+the guest) is responsible only for receiving and writing the queue; wake is
+the hook's responsibility; execution is the woken agent's turn. A three-way
+split on the precedent's lesson, with a documented surface instead of an
+assumed one.
 
-أدلة الترشيح:
+Candidate evidence:
 
-- [مؤكد — وثائق محلية ووصف أداة hooks] الـhook سكربت فحص خفيف ينتهي
-  بـ`silent` أو `wake`، وعند `wake` ينطلق worker agent بتعليمة مسجلة
-  وحمولة الحدث؛ الحد الأدنى لفاصل الفحص 5 ثوانٍ — وهو فاصل السابقة
-  نفسه؛ السكربت يفحص بيانات محلية بلا أسرار ولا بيانات اعتماد
-  موصلات، فيناسبه فحص ملف طابور على القرص؛ hooks جديدة تبدأ معطلة
-  وتُختبر dry-run قبل التفعيل.
-- [مؤكد — وثائق محلية] البدائل أضعف: cron بفاصل دقائق وتوقيت loose
-  (يصلح شبكة أمان لا تصحية فورية)؛ لا سطح موثق لحقن side-chat من
-  عملية خارجية؛ مراقبة البريد تمر عبر cron/hook فترث بطأهما؛ خدمة
-  systemd تستقبل ولا تصحّي؛ Feed بجدول نظامي لا حدثي. (جدول البدائل
-  الكامل بعلامات [مؤكد]/[مرجح]/[تخمين] في NOTES.md.)
-- [مرجح] زمن التصحية = انتظار فحص 0–5 ثوانٍ + زمن بدء الوكيل وقراءته
-  الرسالة. الثاني غير مقاس إطلاقًا، فلا يُوعد برقم.
+- [Confirmed — local docs and the hooks tool description] The hook is a
+  light polling script ending in `silent` or `wake`; on `wake` a worker
+  agent starts with a registered instruction and the event payload; the
+  minimum poll interval is 5 seconds — the precedent's own interval; the
+  script polls local data with no secrets and no connector credentials, so
+  polling a queue file on disk suits it; new hooks start disabled and are
+  dry-run tested before enabling.
+- [Confirmed — local docs] The alternatives are weaker: cron at minute
+  intervals with loose timing (fit as a safety net, not instant wake); no
+  documented surface for injecting a side-chat from an external process;
+  email watching passes through cron/hook and inherits their slowness; a
+  systemd service receives and does not wake; Feed runs on a system schedule,
+  not events. (The full alternatives table with
+  [confirmed]/[likely]/[guess] marks is in NOTES.md.)
+- [Likely] Wake latency = 0–5 seconds of poll wait + the agent's start and
+  message-read time. The second part was entirely unmeasured, so no number
+  was promised.
 
-## ما ثبت محليًا (نموذج throwaway، حساب واحد)
+## What was proven locally (throwaway prototype, one account)
 
-النموذج في `prototype/wake/` (Go stdlib فقط): خادم محلي يقبل رسالة
-برمز لمرة واحدة ويكتبها في طابور دائم على القرص، ومراقب يلتقطها
-ويكتب إيصالًا مرئيًا بزمن الإرسال→الإيصال، مع idempotency بمعرف
-الرسالة. المراقب **بديل قياس** عن الـhook، لا الـhook نفسه.
+The prototype in `prototype/wake/` (Go standard library only): a local
+server accepting a message with a one-time token and writing it to a durable
+on-disk queue, and a watcher picking it up and writing a visible receipt
+with send→receipt time, idempotent by message id. The watcher is a
+**measurement substitute** for the hook, not the hook itself.
 
-أوامر التحقق ومخرجاتها (2026-12-12، على هذا الحساب):
+Verification commands and output (2026-12-12, on this account):
 
 ```text
-$ ~/go/bin/go test ./... -v   (مختصر)
+$ ~/go/bin/go test ./... -v   (abridged)
 === RUN   TestWrongTokenRejectedAndDoesNotConsume
 --- PASS
 === RUN   TestOneTimeTokenConsumedAfterFirstSuccess
@@ -65,8 +75,8 @@ $ ~/go/bin/go test ./... -v   (مختصر)
 ok  muse-maestro-bridge/prototype/wake
 ```
 
-تجربة حية محلية (حالة تحت /tmp، حُذفت بعدها مع سجلاتها؛ الرمز لم
-يُحفظ في أي ملف بالمستودع):
+Local live experiment (state under /tmp, deleted afterwards with its logs;
+the token was never saved in any repository file):
 
 ```text
 healthz: ok
@@ -80,65 +90,72 @@ healthz: ok
 -- live poll (200ms):      latency_ms: 96.84   (send → receipt, watcher running)
 ```
 
-أي ثبت محليًا: طابور دائم لا يضيع بموت الخادم قبل التسليم، تسليم
-بعد عودة المراقب، لا تكرار عبر إعادة التشغيل ولا عبر إعادة إرسال
-نفس المعرف، ومصادقة تجريبية برمز لمرة واحدة. أزمنة الإيصال هذه
-أزمنة عملية Go محلية بفحص 200ms — **ليست** زمن تصحية وكيل، والفحص
-الحقيقي بالـhook لا أسرع من 5 ثوانٍ.
+That is, proven locally: a durable queue that does not lose a message when
+the server dies before delivery, delivery after the watcher returns, no
+duplication across restart or resending the same id, and trial authentication
+with a one-time token. These receipt times are local Go-process times at a
+200ms poll — **not** agent wake times, and the real hook poll is no faster
+than 5 seconds.
 
-## ما لم يُثبت بعد — نقطة التوقف الصريحة
+## What was not yet proven — the explicit stopping point
 
-**لم تُصحَّ أي وكيل Muse حيًا في هذا العمل، ولا يُدَّعى ذلك.** لم
-يُنشأ hook ولا cron ولا خدمة دائمة على الحساب. البوابة تبقى مفتوحة
-حتى تُنفذ على الحساب الثاني عند تسليمه، بالخطوات التالية بالضبط:
+**No Muse was woken live in this work, and that was never claimed.** No
+hook, cron, or persistent service was created on the account. The gate stayed
+open until it was executed on the second account when delivered, in exactly
+these steps:
 
-1. تثبيت العميل التجريبي على الحساب الثاني: خدمة تستقبل رسالة
-   وتكتبها في طابور محلي دائم (أو كتابة يدوية أولى للطابور لعزل
-   متغير التصحية وحده).
-2. إنشاء hook بفاصل 5 ثوانٍ يفحص الطابور (dry-run أولًا، ثم تفعيل
-   بموافقة المالك)، تعليمته: اقرأ الرسالة غير المسلّمة، اكتب إيصالًا
-   مرئيًا بزمن الاستيقاظ، وردّ على سؤال ذاكرة تجريبي برد منظم
-   (إجابة + مصدر + تاريخ + ثقة).
-3. إرسال رسالة والمالك غير متدخل؛ قياس: زمن الإرسال→بدء الدور،
-   زمن الإرسال→الإيصال، وهل اكتمل الدور دون أي لمسة بشرية.
-4. حالات فشل مقصودة: رسالة أثناء غياب العميل/إعادة تشغيله (تبقى
-   في الطابور وتُسلَّم بعد العودة بلا تكرار)، ورسالتان متتاليتان،
-   ورسالة من مصدر غير موثّق (تُرفض وتُسجَّل ولا توقظ تنفيذًا).
-5. تسجيل النتائج هنا وتحديث الحالة: نجاح = إغلاق نصف التصحية من
-   البوابة؛ فشل = إيقاف وإعادة تصميم التنبيه قبل أي بناء آخر، كما
-   تقضي الخطة.
+1. Install the trial client on the second account: a service receiving a
+   message and writing it to a durable local queue (or a first manual queue
+   write, to isolate the wake variable alone).
+2. Create a hook at a 5-second interval polling the queue (dry-run first,
+   then enable with owner approval), instructed to: read the undelivered
+   message, write a visible receipt with the wake time, and reply to a trial
+   memory question with a structured reply (answer + source + date +
+   confidence).
+3. Send a message with the owner not intervening; measure send→turn-start
+   time, send→receipt time, and whether the turn completed with no human
+   touch.
+4. Deliberate failure cases: a message during client absence/restart (stays
+   in the queue and is delivered after return with no duplication), two
+   consecutive messages, and a message from an unauthenticated source
+   (refused, logged, and waking no execution).
+5. Record the results here and update the status: success = closing the wake
+   half of the gate; failure = stop and redesign notification before any
+   other build, as the plan requires.
 
-حتى تتم الخطوات الخمس، أي كلام عن «تصحية فورية مثبتة» ممنوع في
-وثائق المشروع وتقاريره.
+Until those five steps were done, any talk of "proven instant wake" was
+forbidden in project documents and reports.
 
+## Live closure (2026-12-12, member-b account)
 
-## الإغلاق الحي (2026-12-12، حساب member-b)
+With the owner's explicit approval, member-b enabled a persistent client
+pulling the mailbox every 5 seconds into a durable local queue, and an
+official hook at a 5-second poll interval polling the queue. Live wake
+measurement (all times Cairo):
 
-بموافقة المالك الصريحة فعّل member-b عميلًا دائمًا يسحب صندوق البريد
-كل 5 ثوانٍ إلى طابور محلي دائم، وhook رسميًا بفاصل فحص 5 ثوانٍ
-يفحص الطابور. قياس التصحية الحي (كل الأزمنة بتوقيت القاهرة):
+- `gate-wake-1` was created at the server 23:27:40.003, entered member-b's
+  local queue 23:27:44.295, and the woken agent's turn started 23:27:55.470
+  — **15.467 seconds from creation to turn start**.
+- The reply was prepared 23:28:21.326, discovered at the maestro
+  23:28:33.153, and acknowledged.
+- `gate-wake-2` was handled in the same wake turn, and its reply arrived and
+  was acknowledged — two consecutive messages with no loss and no duplication.
+- Before that, the memory question `gate-memory-1` proved the full path:
+  pull, durable queue write, safe acknowledgement, and a structured reply
+  (`gate-memory-1-reply`: answer/source/date/confidence, no raw records)
+  that reached the maestro and was acknowledged.
 
-- `gate-wake-1` أُنشئت عند الخادم 23:27:40.003، ودخلت طابور
-  member-b المحلي 23:27:44.295، وبدأ دور الوكيل المُصحّى
-  23:27:55.470 — أي **15.467 ثانية من الإنشاء حتى بدء الدور**.
-- الرد جُهّز 23:28:21.326، واكتُشف عند المايسترو 23:28:33.153
-  وأُقرّ.
-- `gate-wake-2` عولجت في نفس دور التصحية، ووصل ردها وأُقرّ —
-  رسالتان متتاليتان بلا ضياع ولا تكرار.
-- قبلها أثبت سؤال الذاكرة `gate-memory-1` المسار الكامل: سحب،
-  كتابة طابور دائم، إقرار آمن، ورد منظم
-  (`gate-memory-1-reply`: إجابة/مصدر/تاريخ/ثقة، بلا سجلات خام)
-  وصل المايسترو وأُقرّ.
+Ruling: **the wake half is closed.** The approved mechanism: a persistent
+client writing a durable local queue before acknowledgement, and a
+5-second hook waking the agent.
 
-الحكم: **نصف التصحية مغلق**. الآلية المعتمدة: عميل دائم يكتب
-طابورًا محليًا دائمًا قبل الإقرار، وhook بفاصل 5 ثوانٍ يوقظ الوكيل.
+### Open durability note (from member-b)
 
-### ملاحظة متانة مفتوحة (من member-b)
-
-العميل الدائم عنده عملية خلفية لا خدمة systemd: خدمة systemd لا
-ترث بيئة بروكسي الخروج ذات بيانات الاعتماد، ففشلت سحباتها، ولا
-تُنسخ أسرار إلى وحدة أو ملف بيئة. العملية الخلفية لا تضمن البقاء
-بعد استبدال الجهاز الافتراضي، بينما الـhook والطابور الدائم
-يبقيان. متانة العميل عبر استبدال الـVM بند مفتوح لمهام العميل
-والتصليب (Task 4/13)، ولا يعيد فتح البوابة: ما أُثبت هو آلية
-التصحية نفسها.
+Its persistent client is a background process, not a systemd service: a
+systemd service does not inherit the credentialed egress-proxy environment,
+so its pulls failed, and secrets are never copied into a unit or environment
+file. The background process does not guarantee survival across VM
+replacement, while the hook and the durable queue remain. Client durability
+across VM replacement is an open item for the client and hardening tasks
+(Task 4/13) and does not reopen the gate: what was proven is the wake
+mechanism itself.

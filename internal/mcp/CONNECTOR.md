@@ -1,31 +1,33 @@
-# موصل MCP فوق الجسر (Task 12)
+# MCP connector over the bridge (Task 12)
 
-واجهة MCP اختيارية فوق الجسر لوكيل **مستيقظ**: يتعامل بها مع
-الجسر بأدوات بدل CLI. **MCP لا يصحّي أحدًا** — طلب من وكيل صاحٍ
-لأداة؛ التنبيه والتصحية مسؤولية العميل الدائم وhook الخمس
-ثوانٍ (ADR-0003). كل أداة تنتج نفس مغلّف المسار الأصلي بالضبط
-(ختم، سجل دورة حياة، بوابات مالك، عدم تكرار) ثم تقف؛ لا انتظار
-رد ولا مطالبة طابور.
+An optional MCP interface over the bridge for an **awake** agent: it
+interacts with the bridge through tools instead of the CLI. **MCP wakes
+nobody** — it is a request from an awake agent to a tool; notification and
+wake are the persistent client's and the 5-second hook's responsibility
+(ADR-0003). Every tool produces exactly the original path's envelope
+(sealing, lifecycle registry, owner gates, idempotency) and then stops; no
+waiting for a reply and no queue claiming.
 
-## الأدوات
+## Tools
 
-| الأداة | من | ماذا |
+| Tool | Who | What |
 | --- | --- | --- |
-| `send_task` | المايسترو فقط | إسناد مهمة لعضو مسمى أو طابور المتاحين؛ الحساس يقف عند بوابة المالك ولا يُرسل مغلّف قبل الموافقة |
-| `ask_memory` | المايسترو أو عضو | سؤال ذاكرة RoMem-lite لعضو (عند العضو: لقرين مثبّت فقط)؛ الرد يرجع عبر الجسر لاحقًا |
-| `submit_result` | عضو فقط | نتيجة منظمة للمايسترو |
-| `review_verdict` | عضو فقط | حكم مراجعة مستقل للمايسترو (لا مراجع لمراجع أبدًا) |
-| `team_status` | الكل بنطاقه | عند المايسترو: القائمة والمهام؛ عند العضو: نفسه وأقرانه المثبّتون وطابوره |
+| `send_task` | maestro only | Assign a task to a named member or the available queue; sensitive work stops at the owner gate and no envelope is sent before approval |
+| `ask_memory` | maestro or member | A RoMem-lite memory question to a member (at a member: to a pinned peer only); the reply returns over the bridge later |
+| `submit_result` | member only | A structured result to the maestro |
+| `review_verdict` | member only | An independent review verdict to the maestro (never reviewer-to-reviewer) |
+| `team_status` | everyone, host-scoped | At the maestro: roster and tasks; at a member: self, pinned peers, and queue |
 
-الهوية هي هوية المضيف فقط: لا حقل مرسِل في أي مخطط، فالانتحال
-مستحيل بنيويًا، والمايسترو لا يفبرك نتيجة أو حكم عضو، والعضو لا
-يُسند شغلًا. موافقة المالك ليست وسيط أداة أبدًا.
+Identity is the host's identity only: there is no sender field in any
+schema, so impersonation is structurally impossible, the maestro cannot
+fabricate a member's result or verdict, and a member cannot assign work.
+Owner approval is never a tool argument.
 
-## البناء والتشغيل
+## Build and run
 
-وحدة Go منفصلة (`internal/mcp/go.mod`) حتى تبقى تبعية SDK الرسمي
-(`github.com/modelcontextprotocol/go-sdk`) محصورة هنا ولا تدخل
-قلب الجسر (ADR-0004):
+A separate Go module (`internal/mcp/go.mod`) so the official SDK dependency
+(`github.com/modelcontextprotocol/go-sdk`) stays confined here and never
+enters the bridge core (ADR-0004):
 
 ```sh
 cd internal/mcp
@@ -33,16 +35,16 @@ cd internal/mcp
 ~/go/bin/go test ./...
 ```
 
-عند المايسترو (stdio محلي):
+At the maestro (local stdio):
 
 ```sh
 MAESTRO_DB=~/.muse-bridge/maestro.db \
 MAESTRO_IDENTITY=~/.muse-bridge/maestro-identity.json \
-MAESTRO_MAILBOX_URL=<relay> MAESTRO_MAILBOX_TOKEN=<من البيئة> \
+MAESTRO_MAILBOX_URL=<relay> MAESTRO_MAILBOX_TOKEN=<from environment> \
 ./bridge-mcp --role maestro
 ```
 
-عند عضو:
+At a member:
 
 ```sh
 CLIENT_DB=~/.muse-bridge/client.db \
@@ -50,28 +52,29 @@ CLIENT_IDENTITY=~/.muse-bridge/identity.json \
 ./bridge-mcp --role member
 ```
 
-HTTP (مسار موصل Muse المخصص بمفتاح API): رمز Bearer من
-`BRIDGE_MCP_TOKEN` فقط (32 بايت على الأقل، لا يمر بعلم أبدًا)،
-والربط loopback افتراضيًا (`127.0.0.1:8765`)؛ غير loopback
-يحتاج `--allow-remote` صريحًا وخلف وكيل/نفق موثوق:
+HTTP (the Muse custom-connector path with an API key): a Bearer token from
+`BRIDGE_MCP_TOKEN` only (at least 32 bytes, never passed by flag), loopback
+binding by default (`127.0.0.1:8765`); non-loopback requires an explicit
+`--allow-remote` behind a trusted proxy/tunnel:
 
 ```sh
-BRIDGE_MCP_TOKEN=<رمز طويل من البيئة> \
+BRIDGE_MCP_TOKEN=<redacted>
 ./bridge-mcp --role maestro --transport http
-# العميل الصغير على الجهاز: list-tools / call-tool على
-# http://127.0.0.1:8765 مع Authorization: Bearer <الرمز>
+# the small client on the machine: list-tools / call-tool against
+# http://127.0.0.1:8765 with Authorization: Bearer <token>
 ```
 
-بلا رمز أو برمز خطأ: `401` قبل أي أداة. stdio بلا رمز: حد
-العملية وملف الهوية 0600 هما البوابة.
+No token or a wrong token: `401` before any tool. Stdio with no token: the
+process boundary and the 0600 identity file are the gate.
 
-## حدود صريحة
+## Explicit limits
 
-- لا تصحية ولا انتظار: `ask_memory` لا يرجع بإجابة؛ الإجابة
-  مغلّف `memory.answer` يصل عبر الجسر ويصحّي العميل الدائم
-  وكيله كالمعتاد.
-- عملية MCP بجانب خدمة المايسترو/عميل العضو على نفس قاعدة
-  SQLite هي النمط القائم (CLI بجانب serve)؛ لا حلقة خدمة هنا.
-- إثبات `list-tools`/`call-tool` محلي ضد خدمة مايسترو حقيقية
-  وعميل عضو حقيقي في اختبارات هذه الوحدة؛ الإثبات الحي بين
-  حسابين يبقى مع فحص الحساب الثاني عند المالك.
+- No wake and no waiting: `ask_memory` does not return with an answer; the
+  answer is a `memory.answer` envelope arriving over the bridge and waking
+  the persistent client's agent as usual.
+- An MCP process beside the maestro service / member client on the same
+  SQLite database is the established pattern (CLI beside serve); there is no
+  service loop here.
+- `list-tools`/`call-tool` are proven locally against a real maestro service
+  and a real member client in this module's tests; live proof between two
+  accounts remains with the owner's second-account check.

@@ -1,124 +1,136 @@
-# NOTES — نموذج التصحية والنقل المحلي (Task 1، throwaway)
+# NOTES — local wake and transport prototype (Task 1, throwaway)
 
-> هذا النموذج **مهمل بوضوح**: يُرمى بعد حكم البوابة، ولا يتحول إلى كود
-> إنتاج. الكود الحقيقي يأتي في `internal/` بعد Task 1 و1B.
-> الحكم والأدلة في `docs/adr/0003-wake-mechanism.md` و
-> `docs/adr/0005-transport.md`. هنا الفكرة والبدائل وكيف تُشغَّل التجربة.
+> This prototype is **explicitly disposable**: thrown away after the gate
+> ruling, never turned into production code. The real code comes in
+> `internal/` after Task 1 and 1B. The ruling and evidence are in
+> `docs/adr/0003-wake-mechanism.md` and `docs/adr/0005-transport.md`. Here:
+> the idea, the alternatives, and how the experiment runs.
 >
-> **تنبيه صدق:** لم تُصحَّ أي وكيل Muse حي في هذا العمل المحلي، ولا
-> يُدَّعى ذلك. المراقب هنا بديل قياس (يكتب إيصالًا) عن آلية التصحية
-> المرشحة، لا الآلية نفسها.
+> **Honesty note:** no live Muse was woken in this local work, and that
+> was never claimed. The watcher here is a measurement substitute (it writes
+> a receipt) for the candidate wake mechanism, not the mechanism itself.
 
-## 1. سابقة usedhonda/muse-agent-bridge — ما هي فعلًا
+## 1. The usedhonda/muse-agent-bridge precedent — what it actually is
 
-المصدر: قراءة README و`docs/worker.md` و`docs/runtime-lifecycle.md`
-و`deploy/run-wake.sh` عبر `gh` بتاريخ 2026-12-12. المستودع MIT،
-8 نجوم، أُنشئ 2026-10-23، آخر دفع 2026-10-31 (بيانات `gh repo view`).
-**لم يُنسخ أي كود**؛ ما يلي وصف فكرة منسوب لصاحبه.
+Source: reading its README, `docs/worker.md`, `docs/runtime-lifecycle.md`,
+and `deploy/run-wake.sh` via `gh` on 2026-12-12. MIT repository, 8 stars,
+created 2026-10-23, last push 2026-10-31 (`gh repo view` data). **No code
+was copied**; what follows is an attributed description of the idea.
 
-- [مؤكد — من README] الجسر يستقبل Slack (Socket Mode) أو Telegram،
-  يرشّح الرسائل بإعدادات جمهور محلية، ويكتب المقبول في **طابور دائم
-  محلي**، ويعرّض CLI عامل (`bridge.worker`) يطالب بالدور ويرد.
-- [مؤكد — من README وworker.md] «wake hook (5-second poll) starts a
-  Muse turn» — لكن المستودع **لا يوفر الـhook نفسه**: يصرّح
-  «You must supply the model/runtime, its wake hook, and secure
-  credential injection» و«Register a wake hook in your existing
-  runtime… no faster than every five seconds». أي أن الـhook تسجيلٌ في
-  runtime موجود أصلًا عند صاحب الحساب يستدعي دوريًا
-  `python -m bridge.worker next --with-context` (أو `deploy/run-wake.sh`
-  الذي يمرر النداء نفسه)، فيرجع JSON إما `null` (لا شيء) أو حزمة
-  حدث، وعلى الـruntime أن يبدأ دور Muse واحدًا للحزمة غير الفارغة.
-- [مؤكد — من worker.md] `hookPollIntervalSec` في الإعداد **لا يجدول
-  شيئًا بنفسه**؛ الجدولة مسؤولية الـruntime. و`run-wake.sh` «does not
-  start a listener/model, install a scheduler, or mark any work
-  complete».
-- [مؤكد — من README] اختباراتهم offline بعقود محلية وردود منصة
-  مزيفة، و«do not establish live service… acceptance»؛ ولا يوجد عندهم
-  إثبات حي موثق لمرشح واحد على المنصتين.
-- [مؤكد — من runtime-lifecycle.md] هم أنفسهم يعدّون دورة حياة
-  المستمع/الفحص/التنفيذ ثلاث مسؤوليات منفصلة، وأن بقاء عملية ابن
-  بعد انتهاء فحص قصير غير مثبت، ولا يقدمون وصفة `nohup`/`setsid`
-  بديلة عن آلية دورة حياة مدعومة.
+- [Confirmed — from its README] The bridge receives Slack (Socket Mode) or
+  Telegram, filters messages by local audience configuration, writes accepted
+  ones to a **durable local queue**, and exposes a worker CLI
+  (`bridge.worker`) that claims the turn and replies.
+- [Confirmed — from its README and worker.md] "wake hook (5-second poll)
+  starts a Muse turn" — but the repository **does not provide the hook
+  itself**: it states "You must supply the model/runtime, its wake hook, and
+  secure credential injection" and "Register a wake hook in your existing
+  runtime… no faster than every five seconds". That is, the hook is a
+  registration in a runtime the account holder already has, periodically
+  calling `python -m bridge.worker next --with-context` (or
+  `deploy/run-wake.sh`, which passes the same call), returning JSON that is
+  either `null` (nothing) or an event packet, and the runtime must start one
+  Muse turn for a non-empty packet.
+- [Confirmed — from worker.md] `hookPollIntervalSec` in the configuration
+  **schedules nothing by itself**; scheduling is the runtime's responsibility.
+  And `run-wake.sh` "does not start a listener/model, install a scheduler, or
+  mark any work complete".
+- [Confirmed — from its README] Their tests are offline, with local contracts
+  and fake platform replies, and "do not establish live service…
+  acceptance"; they have no documented live proof of a single candidate on
+  either platform.
+- [Confirmed — from runtime-lifecycle.md] They themselves count listener /
+  polling / execution lifecycle as three separate responsibilities, child
+  process survival after a short poll ends is unproven, and they offer no
+  `nohup`/`setsid` recipe as a substitute for a supported lifecycle mechanism.
 
-### ما تثبته السابقة وما لا تثبته
+### What the precedent proves and does not prove
 
-- تثبت [مؤكد]: نمط «مستمع يكتب طابورًا دائمًا + فحص دوري قصير
-  يطالب بالحدث التالي + إيصال/رد مربوط بمعرف حدث دائم + عدم إعادة
-  محاولة تلقائية عند غموض التسليم» نمط قابل للبناء والاختبار محليًا،
-  وأن فاصل 5 ثوانٍ هو الحد الذي اختاره صاحبها للفحص.
-- **لا تثبت** [مؤكد من نصوصهم]: أن حساب Muse عاديًا يملك سطحًا
-  لتسجيل wake hook كهذا، ولا أن دور Muse يبدأ فعلًا من فحص دوري،
-  ولا زمن الاستجابة حيًا، ولا بقاء المستمع عبر إعادة تشغيل الـruntime.
-  الـhook عندهم **افتراض على الـruntime** لا قدرة موثقة من Muse.
-- الدرس المنقول لفكرتنا (لا كودهم): افصل الاستقبال الدائم عن
-  التصحية عن التنفيذ، واجعل الطابور هو الحقيقة، والمطالبة بمعرف
-  ثابت، والغموض لا يُعاد تلقائيًا.
+- It proves [confirmed]: the pattern "a listener writing a durable queue +
+  short periodic polling claiming the next event + a receipt/reply bound to a
+  durable event id + no automatic retry on delivery ambiguity" is a pattern
+  that can be built and tested locally, and a 5-second interval is the limit
+  its author chose for polling.
+- It does **not** prove [confirmed from their texts]: that an ordinary Muse
+  account has a surface for registering such a wake hook, that a Muse turn
+  actually starts from periodic polling, live response time, or listener
+  survival across runtime restart. Their hook is an **assumption about the
+  runtime**, not a documented Muse capability.
+- The lesson carried to our idea (not their code): separate durable receiving
+  from wake from execution, make the queue the truth, claim by a stable id,
+  and never auto-retry ambiguity.
 
-## 2. بدائل التصحية المرشحة على حساب Muse
+## 2. Candidate wake alternatives on a Muse account
 
-المصادر المحلية: `~/docs/chat/scheduling-and-watching.md`،
-`~/docs/scheduling-and-watching.md`، ووصف أداتي `hooks` و`cron` في
-الـruntime الحالي. ما لا مصدر له يُعلَّم تخمينًا ولا يُبنى عليه.
+Local sources: `~/docs/chat/scheduling-and-watching.md`,
+`~/docs/scheduling-and-watching.md`, and the `hooks` and `cron` tool
+descriptions in the current runtime. Anything with no source is marked a
+guess and is not built on.
 
-| المرشح | ما هو | الحكم المحلي |
+| Candidate | What it is | Local ruling |
 |---|---|---|
-| **Hooks** (فحص دوري يوقظ وكيلًا) | [مؤكد] سكربت Bash خفيف تحت `~/hooks/scripts/` يُفحص دوريًا (الحد الأدنى للفاصل **5 ثوانٍ** حسب وصف الأداة)، ينتهي بقرار واحد `silent` أو `wake`، وعند `wake` ينطلق worker agent بتعليمة مسجلة وسبب/حمولة الحدث. السكربت يفحص بيانات محلية أو عامة، **بلا أسرار ولا بيانات اعتماد موصلات**. hooks جديدة تبدأ معطلة وتُختبر بـdry-run قبل التفعيل. | **الأوعد.** يطابق نمط usedhonda (فحص طابور كل 5 ثوانٍ) بسطح رسمي موثق بدل hook مفترض. الطابور المحلي ملف على القرص، فيفحصه السكربت بلا أي سر. زمن التصحية المتوقع [مرجح]: 0–5 ثوانٍ انتظار فحص + زمن بدء الوكيل (غير مقاس). |
-| **مهام مجدولة (cron)** | [مؤكد] وكيل يعمل على جدول (interval بوحدة الدقائق في الأمثلة)؛ التوقيت «loose… give or take minutes»؛ لا عملية تراقب بين الفحوص؛ النتيجة رسالة شات + push للمالك. | [مؤكد] أبطأ من حاجة «إشعار فوري» (قرار مالك رقم 8: لا فحص دوري كأساس، وبفاصل دقائق ينهار الفوري). يصلح شبكة أمان/تصعيد للعالق، لا آلية تصحية أساسية. |
-| **حقن side-chat** | [مؤكد جزئيًا] الشات الجانبي سطح محادثة داخل Muse، والوكيل الرئيسي يستطيع مراسلة شات آخر. لا يوجد في الوثائق المحلية سطح يسمح لعملية خارجية (عميل الجسر) بحقن رسالة في شات جانبي لبدء دور. | [تخمين] غير متاح لعملية محلية؛ لا يُعتمد عليه. إن وُجد سطح رسمي لاحقًا يُعاد النظر. |
-| **مراقبة بريد** | [مؤكد] البريد موصل يقرأه الوكيل عند تشغيله؛ المراقبة تعني cron/hook يفحص. الـhook بلا بيانات اعتماد موصلات، فلا يقرأ بريدًا بنفسه؛ cron يقرأ لكن بفاصل دقائق وتوقيت loose، والإرسال الخارجي يقف على موافقة. | [مرجح] قناة نقل بديلة بطيئة ممكنة نظريًا، لا تصحية فورية. لا تُبنى عليها البوابة. |
-| **خدمة systemd دائمة** | [مؤكد] الـguest فيه systemd (تحقق محلي: `systemctl is-system-running` → `running`)، والوثائق تصف خدمات لبرامج تبقى مشتغلة (مستمعات/خوادم محلية)، مع تحذير: هدف إقلاع minimal، ولا افتراض بقاء بعد استبدال الـVM بلا مسار بدء مدعوم، ولا وراثة بيانات اعتماد الأدوات. | [مؤكد] هذا سطح **الاستقبال** (عميل دائم يتصل بالمايسترو ويكتب الطابور)، لا سطح التصحية: خدمة وحدها لا تبدأ دور Muse. التركيبة المرشحة: خدمة تستقبل وتكتب طابورًا + hook يفحص الطابور كل 5 ثوانٍ ويوقظ الوكيل. بقاء الخدمة عبر استبدال الـVM [غير مثبت] ويحتاج مسار بدء مدعومًا يُختبر حيًا. |
-| **Feed / أسطح أخرى** | [مؤكد] Feed توليد خلفي بجدول يتحكم فيه النظام لا الوكيل. | لا علاقة له بتصحية عند حدث خارجي. مستبعد. |
+| **Hooks** (periodic polling waking an agent) | [Confirmed] A light Bash script under `~/hooks/scripts/` polled periodically (minimum interval **5 seconds** per the tool description), ending in one decision, `silent` or `wake`; on `wake` a worker agent starts with a registered instruction and the event reason/payload. The script polls local or public data, **with no secrets and no connector credentials**. New hooks start disabled and are dry-run tested before enabling. | **Most promising.** Matches the usedhonda pattern (polling a queue every 5 seconds) with an official documented surface instead of an assumed hook. The local queue is a file on disk, so the script polls it with no secret at all. Expected wake time [likely]: 0–5 seconds of poll wait + agent start time (unmeasured). |
+| **Scheduled tasks (cron)** | [Confirmed] An agent running on a schedule (minute-unit intervals in the examples); timing is "loose… give or take minutes"; no process watches between polls; the result is a chat message + push to the owner. | [Confirmed] Slower than the "instant notification" need (owner decision 8: no periodic polling as the base, and at minute intervals instant collapses). Fit as a safety net / stuck escalation, not the primary wake mechanism. |
+| **Side-chat injection** | [Partially confirmed] A side chat is a conversation surface inside Muse, and the main agent can message another chat. The local docs contain no surface letting an external process (the bridge client) inject a message into a side chat to start a turn. | [Guess] Unavailable to a local process; never relied on. If an official surface appears later, revisit. |
+| **Email watching** | [Confirmed] Email is a connector the agent reads when it runs; watching means cron/hook polling. A hook has no connector credentials, so it cannot read email itself; cron reads but at minute intervals with loose timing, and external sending stops on approval. | [Likely] A theoretically possible slow alternative transport channel, not instant wake. The gate is not built on it. |
+| **Persistent systemd service** | [Confirmed] The guest has systemd (verified locally: `systemctl is-system-running` → `running`), and the docs describe services for programs that stay running (listeners/local servers), with a warning: a minimal boot target, no assumption of survival across VM replacement without a supported start path, and no inheritance of tool credentials. | [Confirmed] This is the **receiving** surface (a persistent client connecting to the maestro and writing the queue), not the wake surface: a service alone does not start a Muse turn. The candidate combination: a service receiving and writing a queue + a hook polling the queue every 5 seconds and waking the agent. Service survival across VM replacement is [unproven] and needs a supported start path tested live. |
+| **Feed / other surfaces** | [Confirmed] Feed is background generation on a system-controlled schedule, not the agent's. | Unrelated to wake on an external event. Excluded. |
 
-الخلاصة المحلية: **المرشح الأول = hook يفحص طابورًا محليًا دائمًا كل
-5 ثوانٍ**، والعميل الدائم (خدمة) يكتب الطابور. هذا يطابق فكرة
-usedhonda لكن بسطح Muse موثق. ما لم يُثبت بعد: أن `wake` يبدأ دورًا
-فعليًا يقرأ الرسالة ويرد في زمن مقبول والمالك نائم — هذا إثبات حي
-على حساب ثانٍ، لا استنتاج من وثائق.
+Local summary: **first candidate = a hook polling a durable local queue every
+5 seconds**, with the persistent client (a service) writing the queue. This
+matches the usedhonda idea but with a documented Muse surface. What was not
+yet proven: that `wake` starts an actual turn that reads the message and
+replies in acceptable time while the owner sleeps — that is live proof on a
+second account, not an inference from docs.
 
-ملحوظة: لم يُنشأ أي hook أو cron أو خدمة دائمة في هذا العمل المحلي؛
-إنشاء حالة دائمة على الحساب خارج نطاق «محلي فقط» المأذون هنا، ويُترك
-لخطوة البوابة الحية بموافقة المالك.
+Note: no hook, cron, or persistent service was created in this local work;
+creating durable state on the account is outside the authorized "local only"
+scope here and is left to the live gate step with owner approval.
 
-## 3. النموذج المحلي في هذا المجلد
+## 3. The local prototype in this directory
 
-`main.go` (Go stdlib فقط) بثلاثة أوامر:
+`main.go` (Go standard library only) with three commands:
 
-- `serve`: خادم HTTP محلي (loopback) يولّد **رمزًا لمرة واحدة** عند
-  البدء، يطبعه مرة واحدة للمشغّل، ويحتفظ بهاش SHA-256 فقط في الذاكرة
-  (لا يُكتب على قرص ولا في git). أول `POST /msg` ناجح يستهلكه؛ إعادة
-  استخدامه 401؛ رمز خاطئ 401 ولا يستهلك الصحيح. المقبول يُلحق بـ
-  `state/queue.jsonl` مع fsync، مفتاحه معرف idempotency من العميل:
-  تكرار المعرف لا يُدخل ثانية ولو بعد إعادة تشغيل الخادم.
-- `watch`: يفحص الطابور دوريًا (افتراضي 200ms للقياس المحلي؛ الـhook
-  الحقيقي لا أسرع من 5s) ويكتب إيصالًا مرئيًا
-  `state/receipts/<id>.json` فيه زمن الإرسال وزمن الإيصال و
-  `latency_ms`. إنشاء الإيصال `O_EXCL`: إعادة تشغيل المراقب تسلّم
-  ما فات ولا تكتب إيصالًا ثانيًا.
-- `send`: يرسل رسالة بالرمز من متغير بيئة `WAKE_TOKEN` (لا يُمرر
-  كوسيط سطر أوامر فيبقى في سجل الشل).
+- `serve`: a local HTTP server (loopback) generating a **one-time token** at
+  start, printing it once to the operator, and keeping only its SHA-256 hash
+  in memory (never written to disk or into git). The first successful
+  `POST /msg` consumes it; reuse is 401; a wrong token is 401 and does not
+  consume the correct one. Accepted messages are appended to
+  `state/queue.jsonl` with fsync, keyed by a client idempotency id: a
+  duplicate id never inserts twice, even after a server restart.
+- `watch`: polls the queue periodically (default 200ms for local measurement;
+  the real hook is no faster than 5s) and writes a visible receipt
+  `state/receipts/<id>.json` with send time, receipt time, and `latency_ms`.
+  Receipt creation is `O_EXCL`: a watcher restart delivers what was missed and
+  never writes a second receipt.
+- `send`: sends a message with the token from the `WAKE_TOKEN` environment
+  variable (never passed as a command-line argument, where it would remain in
+  shell history).
 
-تشغيل تجربة يدوية (الحالة تحت `/tmp` حتى لا تلوث المستودع):
+Running a manual experiment (state under `/tmp` so the repository stays
+clean):
 
 ```sh
 ~/go/bin/go build -o /tmp/wake-proto ./prototype/wake
 mkdir -p /tmp/wake-state
-/tmp/wake-proto serve -dir /tmp/wake-state        # يطبع الرمز لمرة واحدة
-WAKE_TOKEN=<الرمز> /tmp/wake-proto send -id demo-1 -body "wake up"
-/tmp/wake-proto watch -dir /tmp/wake-state -once  # يكتب الإيصال
+/tmp/wake-proto serve -dir /tmp/wake-state        # prints the one-time token
+WAKE_TOKEN=<redacted>
+/tmp/wake-proto watch -dir /tmp/wake-state -once  # writes the receipt
 cat /tmp/wake-state/receipts/demo-1.json
 ```
 
-الاختبارات: `~/go/bin/go test ./...` — تغطي رفض الرمز الخاطئ دون
-استهلاك، استهلاك الرمز بعد أول نجاح، عدم تكرار المعرف عبر إعادة
-التشغيل، بقاء الطابور بعد موت الخادم، إيصالًا واحدًا عبر إعادة
-تشغيل المراقب، ورفض معرف بشكل مسار.
+Tests: `~/go/bin/go test ./...` — covering wrong-token refusal without
+consumption, token consumption after the first success, no duplicate id across
+restart, queue survival after server death, one receipt across watcher
+restart, and refusal of a path-shaped id.
 
-## 4. حدود النموذج الصريحة
+## 4. Explicit prototype limits
 
-- loopback فقط، بلا TLS، بلا اتصال دائم، بلا حساب ثانٍ: النقل
-  الحقيقي (عنوان ثابت آمن وارد للمايسترو) لم يُلمس هنا — انظر
-  ADR-0005.
-- المراقب عملية Go عادية، لا hook ولا وكيل Muse: زمن الإيصال المقاس
-  محليًا حدٌّ أدنى متفائل لا يمثل زمن تصحية وكيل.
-- الرمز لمرة واحدة هنا محاكاة لدعوة الانضمام، لا تصميم هوية؛ الهوية
-  والتوقيع وجذر الثقة في Task 1B و2.
+- Loopback only, no TLS, no persistent connection, no second account: real
+  transport (a secure stable inbound address for the maestro) was not touched
+  here — see ADR-0005.
+- The watcher is an ordinary Go process, not a hook or a Muse: locally
+  measured receipt time is an optimistic lower bound and does not represent
+  agent wake time.
+- The one-time token here simulates a join invite, not an identity design;
+  identity, signing, and the trust root are in Task 1B and 2.
