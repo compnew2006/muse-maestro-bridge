@@ -407,6 +407,29 @@ func (s *Store) migrate() error {
 		`CREATE TRIGGER IF NOT EXISTS effect_freezes_no_delete
 			BEFORE DELETE ON effect_freezes
 			BEGIN SELECT RAISE(ABORT, 'effect freeze log is append-only'); END`,
+		// Effect redecisions (ADR-0009 phase 3 review): a
+		// transient deny (freeze/pause/gate) is not a life
+		// sentence for the idempotency key. When the cause is
+		// gone and the member re-proposes, the monitor records
+		// a fresh decision here; the original effects row is
+		// never updated and the effective decision derives
+		// from the latest redecision (owner decision wins).
+		`CREATE TABLE IF NOT EXISTS effect_redecisions (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			effect_seq INTEGER NOT NULL,
+			decision TEXT NOT NULL,
+			code TEXT NOT NULL DEFAULT '',
+			rule TEXT NOT NULL,
+			approval_id TEXT NOT NULL DEFAULT '',
+			at INTEGER NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS effect_redecisions_effect
+			ON effect_redecisions (effect_seq, seq)`,
+		`CREATE TRIGGER IF NOT EXISTS effect_redecisions_no_update
+			BEFORE UPDATE ON effect_redecisions
+			BEGIN SELECT RAISE(ABORT, 'effect redecisions are append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS effect_redecisions_no_delete
+			BEFORE DELETE ON effect_redecisions
+			BEGIN SELECT RAISE(ABORT, 'effect redecisions are append-only'); END`,
 		// Review loop (Task 8): one round per submitted result,
 		// assignments are the quorum seats. Metadata only — verdict
 		// findings stay in the sealed verdict envelope in the queue,

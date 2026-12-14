@@ -6,11 +6,17 @@ package store
 // tabular, in order:
 //
 //  1. duplicate idempotency key → the original effect stands,
-//     returned marked duplicate; no new row, no second approval
-//     request. The same key with different proposal content is
-//     a conflict. Exception: an unconfirmed sensitive effect
-//     under an active freeze returns deny effect_frozen, never
-//     a stale allow; a confirmed allow is spent and its
+//     returned marked duplicate; no new effects row. The same
+//     key with different proposal content is a conflict.
+//     Exceptions, all for unconfirmed effects: an active freeze
+//     (sensitive), an owner pause/gate, a terminal task, or a
+//     plan revision changed since owner approval returns deny
+//     effect_frozen, never a stale allow — an approval does not
+//     survive the stop. A transient deny (freeze/pause/gate)
+//     whose cause is gone is re-decided on re-proposal
+//     (append-only effect_redecisions; a sensitive effect then
+//     gets its approval request), so the key is never bricked
+//     by a lifted stop. A confirmed allow is spent and its
 //     duplicate carries effect_duplicate.
 //  2. task paused by the owner or parked at the owner gate →
 //     deny, effect_frozen.
@@ -35,11 +41,15 @@ package store
 //  6. otherwise → allow.
 //
 // The effects row is append-only and keeps its original
-// decision; the effective decision derives from the append-only
-// effect_owner_decisions row. Confirming during an active
-// freeze is refused and audited (effect_frozen); the member
-// re-confirms after the owner unfreezes — the approval is not
-// consumed by the refused confirmation.
+// decision; the effective decision derives from the latest
+// append-only redecision, overridden by the owner's decision.
+// Confirming during an active freeze, owner pause/gate, or on
+// a terminal task is refused and audited (effect_frozen); the
+// member re-confirms after the stop lifts — the approval is
+// not consumed by the refused confirmation. An approval binds
+// the plan revision and context handle it was granted under;
+// a narrowing that bumps the revision makes it unspendable
+// and the member proposes a new effect for a fresh approval.
 //
 // Only the recorded assignee of a running/repair task may propose
 // or confirm, under the contract's context handle and current
@@ -134,26 +144,40 @@ const effectColumns = `e.seq, e.task_id, e.envelope_id, e.from_member,
 	e.effect_type, e.description, e.target, e.idempotency_key,
 	e.decision, e.code, e.rule, e.at,
 	COALESCE(c.receipt, ''), COALESCE(a.id, ''), COALESCE(a.state, ''),
-	COALESCE(d.decision, '')`
+	COALESCE(d.decision, ''), COALESCE(r.decision, ''),
+	COALESCE(r.code, ''), COALESCE(r.rule, '')`
 
 const effectFrom = ` FROM effects e
 	LEFT JOIN effect_confirmations c ON c.effect_seq = e.seq
 	LEFT JOIN owner_approvals a
-		ON a.kind = 'effect' AND a.subject = 'effect:' || e.seq
-	LEFT JOIN effect_owner_decisions d ON d.effect_seq = e.seq`
+		ON a.rowid = (SELECT MAX(rowid) FROM owner_approvals
+			WHERE kind = 'effect' AND subject = 'effect:' || e.seq)
+	LEFT JOIN effect_owner_decisions d ON d.effect_seq = e.seq
+	LEFT JOIN effect_redecisions r
+		ON r.seq = (SELECT MAX(seq) FROM effect_redecisions
+			WHERE effect_seq = e.seq)`
 
 func scanEffect(row interface{ Scan(...any) error }) (EffectRecord, error) {
 	var r EffectRecord
 	var at int64
+	var redecision, redecisionRule string
+	var redecisionCode task.ErrorCode
 	if err := row.Scan(&r.ID, &r.TaskID, &r.EnvelopeID, &r.From,
 		&r.EffectType, &r.Description, &r.Target, &r.IdempotencyKey,
 		&r.Decision, &r.Code, &r.Rule, &at, &r.Receipt,
-		&r.ApprovalID, &r.ApprovalState, &r.OwnerDecision); err != nil {
+		&r.ApprovalID, &r.ApprovalState, &r.OwnerDecision,
+		&redecision, &redecisionCode, &redecisionRule); err != nil {
 		return EffectRecord{}, err
 	}
 	r.At = fromNanos(at)
 	r.Confirmed = r.Receipt != ""
 	r.OriginalDecision = r.Decision
+	if redecision != "" {
+		// Latest redecision replaces the transient original;
+		// the owner's decision below still wins over both.
+		r.Decision = task.EffectDecisionKind(redecision)
+		r.Code, r.Rule = redecisionCode, redecisionRule
+	}
 	switch r.OwnerDecision {
 	case "approved":
 		r.Decision, r.Code = task.EffectAllow, ""
@@ -395,7 +419,10 @@ func effectRefusal(tx *sql.Tx, t Task, env protocol.Envelope, kind, refusal stri
 }
 
 // effectApprovalKey binds a one-effect-once approval to the exact
-// effect it covers; confirmation re-checks it before consuming.
+// effect it covers, under the plan revision and context handle
+// it was granted in; confirmation re-checks every field before
+// consuming, so a narrowing that bumps the revision makes the
+// approval unspendable (propose a new effect instead).
 type effectApprovalKey struct {
 	EffectID       int64  `json:"effect_id"`
 	EffectType     string `json:"effect_type"`
@@ -403,6 +430,106 @@ type effectApprovalKey struct {
 	Description    string `json:"description"`
 	IdempotencyKey string `json:"idempotency_key"`
 	Member         string `json:"member"`
+	PlanRevision   int    `json:"plan_revision"`
+	ContextHandle  string `json:"context_handle"`
+}
+
+// createEffectApprovalTx records the one-effect-once approval
+// request for an effect, bound to that effect alone: subject
+// effect:<id> so another effect's request on the same task can
+// never supersede or spend it.
+func createEffectApprovalTx(tx *sql.Tx, t Task, effectID int64,
+	effectType task.EffectType, description, target, idempotencyKey,
+	member, contextHandle string, planRevision int,
+	now time.Time) (ApprovalRequest, error) {
+	key, _ := json.Marshal(effectApprovalKey{
+		EffectID: effectID, EffectType: string(effectType),
+		Target: target, Description: description,
+		IdempotencyKey: idempotencyKey, Member: member,
+		PlanRevision: planRevision, ContextHandle: contextHandle,
+	})
+	detail := fmt.Sprintf("effect %d (%s) on task %s by %s: %s -> %s (key %s); "+
+		"one-effect-once owner approval under plan revision %d, consumed by execution",
+		effectID, effectType, t.ID, member, description, target,
+		idempotencyKey, planRevision)
+	return createApprovalTx(tx, ApprovalKindEffect,
+		fmt.Sprintf("effect:%d", effectID), t.ID, string(key),
+		effectType.SensitiveActionsFor(), detail, member, now)
+}
+
+// effectTaskBlocked reports whether the task state itself stops
+// effects regardless of contract, freeze, or approval: owner
+// pause, owner gate, or a terminal state. An approval never
+// survives the stop.
+func effectTaskBlocked(t Task) bool {
+	switch t.State {
+	case TaskPausedOwner, TaskAwaitingOwnerApproval,
+		TaskAccepted, TaskRejected, TaskCancelled, TaskOutcomeResolved:
+		return true
+	}
+	return false
+}
+
+// approvalPlanStale reports whether an approved effect approval
+// was granted under a different plan revision/handle than the
+// task now carries (a narrowing bumped the revision).
+func approvalPlanStaleTx(tx *sql.Tx, record EffectRecord, t Task, contract task.Contract) (bool, error) {
+	if record.ApprovalID == "" || record.ApprovalState != ApprovalApproved {
+		return false, nil
+	}
+	req, found, err := getApprovalTx(tx, record.ApprovalID)
+	if err != nil || !found {
+		return false, err
+	}
+	var key effectApprovalKey
+	if err := json.Unmarshal([]byte(req.ActionKey), &key); err != nil {
+		return true, nil
+	}
+	return key.PlanRevision != t.PlanRevision ||
+		key.ContextHandle != contract.ContextHandle, nil
+}
+
+// redecideEffectTx re-decides a transiently denied effect (or
+// one whose approval request was superseded) now that the stop
+// has lifted: append-only redecision row, fresh approval
+// request when the effect is sensitive and in contract. The
+// original effects row is never updated.
+func redecideEffectTx(tx *sql.Tx, t Task, env protocol.Envelope,
+	record EffectRecord, contract task.Contract, now time.Time) (EffectRecord, error) {
+	decision := task.EffectAllow
+	var code task.ErrorCode
+	rule := "re-decided after stop lifted: in contract, not sensitive"
+	switch {
+	case !contractAllowsEffect(contract, record.EffectType):
+		decision, code = task.EffectDeny, task.ErrCodeEffectDeniedOutOfContract
+		rule = "re-decided after stop lifted: effect type outside contract allowed_effects"
+	case record.EffectType.Sensitive():
+		decision, code = task.EffectNeedsApproval, task.ErrCodeEffectNeedsOwnerApproval
+		rule = "re-decided after stop lifted: sensitive effect needs recorded owner approval for this effect"
+	}
+	approvalID := ""
+	if decision == task.EffectNeedsApproval {
+		req, err := createEffectApprovalTx(tx, t, record.ID, record.EffectType,
+			record.Description, record.Target, record.IdempotencyKey,
+			record.From, contract.ContextHandle, t.PlanRevision, now)
+		if err != nil {
+			return EffectRecord{}, err
+		}
+		approvalID = req.ID
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO effect_redecisions (effect_seq, decision, code, rule, approval_id, at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		record.ID, string(decision), string(code), rule, approvalID, nanos(now)); err != nil {
+		return EffectRecord{}, err
+	}
+	if _, err := appendAuditTx(tx, env.From, "effect.redecision", t.ID,
+		map[string]any{"effect_id": record.ID, "decision": string(decision),
+			"code": string(code), "rule": rule, "approval_id": approvalID}, now); err != nil {
+		return EffectRecord{}, err
+	}
+	updated, _, err := effectByIDTx(tx, record.ID)
+	return updated, err
 }
 
 func proposeEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, p task.EffectProposal, now time.Time) (EffectOutcome, error) {
@@ -428,19 +555,46 @@ func proposeEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, p task.EffectPro
 			return effectRefusal(tx, t, env, "effect.refused", "idempotency_conflict", now)
 		}
 		// Redelivery / re-proposal: the original effect stands,
-		// no new row and no second approval request. After the
-		// owner approves, this is how the member receives the
-		// allow for the same effect. An active freeze overrides
-		// any stale allow for an unconfirmed sensitive effect.
+		// no new effects row. After the owner approves, this is
+		// how the member receives the allow for the same effect.
+		// Stops override any stale allow for an unconfirmed
+		// effect: owner pause/gate, terminal task, active freeze
+		// (sensitive), or a plan changed since approval. A
+		// transient deny whose cause is gone is re-decided.
 		record := existing
-		if record.EffectType.Sensitive() && !record.Confirmed {
-			frozen, scope, err := effectFrozenTx(tx, env.From, t.ID)
-			if err != nil {
-				return EffectOutcome{}, err
-			}
-			if frozen {
+		if !record.Confirmed {
+			switch {
+			case effectTaskBlocked(t):
 				record.Decision, record.Code = task.EffectDeny, task.ErrCodeEffectFrozen
-				record.Rule = "effects frozen by owner (" + scope + " scope); stop until unfrozen"
+				record.Rule = "task paused, at the owner gate, or terminal (" +
+					string(t.State) + "); approval does not survive the stop"
+			default:
+				frozen, scope, err := effectFrozenTx(tx, env.From, t.ID)
+				if err != nil {
+					return EffectOutcome{}, err
+				}
+				stale, err := approvalPlanStaleTx(tx, record, t, contract)
+				if err != nil {
+					return EffectOutcome{}, err
+				}
+				switch {
+				case frozen && record.EffectType.Sensitive():
+					record.Decision, record.Code = task.EffectDeny, task.ErrCodeEffectFrozen
+					record.Rule = "effects frozen by owner (" + scope + " scope); stop until unfrozen"
+				case stale:
+					record.Decision, record.Code = task.EffectDeny, task.ErrCodeEffectFrozen
+					record.Rule = "plan changed since owner approval; propose a new effect for a fresh approval"
+				case (t.State == TaskRunning || t.State == TaskRepair) &&
+					record.OwnerDecision == "" &&
+					((record.Decision == task.EffectDeny &&
+						record.Code == task.ErrCodeEffectFrozen) ||
+						(record.Decision == task.EffectNeedsApproval &&
+							record.ApprovalState == ApprovalSuperseded)):
+					record, err = redecideEffectTx(tx, t, env, record, contract, now)
+					if err != nil {
+						return EffectOutcome{}, err
+					}
+				}
 			}
 		}
 		if _, err := appendAuditTx(tx, env.From, "effect.duplicate", t.ID,
@@ -493,20 +647,9 @@ func proposeEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, p task.EffectPro
 	}
 	approvalID := ""
 	if decision == task.EffectNeedsApproval {
-		// One approval request, bound to this effect alone:
-		// subject effect:<id> so another effect's request on
-		// the same task can never supersede or spend it.
-		key, _ := json.Marshal(effectApprovalKey{
-			EffectID: id, EffectType: string(p.EffectType),
-			Target: p.Target, Description: p.Description,
-			IdempotencyKey: p.IdempotencyKey, Member: env.From,
-		})
-		detail := fmt.Sprintf("effect %d (%s) on task %s by %s: %s -> %s (key %s); "+
-			"one-effect-once owner approval, consumed by execution",
-			id, p.EffectType, t.ID, env.From, p.Description, p.Target, p.IdempotencyKey)
-		req, err := createApprovalTx(tx, ApprovalKindEffect,
-			fmt.Sprintf("effect:%d", id), t.ID, string(key),
-			p.EffectType.SensitiveActionsFor(), detail, env.From, now)
+		req, err := createEffectApprovalTx(tx, t, id, p.EffectType,
+			p.Description, p.Target, p.IdempotencyKey, env.From,
+			contract.ContextHandle, t.PlanRevision, now)
 		if err != nil {
 			return EffectOutcome{}, err
 		}
@@ -560,6 +703,18 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 		}
 		return EffectOutcome{Record: record, Duplicate: true}, nil
 	}
+	if effectTaskBlocked(t) {
+		// Pause/gate/terminal beats an unconsumed approval at
+		// confirmation too: refused and audited, approval not
+		// consumed; re-confirm only if the stop lifts (a
+		// terminal task never does).
+		if _, err := appendAuditTx(tx, env.From, "effect.confirm_refused", t.ID,
+			map[string]any{"refusal": "effect_frozen", "effect_id": record.ID,
+				"task_state": string(t.State), "envelope_id": env.ID}, now); err != nil {
+			return EffectOutcome{}, err
+		}
+		return EffectOutcome{Record: record, Refusal: "effect_frozen"}, nil
+	}
 	if record.EffectType.Sensitive() {
 		// Freeze beats an unconsumed approval at confirmation
 		// too: refused and audited, approval not consumed;
@@ -589,11 +744,14 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 		if !found || req.Kind != ApprovalKindEffect || req.State != ApprovalApproved {
 			return effectRefusal(tx, t, env, "effect.confirm_refused", "approval_not_live", now)
 		}
+		contract, _ := EffectiveContract(t)
 		var key effectApprovalKey
 		if err := json.Unmarshal([]byte(req.ActionKey), &key); err != nil ||
 			key.EffectID != record.ID || key.EffectType != string(record.EffectType) ||
 			key.Target != record.Target || key.Description != record.Description ||
-			key.IdempotencyKey != record.IdempotencyKey || key.Member != record.From {
+			key.IdempotencyKey != record.IdempotencyKey || key.Member != record.From ||
+			key.PlanRevision != t.PlanRevision ||
+			key.ContextHandle != contract.ContextHandle {
 			return effectRefusal(tx, t, env, "effect.confirm_refused", "approval_binding_mismatch", now)
 		}
 		if _, err := consumeApprovalTx(tx, req.ID, ApprovalKindEffect, now); err != nil {

@@ -29,8 +29,17 @@
   binaries/skill — a pre-1.14 member still parses decisions
   (codes are additive) but does not know the wait/re-propose
   flow, so sensitive effects wait for updated members.
-  Honesty limit unchanged: the monitor judges effects proposed
-  through the bridge only.
+  Review fixes on the same PR: an approval does not survive
+  owner pause/gate/cancellation/terminal state or a plan
+  revision change (approval binds revision + context handle;
+  confirm refused without consuming), outcome paths supersede
+  only the task gate (never a pending effect request;
+  cancellation supersedes both and duplicates then deny
+  explicitly), and a transient freeze/pause deny is re-decided
+  on re-proposal after the stop lifts (append-only
+  `effect_redecisions`, original row untouched). Honesty limit
+  unchanged: the monitor judges effects proposed through the
+  bridge only.
 
 - **Effects monitor phases 0–2 approved (2026-12-14 14:00 Cairo):**
   owner approved implementing phases 0–2 of the effects-monitor +

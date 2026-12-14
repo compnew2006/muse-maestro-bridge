@@ -925,7 +925,8 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 					return outcome, err
 				}
 				if !found || !gateCoversOtherAction(req.Categories) {
-					if err := supersedePendingApprovalsTx(tx, t.ID, "outcome proven by result", now); err != nil {
+					if err := supersedePendingApprovalsTx(tx, t.ID, "outcome proven by result", now,
+						ApprovalKindTaskSensitive); err != nil {
 						return outcome, err
 					}
 					t.OwnerApprovalState = task.OwnerApprovalSuperseded
@@ -1506,7 +1507,8 @@ func (s *Store) ResolveOutcome(taskID string, resolution OutcomeResolution, acto
 		if resolution == OutcomeHappened {
 			t.State = TaskOutcomeResolved
 			if err := supersedePendingApprovalsTx(tx, t.ID,
-				"outcome happened; no retry to approve", now); err != nil {
+				"outcome happened; no retry to approve", now,
+				ApprovalKindTaskSensitive); err != nil {
 				return err
 			}
 			if t.OwnerApprovalState == task.OwnerApprovalPending {
@@ -1598,7 +1600,8 @@ func (s *Store) CancelTask(taskID, actor, reason string, now time.Time) (Task, e
 				ErrTaskTransition, taskID, t.State)}
 		}
 		from := t.State
-		if err := supersedePendingApprovalsTx(tx, t.ID, "task cancelled: "+reason, now); err != nil {
+		if err := supersedePendingApprovalsTx(tx, t.ID, "task cancelled: "+reason, now,
+			ApprovalKindTaskSensitive, ApprovalKindEffect); err != nil {
 			return err
 		}
 		if t.OwnerApprovalState == task.OwnerApprovalPending {

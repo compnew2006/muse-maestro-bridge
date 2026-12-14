@@ -386,7 +386,13 @@ bounds and the bar for "done" are never negotiated after the fact:
   global, per-member, or per-task — covers sensitive effects until
   the owner unfreezes; `read_only`/`internal_write` continue, and
   a confirmation refused as frozen is re-sent after unfreeze), or
-  `effect_denied_out_of_contract`. A redelivered proposal is the
+  `effect_denied_out_of_contract`. An approval does not survive
+  an owner pause, gate, cancellation, or a plan revision change
+  (narrowing): re-proposal then denies `effect_frozen` and a new
+  effect needs a fresh approval. A transient freeze/pause deny
+  is not permanent for the key: after the stop lifts, re-propose
+  the same key and the monitor re-decides (sensitive effects then
+  get their approval request). A redelivered proposal is the
   same effect, never a second execution right — an allow already
   confirmed is spent (`effect_duplicate`); do not execute it
   again. Every proposal, decision, approval, freeze, and

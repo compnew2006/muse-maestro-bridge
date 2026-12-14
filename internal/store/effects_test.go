@@ -13,6 +13,10 @@ import (
 // createEffectTask records a running task whose contract declares
 // the given allowed effects.
 func createEffectTask(t *testing.T, st *Store, id string, effects []task.EffectType) task.Contract {
+	return createEffectTaskClass(t, st, id, effects, task.SideEffectRepeatable)
+}
+
+func createEffectTaskClass(t *testing.T, st *Store, id string, effects []task.EffectType, class task.SideEffectClass) task.Contract {
 	t.Helper()
 	contract, err := task.FillContract(&task.Contract{AllowedEffects: effects}, id)
 	if err != nil {
@@ -29,7 +33,7 @@ func createEffectTask(t *testing.T, st *Store, id string, effects []task.EffectT
 		Sensitivity: sens, ClassificationReason: "routine",
 		SensitiveActions: []task.SensitiveAction{},
 		OwnerApproval:    approval, PlanRevision: 1,
-		SideEffectClass: task.SideEffectRepeatable, Deliverable: "d",
+		SideEffectClass: class, Deliverable: "d",
 		AssignmentMode: task.ModeNamed, Contract: &contract,
 	})
 	if err != nil {
@@ -38,7 +42,7 @@ func createEffectTask(t *testing.T, st *Store, id string, effects []task.EffectT
 	if _, err := st.CreateTask(CreateTaskParams{
 		ID: id, Title: "Task " + id, Mode: task.ModeNamed, Assignee: "worker-a",
 		Sensitivity: sens, ClassificationReason: "routine",
-		SideEffectClass: task.SideEffectRepeatable,
+		SideEffectClass: class,
 		AssignPayload:   payload, Actor: "maestro",
 	}, t0); err != nil {
 		t.Fatal(err)
@@ -497,6 +501,299 @@ func TestEffectFreezeScopes(t *testing.T) {
 	out = propose(t, st, "task-freeze", "env-z4", send("eff-z-4"))
 	if out.Record.Decision != task.EffectNeedsApproval || out.Record.ApprovalID == "" {
 		t.Fatalf("after all unfreezes = %+v", out)
+	}
+	if err := st.VerifyAudit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review finding 1: an approved effect approval does not survive
+// an owner pause or cancellation — re-proposal denies frozen,
+// confirmation is refused without consuming.
+func TestEffectApprovalDoesNotSurvivePauseOrCancel(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	contract := createEffectTask(t, st, "task-stop",
+		[]task.EffectType{task.EffectExternalSend})
+	send := func(key string) task.EffectProposal {
+		return task.EffectProposal{
+			EffectType: task.EffectExternalSend, ContextHandle: contract.ContextHandle,
+			Description: "send", Target: "client@example.com",
+			IdempotencyKey: key, PlanRevision: 1,
+		}
+	}
+	now := t0.Add(30 * time.Minute)
+	out := propose(t, st, "task-stop", "env-s1", send("eff-s-1"))
+	effectID, approvalID := out.Record.ID, out.Record.ApprovalID
+	if _, _, err := st.DecideOwnerApproval(approvalID, true, "owner", "ok", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.ApplyRelayedOverride("task-stop", "worker-a", "pause",
+		"owner said stop", "", "ovr-stop-1", "env-ovr-1", now); err != nil {
+		t.Fatal(err)
+	}
+	out = propose(t, st, "task-stop", "env-s1-paused", send("eff-s-1"))
+	if out.Record.Decision != task.EffectDeny || out.Record.Code != task.ErrCodeEffectFrozen {
+		t.Fatalf("approved re-proposal while paused = %+v", out)
+	}
+	if out := confirmEffect(t, st, "task-stop", "env-s-c1", task.EffectConfirmation{
+		EffectID: effectID, IdempotencyKey: "eff-s-1", Receipt: "sent", PlanRevision: 1,
+	}); out.Refusal != "effect_frozen" {
+		t.Fatalf("confirm while paused = %+v", out)
+	}
+	if req, _, _ := st.GetApproval(approvalID); req.State != ApprovalApproved {
+		t.Fatalf("approval consumed while paused: %+v", req)
+	}
+	// Resume restores the allow; then cancel kills it for good.
+	if _, err := st.ResumeOwnerPause("task-stop", "maestro", "owner resumed", now); err != nil {
+		t.Fatal(err)
+	}
+	out = propose(t, st, "task-stop", "env-s1-resumed", send("eff-s-1"))
+	if out.Record.Decision != task.EffectAllow {
+		t.Fatalf("approved re-proposal after resume = %+v", out)
+	}
+	if _, err := st.CancelTask("task-stop", "owner", "no longer needed", now); err != nil {
+		t.Fatal(err)
+	}
+	out = propose(t, st, "task-stop", "env-s1-cancelled", send("eff-s-1"))
+	if out.Record.Decision != task.EffectDeny || out.Record.Code != task.ErrCodeEffectFrozen {
+		t.Fatalf("approved re-proposal after cancel = %+v", out)
+	}
+	if out := confirmEffect(t, st, "task-stop", "env-s-c2", task.EffectConfirmation{
+		EffectID: effectID, IdempotencyKey: "eff-s-1", Receipt: "sent", PlanRevision: 1,
+	}); out.Refusal != "effect_frozen" {
+		t.Fatalf("confirm after cancel = %+v", out)
+	}
+	if req, _, _ := st.GetApproval(approvalID); req.State != ApprovalApproved {
+		t.Fatalf("approval consumed after cancel: %+v", req)
+	}
+
+	// Pending effect approval on cancel: superseded, and the
+	// duplicate denies explicitly instead of a phantom
+	// needs_approval.
+	contract2 := createEffectTask(t, st, "task-stop2",
+		[]task.EffectType{task.EffectExternalSend})
+	p := send("eff-s-2")
+	p.ContextHandle = contract2.ContextHandle
+	out = propose(t, st, "task-stop2", "env-s2", p)
+	pendingID := out.Record.ApprovalID
+	if _, err := st.CancelTask("task-stop2", "owner", "drop it", now); err != nil {
+		t.Fatal(err)
+	}
+	if req, _, _ := st.GetApproval(pendingID); req.State != ApprovalSuperseded {
+		t.Fatalf("pending effect approval after cancel = %+v", req)
+	}
+	out = propose(t, st, "task-stop2", "env-s2-cancelled", p)
+	if out.Record.Decision != task.EffectDeny || out.Record.Code != task.ErrCodeEffectFrozen {
+		t.Fatalf("pending re-proposal after cancel = %+v", out)
+	}
+	if err := st.VerifyAudit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review finding 2: outcome paths supersede only the task gate,
+// never a pending per-effect approval.
+func TestEffectApprovalSurvivesOutcomePaths(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	now := t0.Add(30 * time.Minute)
+	send := func(contract task.Contract, key string) task.EffectProposal {
+		return task.EffectProposal{
+			EffectType: task.EffectExternalSend, ContextHandle: contract.ContextHandle,
+			Description: "send", Target: "client@example.com",
+			IdempotencyKey: key, PlanRevision: 1,
+		}
+	}
+
+	// Outcome proven by result: task gate mooted, effect
+	// approval still pending and decidable.
+	contract := createEffectTaskClass(t, st, "task-out1",
+		[]task.EffectType{task.EffectExternalSend}, task.SideEffectNeverAutoRetry)
+	out := propose(t, st, "task-out1", "env-o1", send(contract, "eff-o-1"))
+	effectApproval := out.Record.ApprovalID
+	stuck, changed, err := st.MarkStuck("task-out1",
+		"heartbeat_and_progress_timeout", now)
+	if err != nil || !changed || stuck.State != TaskOutcomeUnknown {
+		t.Fatalf("stuck = %+v changed=%v err=%v", stuck, changed, err)
+	}
+	res := submitResult(t, st, "task-out1", "env-o-r1", task.Result{
+		Outcome: "sent", Evidence: "e", OpenRisks: []string{},
+		ContextHandle: contract.ContextHandle, PlanRevision: 1,
+		Verification: []task.VerificationEvidence{
+			{Kind: task.EvidenceExecutionReceipt, Detail: "provider receipt"}},
+	}, now)
+	if res.Task.State != TaskAwaitingReview {
+		t.Fatalf("result = %+v", res)
+	}
+	if req, _, _ := st.GetApproval(effectApproval); req.State != ApprovalPending {
+		t.Fatalf("effect approval after outcome proven = %+v, want pending", req)
+	}
+
+	// Outcome happened resolution: same protection.
+	contract = createEffectTaskClass(t, st, "task-out2",
+		[]task.EffectType{task.EffectExternalSend}, task.SideEffectNeverAutoRetry)
+	out = propose(t, st, "task-out2", "env-o2", send(contract, "eff-o-2"))
+	effectApproval = out.Record.ApprovalID
+	if _, _, err := st.MarkStuck("task-out2",
+		"heartbeat_and_progress_timeout", now); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := st.ResolveOutcome("task-out2", OutcomeHappened, "owner",
+		"confirmed in provider log", now)
+	if err != nil || resolved.State != TaskOutcomeResolved {
+		t.Fatalf("resolved = %+v err=%v", resolved, err)
+	}
+	if req, _, _ := st.GetApproval(effectApproval); req.State != ApprovalPending {
+		t.Fatalf("effect approval after outcome happened = %+v, want pending", req)
+	}
+	// Terminal task: duplicate denies explicitly, never a
+	// phantom needs_approval.
+	out = propose(t, st, "task-out2", "env-o2-again", send(contract, "eff-o-2"))
+	if out.Record.Decision != task.EffectDeny || out.Record.Code != task.ErrCodeEffectFrozen {
+		t.Fatalf("re-proposal on terminal task = %+v", out)
+	}
+}
+
+// Review finding 3: a transient freeze/pause deny is re-decided
+// on re-proposal after the stop lifts — same key, fresh
+// approval request for sensitive effects, allow for internal.
+func TestEffectTransientDenyRedecided(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	contract := createEffectTask(t, st, "task-redecide",
+		[]task.EffectType{task.EffectInternalWrite, task.EffectExternalSend})
+	now := t0.Add(30 * time.Minute)
+	send := task.EffectProposal{
+		EffectType: task.EffectExternalSend, ContextHandle: contract.ContextHandle,
+		Description: "send", Target: "client@example.com",
+		IdempotencyKey: "eff-rd-1", PlanRevision: 1,
+	}
+
+	// Proposed under freeze: deny, no approval. After unfreeze,
+	// same key re-decides to needs_approval with a decidable
+	// request; approval then allows and confirmation consumes.
+	if _, err := st.FreezeEffects(FreezeScopeGlobal, "", "owner", "incident", now); err != nil {
+		t.Fatal(err)
+	}
+	out := propose(t, st, "task-redecide", "env-rd1", send)
+	if out.Record.Decision != task.EffectDeny || out.Record.ApprovalID != "" {
+		t.Fatalf("frozen proposal = %+v", out)
+	}
+	effectID := out.Record.ID
+	if _, err := st.UnfreezeEffects(FreezeScopeGlobal, "", "owner", "resolved", now); err != nil {
+		t.Fatal(err)
+	}
+	out = propose(t, st, "task-redecide", "env-rd1-again", send)
+	if !out.Duplicate || out.Record.ID != effectID ||
+		out.Record.Decision != task.EffectNeedsApproval ||
+		out.Record.Code != task.ErrCodeEffectNeedsOwnerApproval ||
+		out.Record.ApprovalID == "" || out.Record.ApprovalState != ApprovalPending ||
+		out.Record.OriginalDecision != task.EffectDeny {
+		t.Fatalf("redecided proposal = %+v", out)
+	}
+	if _, _, err := st.DecideOwnerApproval(out.Record.ApprovalID, true, "owner", "ok", now); err != nil {
+		t.Fatal(err)
+	}
+	out = propose(t, st, "task-redecide", "env-rd1-approved", send)
+	if out.Record.Decision != task.EffectAllow {
+		t.Fatalf("redecided approved re-proposal = %+v", out)
+	}
+	if out := confirmEffect(t, st, "task-redecide", "env-rd-c1", task.EffectConfirmation{
+		EffectID: effectID, IdempotencyKey: "eff-rd-1", Receipt: "sent", PlanRevision: 1,
+	}); out.Refusal != "" || out.Record.ApprovalState != ApprovalConsumed {
+		t.Fatalf("confirm redecided = %+v", out)
+	}
+
+	// Proposed under pause: sensitive and internal both deny;
+	// after resume both re-decide (needs_approval / allow).
+	if _, _, err := st.ApplyRelayedOverride("task-redecide", "worker-a", "pause",
+		"owner said stop", "", "ovr-rd-1", "env-ovr-rd", now); err != nil {
+		t.Fatal(err)
+	}
+	send2 := send
+	send2.IdempotencyKey = "eff-rd-2"
+	out = propose(t, st, "task-redecide", "env-rd2", send2)
+	if out.Record.Decision != task.EffectDeny || out.Record.Code != task.ErrCodeEffectFrozen {
+		t.Fatalf("paused sensitive proposal = %+v", out)
+	}
+	write := task.EffectProposal{
+		EffectType: task.EffectInternalWrite, ContextHandle: contract.ContextHandle,
+		Description: "write", Target: "workspace/x.md",
+		IdempotencyKey: "eff-rd-write", PlanRevision: 1,
+	}
+	out = propose(t, st, "task-redecide", "env-rd3", write)
+	if out.Record.Decision != task.EffectDeny || out.Record.Code != task.ErrCodeEffectFrozen {
+		t.Fatalf("paused internal proposal = %+v", out)
+	}
+	if _, err := st.ResumeOwnerPause("task-redecide", "maestro", "owner resumed", now); err != nil {
+		t.Fatal(err)
+	}
+	out = propose(t, st, "task-redecide", "env-rd2-again", send2)
+	if out.Record.Decision != task.EffectNeedsApproval || out.Record.ApprovalID == "" {
+		t.Fatalf("redecided paused sensitive = %+v", out)
+	}
+	out = propose(t, st, "task-redecide", "env-rd3-again", write)
+	if out.Record.Decision != task.EffectAllow || out.Record.Code != "" {
+		t.Fatalf("redecided paused internal = %+v", out)
+	}
+	if err := st.VerifyAudit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review finding 4: approval binds plan revision + context
+// handle; a narrowing that bumps the revision makes it
+// unspendable — a new effect needs a fresh approval.
+func TestEffectApprovalBoundToPlanRevision(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	contract := createEffectTask(t, st, "task-narrow",
+		[]task.EffectType{task.EffectExternalSend})
+	now := t0.Add(30 * time.Minute)
+	send := task.EffectProposal{
+		EffectType: task.EffectExternalSend, ContextHandle: contract.ContextHandle,
+		Description: "send", Target: "client@example.com",
+		IdempotencyKey: "eff-n-1", PlanRevision: 1,
+	}
+	out := propose(t, st, "task-narrow", "env-n1", send)
+	effectID, approvalID := out.Record.ID, out.Record.ApprovalID
+	if _, _, err := st.DecideOwnerApproval(approvalID, true, "owner", "ok", now); err != nil {
+		t.Fatal(err)
+	}
+	// Owner narrows: pause with narrowed scope, resume bumps
+	// the plan revision and returns the task for re-accept.
+	if _, _, err := st.ApplyRelayedOverride("task-narrow", "worker-a", "narrow",
+		"owner narrowed scope", "only the summary, no attachment",
+		"ovr-n-1", "env-ovr-n", now); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := st.ResumeOwnerPause("task-narrow", "maestro", "owner resumed narrowed", now)
+	if err != nil || resumed.PlanRevision != 2 || resumed.State != TaskAssigned {
+		t.Fatalf("resumed = %+v err=%v", resumed, err)
+	}
+	if _, err := st.RecordAccept("task-narrow", "worker-a", true, "", "env-n-acc", now); err != nil {
+		t.Fatal(err)
+	}
+	send.PlanRevision = 2
+	out = propose(t, st, "task-narrow", "env-n1-again", send)
+	if out.Record.Decision != task.EffectDeny || out.Record.Code != task.ErrCodeEffectFrozen {
+		t.Fatalf("approved re-proposal under new plan = %+v", out)
+	}
+	if out := confirmEffect(t, st, "task-narrow", "env-n-c1", task.EffectConfirmation{
+		EffectID: effectID, IdempotencyKey: "eff-n-1", Receipt: "sent", PlanRevision: 2,
+	}); out.Refusal != "approval_binding_mismatch" {
+		t.Fatalf("confirm under new plan = %+v", out)
+	}
+	if req, _, _ := st.GetApproval(approvalID); req.State != ApprovalApproved {
+		t.Fatalf("approval consumed under new plan: %+v", req)
+	}
+	// A new effect under the new plan gets a fresh request.
+	send.IdempotencyKey = "eff-n-2"
+	out = propose(t, st, "task-narrow", "env-n2", send)
+	if out.Record.Decision != task.EffectNeedsApproval ||
+		out.Record.ApprovalID == "" || out.Record.ApprovalID == approvalID {
+		t.Fatalf("new effect under new plan = %+v", out)
 	}
 	if err := st.VerifyAudit(); err != nil {
 		t.Fatal(err)

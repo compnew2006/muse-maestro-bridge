@@ -267,11 +267,27 @@ func createApprovalTx(tx *sql.Tx, kind, subject, taskID, actionKey string,
 	return req, nil
 }
 
-func supersedePendingApprovalsTx(tx *sql.Tx, taskID, reason string, now time.Time) error {
+// supersedePendingApprovalsTx supersedes pending approvals of
+// the named kinds only. Callers decide per path (phase 3
+// review): outcome paths moot only the task gate, never a
+// per-effect request; cancellation moots both, and the effect
+// then denies explicitly as terminal; sensitivity lowering
+// moots only the task gate (a sensitive-effect task cannot be
+// lowered at all, so no effect request can exist there).
+func supersedePendingApprovalsTx(tx *sql.Tx, taskID, reason string, now time.Time, kinds ...string) error {
+	if len(kinds) == 0 {
+		kinds = []string{ApprovalKindTaskSensitive}
+	}
+	placeholders := make([]string, len(kinds))
+	args := []any{ApprovalSuperseded, taskID, ApprovalPending}
+	for i, kind := range kinds {
+		placeholders[i] = "?"
+		args = append(args, kind)
+	}
 	_, err := tx.Exec(
 		`UPDATE owner_approvals SET state = ?
-		 WHERE task_id = ? AND state = ?`,
-		ApprovalSuperseded, taskID, ApprovalPending)
+		 WHERE task_id = ? AND state = ? AND kind IN (`+
+			strings.Join(placeholders, ",")+`)`, args...)
 	return err
 }
 
@@ -370,7 +386,8 @@ func closeOpenRoundTx(tx *sql.Tx, taskID, state string, now time.Time) error {
 // cleared. A running never-auto-retry task is refused by callers
 // before this — its fate resolves first.
 func cancelTaskOwnerTx(tx *sql.Tx, t *Task, now time.Time) error {
-	if err := supersedePendingApprovalsTx(tx, t.ID, "owner cancelled", now); err != nil {
+	if err := supersedePendingApprovalsTx(tx, t.ID, "owner cancelled", now,
+		ApprovalKindTaskSensitive, ApprovalKindEffect); err != nil {
 		return err
 	}
 	if err := closeOpenRoundTx(tx, t.ID, "cancelled", now); err != nil {
@@ -607,7 +624,8 @@ func (s *Store) LowerSensitivity(taskID string, target task.Sensitivity, actor, 
 }
 
 func lowerSensitivityTx(tx *sql.Tx, t *Task, target task.Sensitivity, actor, reason string, now time.Time) error {
-	if err := supersedePendingApprovalsTx(tx, t.ID, "sensitivity lowered by owner", now); err != nil {
+	if err := supersedePendingApprovalsTx(tx, t.ID, "sensitivity lowered by owner", now,
+		ApprovalKindTaskSensitive); err != nil {
 		return err
 	}
 	t.Sensitivity = target
