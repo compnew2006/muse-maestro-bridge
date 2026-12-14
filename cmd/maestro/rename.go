@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -44,6 +45,30 @@ func (c *cliEnv) cmdRename(args []string) error {
 		printApproval(c, req)
 		return nil
 	}
+	if *member != "" || *to != "" {
+		// --approval executes exactly the approved from->to; a
+		// --member/--to that disagrees is an operator error,
+		// never a silent override.
+		req, found, err := st.GetApproval(*approval)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("approval %s not found", *approval)
+		}
+		var key struct {
+			From string `json:"from"`
+			To   string `json:"to"`
+		}
+		if err := json.Unmarshal([]byte(req.ActionKey), &key); err != nil {
+			return err
+		}
+		if (*member != "" && *member != key.From) || (*to != "" && *to != key.To) {
+			return fmt.Errorf(
+				"--member/--to (%s -> %s) do not match approval %s (%s -> %s); refusing",
+				*member, *to, *approval, key.From, key.To)
+		}
+	}
 	result, err := st.ExecuteMemberRename(*approval, "maestro", now)
 	if err != nil {
 		return err
@@ -53,12 +78,12 @@ func (c *cliEnv) cmdRename(args []string) error {
 		result.OldName, result.Member.Name, result.Member.CurrentRole,
 		result.Member.Confirmed, result.OldFingerprint, result.NewFingerprint)
 	if result.RevokedInvites > 0 {
-		fmt.Fprintf(c.stdout, "revoked %d live invite(s) bound to %s\n",
-			result.RevokedInvites, result.OldName)
+		fmt.Fprintf(c.stdout, "revoked %d live invite(s) bound to %s or %s\n",
+			result.RevokedInvites, result.OldName, result.Member.Name)
 	}
 	if result.SupersededApprovals > 0 {
-		fmt.Fprintf(c.stdout, "superseded %d pending approval(s) naming %s; re-request under %s\n",
-			result.SupersededApprovals, result.OldName, result.Member.Name)
+		fmt.Fprintf(c.stdout, "superseded %d pending approval(s) naming %s or %s; re-request under %s\n",
+			result.SupersededApprovals, result.OldName, result.Member.Name, result.Member.Name)
 	}
 	fmt.Fprintf(c.stdout,
 		"%s stays reserved and routes to %s until rename-release. Next live steps: rename the mailbox row in D1 (mailbox/README.md), then the member runs: client rename --from %s --to %s\n",
@@ -89,6 +114,15 @@ func (c *cliEnv) cmdRenameRelease(args []string) error {
 		if *member == "" {
 			return fmt.Errorf("--member is required")
 		}
+		unacked, err := st.UnackedOldNameMail(*member)
+		if err != nil {
+			return err
+		}
+		if unacked > 0 {
+			fmt.Fprintf(c.stdout,
+				"WARNING: %d unacked queue envelope(s) still carry %s; drain them (member polls/acks under the new name) before executing — execution refuses until they are acked, and after a fresh join late mail under %s belongs to the new holder\n",
+				unacked, *member, *member)
+		}
 		req, err := st.RequestMemberNameRelease(*member, "maestro", *reason, now)
 		if err != nil {
 			return err
@@ -99,13 +133,33 @@ func (c *cliEnv) cmdRenameRelease(args []string) error {
 		printApproval(c, req)
 		return nil
 	}
+	if *member != "" {
+		req, found, err := st.GetApproval(*approval)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("approval %s not found", *approval)
+		}
+		var key struct {
+			OldName string `json:"old_name"`
+		}
+		if err := json.Unmarshal([]byte(req.ActionKey), &key); err != nil {
+			return err
+		}
+		if *member != key.OldName {
+			return fmt.Errorf(
+				"--member %s does not match approval %s (release of %s); refusing",
+				*member, *approval, key.OldName)
+		}
+	}
 	alias, err := st.ExecuteMemberNameRelease(*approval, "maestro", now)
 	if err != nil {
 		return err
 	}
 	_, _ = st.ClearAlerts("owner_approval_needed:"+*approval, alias.OldName, now)
-	fmt.Fprintf(c.stdout, "released %s (was renamed to %s); it may now be invited and joined fresh. Drain any in-flight mail under %s first: after a new join it belongs to the new holder.\n",
-		alias.OldName, alias.NewName, alias.OldName)
+	fmt.Fprintf(c.stdout, "released %s (was renamed to %s); no unacked queue mail carried it, and it may now be invited and joined fresh.\n",
+		alias.OldName, alias.NewName)
 	return nil
 }
 

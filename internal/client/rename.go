@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"wakilmesh/internal/protocol"
 )
@@ -20,16 +21,123 @@ import (
 //
 // Crash safety: the database moves first, then the identity file
 // is atomically replaced. A crash in between leaves identity=old,
-// database=new, previous_member=old, which Open recognizes and
-// completes by rewriting the identity file — the member is never
-// stranded with a mismatched pair.
+// database=new, previous_member containing old, which Open
+// recognizes and completes by rewriting the identity file — the
+// member is never stranded with a mismatched pair.
+//
+// A running daemon (serve) or MCP bridge holds the identity in
+// memory while another process renames: every cycle/poll/send/
+// status first refreshes the in-memory identity from the
+// database (refreshIdentityLocked), so mail addressed to the new
+// name is never dropped as wrong_recipient by a stale process.
+// No daemon or bridge restart is needed after a rename.
+//
+// previous_member is a comma-joined list, most recent first
+// (member names cannot contain commas): a chain A->B->C keeps
+// accepting and opening mail sealed to A or B, same keys.
 
-// PreviousMember returns the name this member was renamed from,
-// "" if never renamed. Mail addressed to it is still accepted
-// and opened (it was sealed to the same keys under that name).
+// PreviousMembers returns every name this member was renamed
+// from, most recent first. Mail addressed to any of them is
+// still accepted and opened (sealed to the same keys).
+func (c *Client) PreviousMembers() []string {
+	raw, _ := c.meta("previous_member")
+	return parsePreviousMembers(raw)
+}
+
+func parsePreviousMembers(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := parts[:0]
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// PreviousMember returns the most recent previous name, "" if
+// never renamed.
 func (c *Client) PreviousMember() string {
-	previous, _ := c.meta("previous_member")
-	return previous
+	previous := c.PreviousMembers()
+	if len(previous) == 0 {
+		return ""
+	}
+	return previous[0]
+}
+
+func (c *Client) isPreviousName(name string) bool {
+	for _, previous := range c.PreviousMembers() {
+		if previous == name {
+			return true
+		}
+	}
+	return false
+}
+
+// RefreshIdentity adopts a rename another process committed to
+// the shared database (daemon/MCP processes hold the identity in
+// memory). It is a no-op when the database still names this
+// identity, and refuses a database that names somebody else
+// without this identity in its previous-name list.
+func (c *Client) RefreshIdentity() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.refreshIdentityLocked()
+}
+
+// refreshIdentityLocked is RefreshIdentity with c.mu held. The
+// identity file may already carry the new name (the renaming
+// process finished) or still the old one (it crashed after the
+// database move; this process completes the file replace, as
+// Open does). Either way the keys must be this identity's keys
+// re-expressed under the new name — anything else is refused
+// and the in-memory identity is left untouched.
+func (c *Client) refreshIdentityLocked() error {
+	member, err := c.meta("member")
+	if err != nil {
+		return err
+	}
+	if member == "" || member == c.identity.Member() {
+		return nil
+	}
+	if !c.isPreviousName(c.identity.Member()) {
+		return fmt.Errorf(
+			"client: database belongs to %q, this process is %q and not in its previous names; refusing to adopt",
+			member, c.identity.Member())
+	}
+	renamed, err := c.identity.Renamed(member)
+	if err != nil {
+		return err
+	}
+	if c.identityPath != "" {
+		onDisk, err := loadIdentityFile(c.identityPath)
+		if err != nil {
+			return err
+		}
+		switch onDisk.Member() {
+		case member:
+			if onDisk.Fingerprint() != renamed.Fingerprint() {
+				return fmt.Errorf(
+					"client: identity file for %q does not carry this process's keys; refusing to adopt", member)
+			}
+		case c.identity.Member():
+			if _, err := completeInterruptedRename(c.identity, c.identityPath, member); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf(
+				"client: identity file is %q, database belongs to %q; refusing to adopt",
+				onDisk.Member(), member)
+		}
+	}
+	old := c.identity.Member()
+	c.identity = renamed
+	c.logger.Info("adopted member rename committed by another process",
+		"from", old, "to", member, "new_fingerprint", renamed.Fingerprint())
+	return nil
 }
 
 // Rename moves the local identity and database from the expected
@@ -50,6 +158,17 @@ func (c *Client) Rename(from, to string) (oldFingerprint, newFingerprint string,
 	if to == from {
 		return "", "", fmt.Errorf("client: %q is already the member name", to)
 	}
+	if to == "owner" {
+		return "", "", fmt.Errorf("client: member name %q is reserved for the owner", to)
+	}
+	if c.isPreviousName(to) {
+		// A previous name is a reserved alias at the maestro
+		// until explicitly released; taking it back locally
+		// would split identity from the roster. A rename back
+		// is a new maestro rename after release, never this.
+		return "", "", fmt.Errorf(
+			"client: %q is a previous name of this member (reserved alias); refusing to take it back", to)
+	}
 	if to == c.maestroName {
 		return "", "", fmt.Errorf("client: %q is the pinned maestro name", to)
 	}
@@ -67,13 +186,14 @@ func (c *Client) Rename(from, to string) (oldFingerprint, newFingerprint string,
 		return "", "", err
 	}
 	now := c.now().UTC()
+	previous := strings.Join(append([]string{from}, c.PreviousMembers()...), ",")
 	// Database first: Open completes a crash-interrupted rename
 	// from previous_member (see above).
 	if err := c.tx(func(tx *sql.Tx) error {
 		if err := setMetaTx(tx, "member", to); err != nil {
 			return err
 		}
-		if err := setMetaTx(tx, "previous_member", from); err != nil {
+		if err := setMetaTx(tx, "previous_member", previous); err != nil {
 			return err
 		}
 		return setMetaTx(tx, "renamed_at", formatTime(now))
@@ -161,7 +281,7 @@ func (c *Client) RenamePeer(from, to, fingerprint string) error {
 	if !protocol.ValidMemberName(to) {
 		return fmt.Errorf("client: invalid member name %q", to)
 	}
-	if to == c.Member() || to == c.PreviousMember() {
+	if to == c.Member() || c.isPreviousName(to) {
 		return fmt.Errorf("client: cannot pin own identity as a peer")
 	}
 	peer, ok, err := c.peer(from)

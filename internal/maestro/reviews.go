@@ -222,7 +222,7 @@ func (s *Service) RaiseSensitivityWithActions(ctx context.Context, taskID, actor
 // raise the persisted alert that is their surface.
 func (s *Service) afterReviewOutcome(ctx context.Context, env protocol.Envelope, outcome *store.TaskOutcome) {
 	if outcome.Refusal != "" {
-		s.raiseAlert(ctx, "review_verdict_refused", env.From,
+		s.raiseAlert(ctx, "review_verdict_refused", s.canonical(env.From),
 			fmt.Sprintf("verdict %s from %s for task %s refused (%s); recorded, no transition",
 				env.ID, env.From, env.TaskID, outcome.Refusal))
 		s.notifyMember(ctx, env.From, "review_verdict_refused", env.TaskID,

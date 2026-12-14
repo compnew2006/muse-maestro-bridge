@@ -761,12 +761,16 @@ only; there is no web dashboard.
   owner approves, `maestro rename --approval <id>`), then the mailbox
   row in D1 (same token, new `member_id`; see `mailbox/README.md`),
   then the member runs `client rename --from <old> --to <new>` and
-  announces under the new name. The old name stays **reserved**: mail
+  announces under the new name. A running serve daemon or MCP
+  bridge on the same database adopts the new name on its next
+  cycle/send/status — never restart it for a rename, and mail
+  to any previous name (chain A->B->C) still opens. The old name stays **reserved**: mail
   signed/sealed under it still routes and opens, but no invite, join,
   or rename may claim it until the owner explicitly releases it
-  (`maestro rename-release`, its own approval) — drain in-flight mail
-  first, because after a fresh join claims the name, late mail under
-  it belongs to the new holder. Peers re-pin the renamed member with
+  (`maestro rename-release`, its own approval) — the request warns
+  with the unacked old-name mail count and execution refuses until
+  it drains, because after a fresh join claims the name, late mail
+  under it belongs to the new holder. Peers re-pin the renamed member with
   `client peer-rename --from <old> --to <new> --fingerprint <new>`,
   the new fingerprint read through the owner's channel. The maestro
   itself is never renamed this way: every client pins its name and

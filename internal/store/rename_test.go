@@ -287,16 +287,37 @@ func TestRenameReservedNameAndAliasRouting(t *testing.T) {
 	fromNew := sealed(t, renamed, maestro.Public(), "m-from-new", "task-1", t0)
 	accept(t, st, fromNew, true, false, t0)
 
-	// Release needs its own approval, then the name is free.
+	// Release needs its own approval; the request warns about
+	// unacked old-name mail, and execution refuses until it is
+	// drained (without burning the approval).
+	if n, err := st.UnackedOldNameMail("worker-a"); err != nil || n != 2 {
+		t.Fatalf("unacked old-name mail = %d err=%v, want 2", n, err)
+	}
 	relReq, err := st.RequestMemberNameRelease("worker-a", "maestro", "second account joins", t0)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(relReq.Detail, "WARNING: 2 unacked") {
+		t.Fatalf("release request detail lacks drain warning: %q", relReq.Detail)
 	}
 	if _, err := st.ExecuteMemberNameRelease(relReq.ID, "maestro", t0); !errors.Is(err, ErrOwnerGate) {
 		t.Fatalf("pending release err = %v, want owner gate", err)
 	}
 	if _, _, err := st.DecideOwnerApproval(relReq.ID, true, "owner", "approved", t0); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := st.ExecuteMemberNameRelease(relReq.ID, "maestro", t0); err == nil ||
+		!strings.Contains(err.Error(), "refusing to release") {
+		t.Fatalf("release with unacked old-name mail err = %v, want refusal", err)
+	}
+	if _, err := st.AckQueue("maestro", []string{"m-from-old"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AckQueue("worker-b", []string{"m-to-old"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.UnackedOldNameMail("worker-a"); err != nil || n != 0 {
+		t.Fatalf("unacked after drain = %d err=%v, want 0", n, err)
 	}
 	alias, err := st.ExecuteMemberNameRelease(relReq.ID, "maestro", t0)
 	if err != nil || alias.State != AliasReleased || alias.ReleasedAt == nil {
@@ -331,5 +352,52 @@ func TestRenameBackAndChain(t *testing.T) {
 	}
 	if resolved, via, _ := st.ResolveMemberName("worker-b"); !via || resolved != "worker-a" {
 		t.Fatalf("resolve worker-b = %q via=%v, want worker-a", resolved, via)
+	}
+}
+
+// Repair: invites and approvals bound to the NEW name die with
+// the rename too — a pre-issued invite for the target name (the
+// colliding invite this feature replaces) must not join anyone,
+// and pending approvals naming either name are superseded.
+func TestRenameRevokesNewNameInvitesAndApprovals(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	if _, err := issueInviteApproved(t, st, "worker-a", protocol.RoleWorker, time.Hour, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := issueInviteApproved(t, st, "worker-b", protocol.RoleWorker, time.Hour, t0); err != nil {
+		t.Fatal(err)
+	}
+	pendingOld, err := st.RequestRoleChange("worker-a", protocol.RoleReviewer, false,
+		"maestro", "promote later", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingNew, err := st.RequestInvite("worker-b", protocol.RoleWorker, time.Hour,
+		"maestro", "another invite for the new name", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result := renameApproved(t, st, "worker-a", "worker-b")
+	if result.RevokedInvites != 2 || result.SupersededApprovals != 2 {
+		t.Fatalf("revoked invites=%d superseded=%d, want 2/2 (both names)",
+			result.RevokedInvites, result.SupersededApprovals)
+	}
+	for _, id := range []string{pendingOld.ID, pendingNew.ID} {
+		req, found, err := st.GetApproval(id)
+		if err != nil || !found || req.State != ApprovalSuperseded {
+			t.Fatalf("approval %s state=%q found=%v err=%v, want superseded",
+				id, req.State, found, err)
+		}
+	}
+	var live int
+	if err := st.db.QueryRow(
+		`SELECT COUNT(*) FROM invites WHERE member IN ('worker-a', 'worker-b')
+		 AND consumed_at IS NULL AND revoked = 0`).Scan(&live); err != nil {
+		t.Fatal(err)
+	}
+	if live != 0 {
+		t.Fatalf("live invites for either name = %d, want 0", live)
 	}
 }

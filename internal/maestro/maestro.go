@@ -386,7 +386,7 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 				// itself stays queued for the maestro as record.
 				if payload, err := env.OpenPayload(s.identity); err == nil {
 					if unavailable, err := chat.ParseUnavailable(payload); err == nil {
-						s.raiseAlert(ctx, "chat_unavailable", env.From, fmt.Sprintf(
+						s.raiseAlert(ctx, "chat_unavailable", s.canonical(env.From), fmt.Sprintf(
 							"member %s could not open side chat %q (%s): %s",
 							env.From, unavailable.Topic, unavailable.ReasonCode, unavailable.Detail))
 					}

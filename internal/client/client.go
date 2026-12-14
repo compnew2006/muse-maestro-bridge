@@ -324,10 +324,9 @@ func Open(dbPath, identityPath string, opts Options) (*Client, error) {
 	if member != identity.Member() {
 		// A rename whose database move committed but whose
 		// identity-file replace crashed (ADR-0011) completes
-		// here: previous_member is the identity's name, member
-		// is the new one, keys are the same either way.
-		previous, _ := c.meta("previous_member")
-		if previous != identity.Member() {
+		// here: previous_member lists the identity's name,
+		// member is the new one, keys are the same either way.
+		if !c.isPreviousName(identity.Member()) {
 			c.Close()
 			return nil, fmt.Errorf("client: identity is %q, database belongs to %q", identity.Member(), member)
 		}
@@ -336,9 +335,9 @@ func Open(dbPath, identityPath string, opts Options) (*Client, error) {
 			c.Close()
 			return nil, err
 		}
+		c.logger.Info("completed interrupted member rename", "from", identity.Member(), "to", member)
 		identity = renamed
 		c.identity = renamed
-		c.logger.Info("completed interrupted member rename", "from", previous, "to", member)
 	}
 	role, _ := c.meta("role")
 	if protocol.Role(role) != identity.Role() {
@@ -741,7 +740,7 @@ func (c *Client) AddPeer(pub protocol.PublicIdentity, fingerprint string, replac
 	if fingerprint == "" || fingerprint != fp {
 		return fmt.Errorf("client: peer %q fingerprint %s does not match the supplied fingerprint", pub.Member, fp)
 	}
-	if pub.Member == c.Member() {
+	if pub.Member == c.Member() || c.isPreviousName(pub.Member) {
 		return errors.New("client: cannot pin own identity as a peer")
 	}
 	if pub.Member == c.maestroName {
@@ -800,6 +799,7 @@ func (c *Client) RevokePeer(member string) error {
 type Status struct {
 	Member               string
 	PreviousMember       string
+	PreviousMembers      []string
 	Role                 protocol.Role
 	Fingerprint          string
 	Maestro              string
@@ -834,12 +834,20 @@ type Status struct {
 // Status reads current state, including visible failure and
 // refusal/rejection counts.
 func (c *Client) Status() (Status, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// A long-lived process (daemon, MCP bridge) reports the
+	// current name after another process renames, never the
+	// stale in-memory one.
+	if err := c.refreshIdentityLocked(); err != nil {
+		return Status{}, err
+	}
 	cfg, err := c.loadConfig()
 	if err != nil {
 		return Status{}, err
 	}
 	status := Status{
-		Member: c.Member(), PreviousMember: c.PreviousMember(),
+		Member: c.Member(), PreviousMember: c.PreviousMember(), PreviousMembers: c.PreviousMembers(),
 		Role: c.Role(), Fingerprint: c.Fingerprint(),
 		Maestro: c.maestroName, SkillVersion: cfg.skillVersion,
 		Capabilities: cfg.capabilities, MailboxURL: c.mailboxURL,

@@ -73,7 +73,7 @@ func (s *Service) renotifyAllocation(ctx context.Context, env protocol.Envelope)
 	}
 	for i := len(art.Versions) - 1; i >= 0; i-- {
 		v := art.Versions[i]
-		if v.SubmittedBy == env.From && v.SHA256 == m.SHA256 && v.BaseVersion == m.BaseVersion {
+		if v.SubmittedBy == s.canonical(env.From) && v.SHA256 == m.SHA256 && v.BaseVersion == m.BaseVersion {
 			s.afterFileOutcome(ctx, env, &store.FileOutcome{
 				ArtifactID: v.ArtifactID, Version: v.Version, State: v.State,
 				Conflict: v.Conflict, Complete: v.State != store.ArtifactReceiving,

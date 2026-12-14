@@ -66,9 +66,12 @@ to whatever `member_id` the row carries. After the maestro
 rename executes (`maestro rename --approval …`) and before the
 member runs `client rename`, the operator runs
 `rename-member.sql` against this D1 database with the two names
-substituted: `members.member_id` and unacked `messages`
-sender/recipient move to the new name, unused invites bound to
-the old name are deleted, `token_hash` is untouched. Verify with
+substituted, as one batch in order: an in-SQL guard first
+refuses (before any write) unless the old row exists and the
+new name is free, then `members.member_id` and unacked
+`messages` sender/recipient move to the new name, unused
+invites bound to either name are deleted, `token_hash` is
+untouched. Verify with
 the SELECTs in that file (exactly the new row; zero unacked mail
 under the old name), then the member renames locally and
 announces. If the D1 step fails or is delayed, the member stays

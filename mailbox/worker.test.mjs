@@ -203,3 +203,72 @@ test("member rename in D1 keeps the same token working under the new name", asyn
   assert.equal(sent.status, 200);
   assert.equal(db.messages.get("m2").sender, "worker-b");
 });
+
+// ADR-0011 repair: execute the real rename-member.sql (not a
+// simulation) against node:sqlite with the real schema. D1 is
+// SQLite, so the guard constraint, statement order, and row
+// effects proven here are the ones the operator batch runs;
+// only D1's batch transport itself is not exercised.
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+
+function renameDB() {
+  const db = new DatabaseSync(":memory:");
+  db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+  return db;
+}
+function runRenameSQL(db, oldName, newName) {
+  const sql = readFileSync(new URL("./rename-member.sql", import.meta.url), "utf8")
+    .replaceAll("OLD_NAME", oldName)
+    .replaceAll("NEW_NAME", newName);
+  db.exec(sql);
+}
+function seedRename(db) {
+  db.exec(`
+    INSERT INTO members VALUES ('worker-a', 'hash-a', '2026-12-14T00:00:00Z', NULL);
+    INSERT INTO invites VALUES ('inv-old', 'worker-a', '2026-12-15T00:00:00Z', NULL);
+    INSERT INTO invites VALUES ('inv-new', 'worker-b', '2026-12-15T00:00:00Z', NULL);
+    INSERT INTO invites VALUES ('inv-used', 'worker-a', '2026-12-15T00:00:00Z', '2026-12-14T01:00:00Z');
+    INSERT INTO messages VALUES ('m1', 'maestro', 'worker-a', 'sealed', '2026-12-14T00:00:00Z', NULL, NULL);
+    INSERT INTO messages VALUES ('m2', 'worker-a', 'maestro', 'sealed', '2026-12-14T00:00:00Z', NULL, NULL);
+    INSERT INTO messages VALUES ('m3', 'maestro', 'worker-a', 'sealed', '2026-12-14T00:00:00Z', NULL, '2026-12-14T02:00:00Z');
+  `);
+}
+
+test("rename-member.sql moves member, unacked mail, deletes both invites", () => {
+  const db = renameDB();
+  seedRename(db);
+  runRenameSQL(db, "worker-a", "worker-b");
+  const member = db.prepare("SELECT member_id, token_hash FROM members").all();
+  assert.deepEqual(member.map((r) => [r.member_id, r.token_hash]), [["worker-b", "hash-a"]]);
+  const msgs = db.prepare("SELECT id, sender, recipient FROM messages ORDER BY id").all();
+  assert.deepEqual(msgs.map((r) => [r.id, r.sender, r.recipient]), [
+    ["m1", "maestro", "worker-b"],
+    ["m2", "worker-b", "maestro"],
+    ["m3", "maestro", "worker-a"], // acked history keeps the old name
+  ]);
+  const invites = db.prepare("SELECT invite_hash FROM invites ORDER BY invite_hash").all();
+  assert.deepEqual(invites.map((r) => r.invite_hash), ["inv-used"]);
+});
+
+test("rename-member.sql guard refuses when the new name already exists", () => {
+  const db = renameDB();
+  seedRename(db);
+  db.exec("INSERT INTO members VALUES ('worker-b', 'hash-b', '2026-12-14T00:00:00Z', NULL)");
+  assert.throws(() => runRenameSQL(db, "worker-a", "worker-b"), /CHECK|constraint/i);
+  // Nothing moved and no invite was deleted: guard runs first.
+  const members = db.prepare("SELECT member_id FROM members ORDER BY member_id").all();
+  assert.deepEqual(members.map((r) => r.member_id), ["worker-a", "worker-b"]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM invites").get().n, 3);
+  assert.equal(
+    db.prepare("SELECT COUNT(*) AS n FROM messages WHERE recipient = 'worker-b' OR sender = 'worker-b'").get().n, 0);
+});
+
+test("rename-member.sql guard refuses when the old row is missing", () => {
+  const db = renameDB();
+  seedRename(db);
+  assert.throws(() => runRenameSQL(db, "ghost", "worker-b"), /CHECK|constraint/i);
+  const members = db.prepare("SELECT member_id FROM members").all();
+  assert.deepEqual(members.map((r) => r.member_id), ["worker-a"]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM invites").get().n, 3);
+});

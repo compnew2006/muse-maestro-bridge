@@ -336,25 +336,27 @@ func renameMemberTx(tx *sql.Tx, member Member, to, newFingerprint, actor, reason
 		OldName: from, OldFingerprint: member.Fingerprint,
 		NewFingerprint: newFingerprint, ApprovalID: approvalID,
 	}
-	// Live invites bound to the old name die with the rename: a
-	// secret issued for the old identity must not join anyone
-	// under either name afterwards.
+	// Live invites bound to either name die with the rename: a
+	// secret issued for the old identity, or pre-issued for the
+	// new name (the colliding invite this feature replaces),
+	// must not join anyone under either name afterwards.
 	res, err := tx.Exec(
 		`UPDATE invites SET revoked = 1
-		 WHERE member = ? AND consumed_at IS NULL AND revoked = 0`, from)
+		 WHERE member IN (?, ?) AND consumed_at IS NULL AND revoked = 0`, from, to)
 	if err != nil {
 		return result, err
 	}
 	if n, _ := res.RowsAffected(); n > 0 {
 		result.RevokedInvites = int(n)
 	}
-	// Other pending/approved one-shot approvals naming the old
-	// member (role, invite) are mooted: their action keys bind
-	// the old name. The operator re-requests under the new name.
+	// Other pending/approved one-shot approvals naming either
+	// name (role, invite) are mooted: their action keys bind a
+	// name whose meaning just changed. The operator re-requests
+	// under the new name. The executing approval is exempt.
 	res, err = tx.Exec(
 		`UPDATE owner_approvals SET state = ?
-		 WHERE subject = ? AND state IN (?, ?) AND id != ?`,
-		ApprovalSuperseded, from, ApprovalPending, ApprovalApproved, approvalID)
+		 WHERE subject IN (?, ?) AND state IN (?, ?) AND id != ?`,
+		ApprovalSuperseded, from, to, ApprovalPending, ApprovalApproved, approvalID)
 	if err != nil {
 		return result, err
 	}
@@ -506,6 +508,53 @@ func renameInNameListTx(tx *sql.Tx, table, column, keyExpr, from, to string) err
 	return nil
 }
 
+// unackedOldNameMailTx counts unacked queue envelopes that still
+// carry the old name on the wire (sealed to it or signed from
+// it). Routing columns moved to the new name at rename time, so
+// the wire is the record: releasing while these are unacked
+// would hand them to whoever joins under the old name next.
+func unackedOldNameMailTx(tx *sql.Tx, oldName, newName string) (int, error) {
+	rows, err := tx.Query(
+		`SELECT wire FROM queue
+		 WHERE acked_at IS NULL AND (to_member IN (?, ?) OR from_member IN (?, ?))`,
+		oldName, newName, oldName, newName)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var wire []byte
+		if err := rows.Scan(&wire); err != nil {
+			return 0, err
+		}
+		env, err := protocol.Decode(wire)
+		if err != nil {
+			continue
+		}
+		if env.To == oldName || env.From == oldName {
+			count++
+		}
+	}
+	return count, rows.Err()
+}
+
+// UnackedOldNameMail reports how many unacked queue envelopes
+// still carry a reserved old name; release execution refuses
+// while it is non-zero, and the request warns with the count.
+func (s *Store) UnackedOldNameMail(oldName string) (int, error) {
+	var count int
+	err := s.withTx(func(tx *sql.Tx) error {
+		a, err := validateReleaseTx(tx, oldName)
+		if err != nil {
+			return err
+		}
+		count, err = unackedOldNameMailTx(tx, oldName, a.NewName)
+		return err
+	})
+	return count, err
+}
+
 type releaseKey struct {
 	OldName string `json:"old_name"`
 	NewName string `json:"new_name"`
@@ -542,11 +591,15 @@ func (s *Store) RequestMemberNameRelease(oldName, actor, reason string, now time
 		if err != nil {
 			return &rejection{err}
 		}
+		unacked, err := unackedOldNameMailTx(tx, oldName, a.NewName)
+		if err != nil {
+			return err
+		}
 		key, _ := json.Marshal(releaseKey{OldName: oldName, NewName: a.NewName, Reason: reason})
 		req, err = createApprovalTx(tx, ApprovalKindMemberNameRelease, oldName, "",
 			string(key), []task.SensitiveAction{task.SensitiveSecretsPermissions},
-			fmt.Sprintf("release renamed-away name %s (now %s) for a fresh join: %s",
-				oldName, a.NewName, reason), actor, now)
+			fmt.Sprintf("release renamed-away name %s (now %s) for a fresh join: %s; WARNING: %d unacked queue envelope(s) still carry %s — drain them first, execution refuses until they are acked, and after a fresh join late mail under %s belongs to the new holder",
+				oldName, a.NewName, reason, unacked, oldName, oldName), actor, now)
 		return err
 	})
 	return req, err
@@ -554,9 +607,10 @@ func (s *Store) RequestMemberNameRelease(oldName, actor, reason string, now time
 
 // ExecuteMemberNameRelease spends an approved release approval
 // once: the alias row stays as history, state=released, and the
-// name may be invited/joined again. In-flight mail under the old
-// name is the operator's to drain before this executes — after a
-// new join claims the name, such mail is the new holder's.
+// name may be invited/joined again. Execution refuses (without
+// burning the approval) while unacked queue envelopes still
+// carry the old name — after a new join claims the name, such
+// mail would be the new holder's.
 func (s *Store) ExecuteMemberNameRelease(approvalID, actor string, now time.Time) (MemberAlias, error) {
 	if err := requireNow(now); err != nil {
 		return MemberAlias{}, err
@@ -583,6 +637,18 @@ func (s *Store) ExecuteMemberNameRelease(approvalID, actor string, now time.Time
 			return &rejection{fmt.Errorf(
 				"%w: %s now routes to %s, approved release was for %s; request again",
 				ErrOwnerGate, key.OldName, a.NewName, key.NewName)}
+		}
+		unacked, err := unackedOldNameMailTx(tx, key.OldName, key.NewName)
+		if err != nil {
+			return err
+		}
+		if unacked > 0 {
+			// Refuse without burning the approval: drain
+			// (member polls/acks under the new name), then
+			// execute the same approval.
+			return &rejection{fmt.Errorf(
+				"store: refusing to release %q: %d unacked queue envelope(s) still carry the old name; drain them first, then execute this approval again",
+				key.OldName, unacked)}
 		}
 		if _, err := consumeApprovalTx(tx, approvalID, ApprovalKindMemberNameRelease, now); err != nil {
 			return err

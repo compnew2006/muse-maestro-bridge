@@ -99,3 +99,36 @@ func TestRenameKeepsMemberConnected(t *testing.T) {
 		t.Fatalf("poll = %+v, want 1 routed 0 rejected", result)
 	}
 }
+
+// Repair: alerts raised from an old-name envelope record the
+// current name, so alert clearing/ownership never splits across
+// the rename.
+func TestRenameOldNameAlertRecordsCurrentName(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	req, err := f.st.RequestMemberRename("worker-a", "worker-b", "maestro", "owner order", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.st.DecideOwnerApproval(req.ID, true, "owner", "approved", t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.ExecuteMemberRename(req.ID, "maestro", t0); err != nil {
+		t.Fatal(err)
+	}
+	f.submitFrom(t, f.worker, "env-chat-unavailable-old", protocol.MessageChatUnavailable, "",
+		[]byte(`{"topic":"After rename","reason_code":"no_side_chat_tool","detail":"old name envelope"}`))
+	alerts, err := f.st.ListAlerts(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, alert := range alerts {
+		if alert.Kind == "chat_unavailable" {
+			if alert.Member != "worker-b" {
+				t.Fatalf("chat_unavailable alert member = %q, want worker-b", alert.Member)
+			}
+			return
+		}
+	}
+	t.Fatalf("chat_unavailable alert missing: %+v", alerts)
+}

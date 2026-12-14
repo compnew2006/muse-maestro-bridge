@@ -635,8 +635,8 @@ func (c *cliEnv) cmdStatus(args []string) error {
 	fmt.Fprintf(c.stdout, "%s role=%s skill=%s capabilities=%s joined=%v\n",
 		status.Member, status.Role, status.SkillVersion,
 		strings.Join(status.Capabilities, ","), status.Joined)
-	if status.PreviousMember != "" {
-		fmt.Fprintf(c.stdout, "previous_member: %s (renamed; its mail still opens)\n", status.PreviousMember)
+	if len(status.PreviousMembers) > 0 {
+		fmt.Fprintf(c.stdout, "previous_members: %s (renamed; mail to any still opens)\n", strings.Join(status.PreviousMembers, ","))
 	}
 	fmt.Fprintf(c.stdout, "fingerprint: %s\nmaestro: %s pinned=%s\nmailbox: %s\n",
 		status.Fingerprint, status.Maestro, status.MaestroFingerprint, status.MailboxURL)
@@ -829,6 +829,7 @@ func (c *cliEnv) cmdRename(args []string) error {
 	}
 	fmt.Fprintf(c.stdout, "renamed %s -> %s (same keys, token unchanged)\nold fingerprint: %s\nnew fingerprint: %s\n",
 		*from, *to, oldFP, newFP)
+	fmt.Fprintln(c.stdout, "a running serve daemon or MCP bridge on this database adopts the new name on its next cycle/send/status; no restart needed, and mail to either name keeps opening")
 	if *noAnnounce {
 		fmt.Fprintln(c.stdout, "announce skipped; run client announce to appear under the new name")
 		return nil

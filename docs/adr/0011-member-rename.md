@@ -39,9 +39,11 @@ is exactly the confusion the owner cancelled.
   queue routing columns, alerts, task assignee and
   candidate/excluded/past lists, task results, review executor
   and seats, artifact/project authorship and step assignees.
-  Live invites bound to the old name are revoked; other
-  pending/approved approvals naming it are superseded (their
-  action keys bind the old name; re-request under the new).
+  Live invites bound to either name are revoked (including a
+  pre-issued invite for the new name — the colliding invite this
+  feature replaces); other pending/approved approvals naming
+  either name are superseded (their action keys bind a name
+  whose meaning just changed; re-request under the new).
   Append-only history — audit, traces, false-commits, effects,
   project checkpoints, past approvals/overrides — keeps the name
   as it was; the alias row plus the audit entry are the durable
@@ -58,8 +60,11 @@ is exactly the confusion the owner cancelled.
   rename-release --member <old> --reason …`, its own owner
   approval, frees the name for a fresh join (the second account
   joining as `instinct` later). Until then it cannot be claimed.
-  Drain in-flight mail first: after a new join claims the name,
-  late mail under it belongs to the new holder and old-name
+  The request warns with the count of unacked queue envelopes
+  still carrying the old name on the wire, and execution
+  refuses (without burning the approval) while any remain:
+  drain first, because after a new join claims the name, late
+  mail under it belongs to the new holder and old-name
   envelopes from the renamed member no longer verify as theirs.
 - **Mailbox: D1 data move, no Worker change, no new token.**
   Auth resolves the token hash to the row's `member_id`, so
@@ -70,14 +75,30 @@ is exactly the confusion the owner cancelled.
   was rejected: a later join under the released old name would
   overwrite the token row and strand the renamed member.
 - **Client: `client rename --from <old> --to <new>`.** Refuses a
-  mismatched expected name, the maestro name, or a pinned peer's
-  name. Database moves first, identity file is atomically
+  mismatched expected name, the maestro name, `owner`, any
+  previous name of this member, or a pinned peer's name.
+  Database moves first, identity file is atomically
   replaced with the same keys under the new name, token file
-  untouched, previous name remembered so mail sealed to it still
-  opens; then it announces under the new name (`--no-announce`
+  untouched, previous names remembered as a list (chain
+  A->B->C accepts and opens mail sealed to A or B); then it
+  announces under the new name (`--no-announce`
   to defer). A crash between the two writes completes on the
   next `Open`. Peers re-pin with `client peer-rename --from
   <old> --to <new> --fingerprint <new>` (owner channel).
+- **Running processes adopt the rename; no restart.** A `serve`
+  daemon or MCP bridge holds the identity in memory while
+  another process renames on the same database: every daemon
+  cycle/poll, send, announce, heartbeat, and status first
+  refreshes the in-memory identity when the database member
+  differs and this identity is in its previous-name list
+  (completing the identity-file replace if the renaming process
+  crashed after the database move, refusing any other keys).
+  A rename committed mid-poll is adopted before a
+  `wrong_recipient` refusal, so new-name mail is never dropped
+  and acked away by a stale process. Sequence: leave the
+  daemon/bridge running, run `client rename` from any shell on
+  the same database, and the next cycle announces/heartbeats
+  and polls as the new name.
 - **Sequence (each step leaves the member connected):**
   1. New maestro binary live; new client binary on the member
      (still under the old name).
@@ -86,7 +107,10 @@ is exactly the confusion the owner cancelled.
      forwarding addresses the new mailbox name.
   3. `rename-member.sql` on the mailbox D1; verify the SELECTs.
   4. Member: `client rename --from <old> --to <new>` (announces);
-     verify presence under the new name, confirmed, new
+     a running serve daemon/MCP bridge on the same database
+     adopts the new name on its next cycle/send/status — do
+     not restart it, and do not stop it first. Verify presence
+     under the new name, confirmed, new
      fingerprint; send/reply a test notice.
   5. Peers `peer-rename`. Later, only when the old name is to be
      reused: drain, `rename-release` approval + execute, then
@@ -109,7 +133,8 @@ is exactly the confusion the owner cancelled.
   history across a rename means following the alias/audit link.
 - A peer that has not re-pinned refuses the new name as unknown
   sender (visibly, redeliverable) until `peer-rename`.
-- Release is the point of no return for in-flight old-name
-  mail; the drain check is the operator's, stated in the
-  command output.
+- Release refuses while unacked queue mail carries the old
+  name; mail outside the maestro queue (already forwarded,
+  never acked at the relay) remains the operator's to drain
+  before a fresh join claims the name.
 - The maestro name itself cannot be renamed (see above).

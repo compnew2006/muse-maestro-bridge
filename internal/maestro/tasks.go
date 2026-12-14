@@ -533,7 +533,7 @@ func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, o
 					s.cfg.Logger.Warn("dispatch after decline", "error", err)
 				}
 			} else {
-				s.raiseAlert(ctx, "task_declined", env.From,
+				s.raiseAlert(ctx, "task_declined", s.canonical(env.From),
 					fmt.Sprintf("task %s (%s) declined by %s; awaiting reassignment",
 						env.TaskID, outcome.Task.Title, env.From))
 			}
@@ -548,13 +548,13 @@ func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, o
 		s.afterOwnerOutcome(ctx, env, outcome)
 	case "progress":
 		if outcome.Recorded && outcome.Task.State == store.TaskRunning {
-			_, _ = s.store.ClearAlerts("task_stuck", env.From, s.now())
+			_, _ = s.store.ClearAlerts("task_stuck", s.canonical(env.From), s.now())
 		}
 	case "result":
 		switch outcome.Disposition {
 		case store.ResultPendingReview:
-			_, _ = s.store.ClearAlerts("task_stuck", env.From, s.now())
-			_, _ = s.store.ClearAlerts("task_outcome_unknown", env.From, s.now())
+			_, _ = s.store.ClearAlerts("task_stuck", s.canonical(env.From), s.now())
+			_, _ = s.store.ClearAlerts("task_outcome_unknown", s.canonical(env.From), s.now())
 			// Open the review round at once with the quorum the
 			// sensitivity requires; a shortage alerts visibly
 			// inside DispatchReview and waits for review-open.
@@ -579,22 +579,22 @@ func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, o
 				outcome.ErrorCode, outcome.ContextHandle,
 				"task-notice:"+env.ID+":task_result_returned")
 			if outcome.ErrorCode == task.ErrCodeHonestError {
-				s.raiseAlert(ctx, "task_honest_error", env.From,
+				s.raiseAlert(ctx, "task_honest_error", s.canonical(env.From),
 					fmt.Sprintf("honest error: result %s for task %s from %s returned (%s: %s); recorded in false_commits as an honest error, not a false commit, task stays %s",
 						env.ID, env.TaskID, env.From, outcome.ErrorCode,
 						outcome.ErrorDetail, outcome.Task.State))
 			} else {
-				s.raiseAlert(ctx, "task_false_commit", env.From,
+				s.raiseAlert(ctx, "task_false_commit", s.canonical(env.From),
 					fmt.Sprintf("false commit: result %s for task %s from %s returned (%s: %s); logged in false_commits, task stays %s",
 						env.ID, env.TaskID, env.From, outcome.ErrorCode,
 						outcome.ErrorDetail, outcome.Task.State))
 			}
 		case store.ResultLate:
-			s.raiseAlert(ctx, "task_result_late", env.From,
+			s.raiseAlert(ctx, "task_result_late", s.canonical(env.From),
 				fmt.Sprintf("late result %s for task %s from %s logged, not substituted (state %s, assignee %s)",
 					env.ID, env.TaskID, env.From, outcome.Task.State, outcome.Task.Assignee))
 		case store.ResultRejected:
-			s.raiseAlert(ctx, "task_result_rejected", env.From,
+			s.raiseAlert(ctx, "task_result_rejected", s.canonical(env.From),
 				fmt.Sprintf("result %s for task %s from %s rejected by the lifecycle record (state %s, assignee %s)",
 					env.ID, env.TaskID, env.From, outcome.Task.State, outcome.Task.Assignee))
 		}

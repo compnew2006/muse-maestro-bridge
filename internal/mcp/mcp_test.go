@@ -604,3 +604,66 @@ func TestSendTaskExplicitEmptyAllowedEffectsRefused(t *testing.T) {
 		t.Fatal("explicit empty allowed_effects accepted via MCP")
 	}
 }
+
+// Repair (ADR-0011): the MCP bridge holds the member client in
+// memory; when another process renames the member, team_status
+// and sends adopt the new name without a bridge restart.
+func TestMemberBridgeAdoptsRenameWithoutRestart(t *testing.T) {
+	relay := &fakeRelay{}
+	server := httptest.NewServer(relay.handler())
+	t.Cleanup(server.Close)
+	maestroID := mustIdentity(t, "maestro", protocol.RoleMaestro)
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "client.db")
+	identityPath := filepath.Join(dir, "identity.json")
+	bridgeClient, err := client.Init(client.InitOptions{
+		DBPath: dbPath, IdentityPath: identityPath,
+		TokenPath: filepath.Join(dir, "mailbox.token"),
+		Member:    "worker-a", Role: protocol.RoleWorker,
+		SkillVersion: "wakilmesh/1.14.0", MailboxURL: server.URL,
+		Maestro: maestroID.Public(), MaestroFingerprint: maestroID.Fingerprint(),
+		Now:    func() time.Time { return t0 },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { bridgeClient.Close() })
+	ctx := context.Background()
+	if err := bridgeClient.JoinMailbox(ctx, "invite-worker-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridgeClient.Join(ctx, "protocol-invite-secret"); err != nil {
+		t.Fatal(err)
+	}
+	session := connect(t, bridgemcp.NewMemberBridge(bridgeClient))
+	out := structured(t, callTool(t, session, "team_status", map[string]any{}))
+	if out["self"] != "worker-a" {
+		t.Fatalf("team_status before rename: %+v", out)
+	}
+
+	// Another process on the same database renames the member.
+	other, err := client.Open(dbPath, identityPath, client.Options{
+		Now:    func() time.Time { return t0 },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, _, err := other.Rename("worker-a", "worker-b"); err != nil {
+		t.Fatal(err)
+	}
+
+	out = structured(t, callTool(t, session, "team_status", map[string]any{}))
+	if out["self"] != "worker-b" {
+		t.Fatalf("team_status after rename: %+v, want self=worker-b", out)
+	}
+	out = structured(t, callTool(t, session, "submit_result", map[string]any{
+		"task_id": "task-1", "outcome": "done", "evidence": "e",
+		"open_risks": []string{}, "plan_revision": 1, "idempotency_key": "result-renamed",
+	}))
+	if out["from"] != "worker-b" {
+		t.Fatalf("submit_result after rename: %+v, want from=worker-b", out)
+	}
+}

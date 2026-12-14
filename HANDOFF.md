@@ -23,9 +23,17 @@
   approval+execute -> D1 SQL -> client rename/announce -> peer
   re-pins -> much later release before the second account joins
   as `instinct`) is in ADR-0011; each step leaves the member
-  connected and is retryable. Not merged, not deployed by this
-  change. Merge note: a parallel effects change also claims
-  schema v12 / skill 1.14.0 — whichever lands second rebases to
+  connected and is retryable. Live execution is paused by owner
+  order 2026-12-14 (Instinct activity stopped until the rename
+  is settled): no polling/claim/heartbeat is expected from him
+  and his tasks are not reassigned meanwhile. Review repair:
+  a running serve daemon/MCP bridge adopts a rename committed
+  by another process on its next cycle/send/status (no restart;
+  new-name mail never drops as wrong_recipient), previous names
+  are a list (A->B->C mail to A or B opens), invites/approvals
+  bound to the new name also die at rename, and release warns
+  at request and refuses while old-name mail is unacked.
+  Rebased over effects phase 3 as schema v12 / skill 1.15.0.
 
 - **Effects monitor phase 3 implemented; phases 3–4 approved
   (2026-12-14 14:33 Cairo):** owner approved phases 3 and 4;
@@ -49,7 +57,7 @@
   `read_only`/`internal_write` running. CLI:
   `effects-freeze`/`effects-unfreeze`/`effects-freezes`;
   `task-effects` shows approval id/state. Skill
-  `wakilmesh/1.15.0` (floor stays 1.10.0). Rollout: maestro
+  `wakilmesh/1.14.0` (floor stays 1.10.0). Rollout: maestro
   first (schema v11 + approval/freeze surfaces), then member
   binaries/skill — a pre-1.14 member still parses decisions
   (codes are additive) but does not know the wait/re-propose

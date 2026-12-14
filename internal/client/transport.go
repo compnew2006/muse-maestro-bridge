@@ -187,6 +187,9 @@ func (c *Client) Announce(ctx context.Context) error {
 }
 
 func (c *Client) announceLocked(ctx context.Context) error {
+	if err := c.refreshIdentityLocked(); err != nil {
+		return err
+	}
 	if err := c.requireJoined(); err != nil {
 		return err
 	}
@@ -222,6 +225,9 @@ func (c *Client) Heartbeat(ctx context.Context) error {
 }
 
 func (c *Client) heartbeatLocked(ctx context.Context) error {
+	if err := c.refreshIdentityLocked(); err != nil {
+		return err
+	}
 	if err := c.requireJoined(); err != nil {
 		return err
 	}
@@ -387,6 +393,11 @@ type SendResult struct {
 func (c *Client) Send(ctx context.Context, params SendParams) (SendResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// MCP bridge and other long-lived processes sign as the
+	// current name after another process renames.
+	if err := c.refreshIdentityLocked(); err != nil {
+		return SendResult{}, err
+	}
 	if err := c.requireJoined(); err != nil {
 		return SendResult{}, err
 	}
@@ -551,6 +562,9 @@ func (c *Client) FlushOutbound(ctx context.Context) (int, error) {
 }
 
 func (c *Client) flushOutboundLocked(ctx context.Context) (int, error) {
+	if err := c.refreshIdentityLocked(); err != nil {
+		return 0, err
+	}
 	rows, err := c.db.Query(`SELECT seq, envelope_id, wire FROM outbound
 		WHERE state = ? ORDER BY seq LIMIT 100`, StatePending)
 	if err != nil {
@@ -640,6 +654,12 @@ func (c *Client) PollOnce(ctx context.Context) (PollResult, error) {
 
 func (c *Client) pollOnceLocked(ctx context.Context) (PollResult, error) {
 	var result PollResult
+	// The daemon cycle adopts a rename another process
+	// committed before pulling mail, so new-name mail is
+	// accepted instead of dropped as wrong_recipient.
+	if err := c.refreshIdentityLocked(); err != nil {
+		return result, err
+	}
 	if err := c.requireJoined(); err != nil {
 		return result, err
 	}
@@ -726,10 +746,18 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 	if msg.Sender != c.maestroName {
 		return reject("sender_mismatch", false)
 	}
-	// Mail sealed to the previous name (queued before a rename)
-	// is still this member's: same keys, opened below under the
-	// name it was addressed to (ADR-0011).
-	if env.To != c.Member() && env.To != c.PreviousMember() {
+	// Mail sealed to any previous name (queued before a rename,
+	// including a chain A->B->C) is still this member's: same
+	// keys, opened below under the name it was addressed to
+	// (ADR-0011). A rename committed by another process mid-poll
+	// is adopted before refusing, so new-name mail never drops
+	// as wrong_recipient from a stale daemon identity.
+	if env.To != c.Member() && !c.isPreviousName(env.To) {
+		if err := c.refreshIdentityLocked(); err != nil {
+			return processOutcome{}, err
+		}
+	}
+	if env.To != c.Member() && !c.isPreviousName(env.To) {
 		return reject("wrong_recipient", true)
 	}
 	peer, ok, err := c.peer(env.From)
@@ -1141,6 +1169,9 @@ func (c *Client) Cycle(ctx context.Context) (PollResult, error) {
 }
 
 func (c *Client) cycleLocked(ctx context.Context) (PollResult, error) {
+	if err := c.refreshIdentityLocked(); err != nil {
+		return PollResult{}, err
+	}
 	if _, err := c.flushOutboundLocked(ctx); err != nil {
 		return PollResult{}, err
 	}
