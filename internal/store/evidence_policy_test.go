@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -314,5 +315,272 @@ func TestClosedAtStampedPreservedCleared(t *testing.T) {
 	record, _, _ = st.GetTask("task-1")
 	if record.ClosedAt == nil || !record.ClosedAt.Equal(acceptedAt) {
 		t.Fatalf("closed_at = %v, want %v", record.ClosedAt, acceptedAt)
+	}
+}
+
+// Review repair P1-1 (PR #44): a pre-emptive evidence.deleted
+// ack — no order, an unsent order, or a mismatched order
+// envelope — closes and creates nothing; it is audited and
+// alerted, and the real sent order still closes on its ack.
+func TestEvidenceDeletionPreemptiveAckClosesNothing(t *testing.T) {
+	st, _ := openTemp(t)
+	maestro, worker, _ := seedTeam(t, st)
+	createNamed(t, st, "task-1", "worker-a", task.SideEffectRepeatable)
+	sendAck := func(envID, orderEnvID string) {
+		t.Helper()
+		ack := evidence.Deleted{
+			TaskID: "task-1", OrderEnvelopeID: orderEnvID,
+			Scope: evidence.ScopeClientStore, InboundDeleted: 1, CompletedAt: t0,
+		}
+		payload, err := evidence.MarshalDeleted(ack)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, err := protocol.NewEnvelope(protocol.EnvelopeParams{
+			ID: envID, IdempotencyKey: envID, From: "worker-a", To: "maestro",
+			Type: protocol.MessageEvidenceDeleted, TaskID: "task-1",
+			Scope: protocol.ScopePrivate, Payload: payload, SentAt: t0,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := env.Seal(worker, maestro.Public()); err != nil {
+			t.Fatal(err)
+		}
+		wire, err := protocol.Encode(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AcceptEnvelopeWithOptions(env, wire, true, false,
+			AcceptOptions{EvidenceDeleted: &ack}, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orders := func() []EvidenceDeletionOrder {
+		t.Helper()
+		got, err := st.EvidenceDeletionOrders("task-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	// No order exists: the ack creates no acked row.
+	sendAck("env-ack-early", "env-del1")
+	if got := orders(); len(got) != 0 {
+		t.Fatalf("pre-emptive ack created an order: %+v", got)
+	}
+	// An unsent (pending) order is not closed by an ack naming it.
+	if _, err := st.db.Exec(
+		`INSERT INTO evidence_deletion_orders (task_id, member, state, reason, requested_at)
+		 VALUES ('task-1', 'worker-a', 'pending', 'retention_expired', ?)`,
+		nanos(t0)); err != nil {
+		t.Fatal(err)
+	}
+	sendAck("env-ack-pending", "env-del1")
+	if got := orders(); len(got) != 1 || got[0].State != "pending" || got[0].AckedAt != nil {
+		t.Fatalf("ack closed an unsent order: %+v", got)
+	}
+	// Sent under env-del1: an ack naming another envelope does
+	// not close it.
+	if err := st.MarkEvidenceOrderSent("task-1", "worker-a", "env-del1", t0); err != nil {
+		t.Fatal(err)
+	}
+	sendAck("env-ack-wrong", "env-other")
+	if got := orders(); len(got) != 1 || got[0].State != "sent" || got[0].AckedAt != nil {
+		t.Fatalf("mismatched ack closed the order: %+v", got)
+	}
+	// The matching ack closes it.
+	sendAck("env-ack-real", "env-del1")
+	if got := orders(); len(got) != 1 || got[0].State != "acked" || got[0].AckedAt == nil {
+		t.Fatalf("matching ack did not close the order: %+v", got)
+	}
+	// The three unmatched acks were audited and alerted.
+	audit, err := st.AuditForSubject("task-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unmatched := 0
+	for _, e := range audit {
+		if e.Kind == "evidence.deletion_ack_unmatched" {
+			unmatched++
+		}
+	}
+	if unmatched != 3 {
+		t.Fatalf("unmatched ack audit entries = %d, want 3", unmatched)
+	}
+	alerts, err := st.ListAlerts(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, alert := range alerts {
+		if alert.Kind == "evidence_deletion_ack_unmatched" && alert.Member == "worker-a" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("unmatched ack alert missing: %+v", alerts)
+	}
+	if err := st.VerifyAudit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ackOrderDirect records a matching ack for a sent order inside
+// a transaction (the envelope path is covered separately).
+func ackOrderDirect(t *testing.T, st *Store, taskID, member, orderEnvID string, at time.Time) {
+	t.Helper()
+	if err := st.MarkEvidenceOrderSent(taskID, member, orderEnvID, at); err != nil {
+		t.Fatal(err)
+	}
+	err := st.withTx(func(tx *sql.Tx) error {
+		return recordEvidenceDeletedTx(tx, member, evidence.Deleted{
+			TaskID: taskID, OrderEnvelopeID: orderEnvID,
+			Scope: evidence.ScopeClientStore, InboundDeleted: 1, CompletedAt: at,
+		}, at)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review repair P1-2 (PR #44): unacked mail an owner purge kept
+// does not escape finite retention. At +400 days the retention
+// pass warns (the task never warned), then purges the remainder
+// after the grace, reopening the acked order and creating none.
+func TestEvidenceRetentionPurgesOwnerPurgeRemainder(t *testing.T) {
+	st, _ := openTemp(t)
+	acceptedTaskWithEvidence(t, st)
+	taskRecord, _, _ := st.GetTask("task-1")
+	closed := *taskRecord.ClosedAt
+
+	req, err := st.RequestEvidencePurge("task-1", "maestro", "owner asked", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.DecideOwnerApproval(req.ID, true, "owner", "approved", t0); err != nil {
+		t.Fatal(err)
+	}
+	result, err := st.ExecuteEvidencePurge(req.ID, "maestro", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.QueuePendingKept != 1 || result.DeletionOrdersCreated != 2 {
+		t.Fatalf("owner purge = %+v", result)
+	}
+	ackOrderDirect(t, st, "task-1", "worker-a", "env-del-w", t0)
+	// Reviewer's order is sent but unacked when the remainder
+	// purge lands: it too reopens for a fresh order envelope.
+	if err := st.MarkEvidenceOrderSent("task-1", "reviewer-a", "env-del-r", t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// +400 days: the remainder is still on the clock; the pass
+	// warns first instead of deleting unwarned.
+	late := closed.Add(400 * 24 * time.Hour)
+	preview, err := st.EvidenceRetentionPreviewAt(late)
+	if err != nil || len(preview.Tasks) != 1 || !preview.Tasks[0].Purged {
+		t.Fatalf("preview at +400d = %+v err=%v", preview, err)
+	}
+	res, err := st.ApplyEvidenceRetention("maestro", late)
+	if err != nil || len(res.Warned) != 1 || len(res.Purged) != 0 {
+		t.Fatalf("retention at +400d = %+v err=%v", res, err)
+	}
+	// After the warning grace the remainder is purged: exactly
+	// the one unacked envelope (no double count), no new orders,
+	// the acked and sent-unacked orders reopened for the new
+	// deletion cycle.
+	res, err = st.ApplyEvidenceRetention("maestro", late.Add(14*24*time.Hour))
+	if err != nil || len(res.Purged) != 1 {
+		t.Fatalf("retention after grace = %+v err=%v", res, err)
+	}
+	purged := res.Purged[0]
+	if purged.QueueDeleted != 1 || purged.DeletionOrdersCreated != 0 ||
+		purged.DeletionOrdersReopened != 2 {
+		t.Fatalf("remainder purge = %+v", purged)
+	}
+	queue, err := st.QueueForTask("task-1")
+	if err != nil || len(queue) != 0 {
+		t.Fatalf("queue after remainder purge = %+v err=%v", queue, err)
+	}
+	orders, err := st.EvidenceDeletionOrders("task-1")
+	if err != nil || len(orders) != 2 {
+		t.Fatalf("orders = %+v err=%v", orders, err)
+	}
+	for _, order := range orders {
+		if order.State != "pending" || order.AckedAt != nil {
+			t.Fatalf("order after remainder purge = %+v, want pending unacked", order)
+		}
+	}
+	// Nothing remains: further passes are no-ops.
+	res, err = st.ApplyEvidenceRetention("maestro", late.Add(60*24*time.Hour))
+	if err != nil || len(res.Warned) != 0 || len(res.Purged) != 0 {
+		t.Fatalf("retention after remainder gone = %+v err=%v", res, err)
+	}
+	if err := st.VerifyAudit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review repair P1-2 (PR #44): content arriving after a
+// retention purge is purged by the next pass (the warning date
+// already passed) and acked orders reopen for it.
+func TestEvidenceRetentionPurgesLateContentAfterPurge(t *testing.T) {
+	st, _ := openTemp(t)
+	acceptedTaskWithEvidence(t, st)
+	taskRecord, _, _ := st.GetTask("task-1")
+	closed := *taskRecord.ClosedAt
+	if _, err := st.ApplyEvidenceRetention("maestro", closed.Add(76*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.ApplyEvidenceRetention("maestro", closed.Add(90*24*time.Hour))
+	if err != nil || len(res.Purged) != 1 {
+		t.Fatalf("retention purge = %+v err=%v", res, err)
+	}
+	// Exact deleted count: 2 acked + 1 pending, counted once.
+	if got := res.Purged[0].QueueDeleted; got != 3 {
+		t.Fatalf("queue deleted = %d, want 3 (2 acked + 1 pending, no double count)", got)
+	}
+	ackOrderDirect(t, st, "task-1", "worker-a", "env-del-w", closed.Add(91*24*time.Hour))
+	ackOrderDirect(t, st, "task-1", "reviewer-a", "env-del-r", closed.Add(91*24*time.Hour))
+
+	// Late content: a queue envelope and artifact bytes land
+	// after the purge.
+	if _, err := st.db.Exec(
+		`INSERT INTO queue (envelope_id, from_member, to_member, type, task_id, wire, status, enqueued_at)
+		 VALUES ('env-late', 'worker-a', 'maestro', 'task.result', 'task-1', 'late-wire', 'queued', ?)`,
+		nanos(closed.Add(92*24*time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(
+		`UPDATE artifact_versions SET content = 'late bytes'
+		 WHERE artifact_id = 'art-1' AND version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	res, err = st.ApplyEvidenceRetention("maestro", closed.Add(93*24*time.Hour))
+	if err != nil || len(res.Purged) != 1 {
+		t.Fatalf("late-content retention = %+v err=%v", res, err)
+	}
+	purged := res.Purged[0]
+	if purged.QueueDeleted != 1 || purged.ArtifactContentPurged != 1 ||
+		purged.DeletionOrdersCreated != 0 || purged.DeletionOrdersReopened != 2 {
+		t.Fatalf("late-content purge = %+v", purged)
+	}
+	orders, err := st.EvidenceDeletionOrders("task-1")
+	if err != nil || len(orders) != 2 {
+		t.Fatalf("orders = %+v err=%v", orders, err)
+	}
+	for _, order := range orders {
+		if order.State != "pending" || order.AckedAt != nil || order.OrderEnvelopeID != "" {
+			t.Fatalf("reopened order = %+v, want pending with cleared ack", order)
+		}
+	}
+	res, err = st.ApplyEvidenceRetention("maestro", closed.Add(120*24*time.Hour))
+	if err != nil || len(res.Purged) != 0 {
+		t.Fatalf("retention after late content gone = %+v err=%v", res, err)
+	}
+	if err := st.VerifyAudit(); err != nil {
+		t.Fatal(err)
 	}
 }

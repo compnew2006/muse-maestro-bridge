@@ -703,6 +703,12 @@ func (c *Client) pollOnceLocked(ctx context.Context) (PollResult, error) {
 			if outcome.escalated {
 				result.Escalated++
 			}
+			if outcome.evidenceDeleted {
+				// Truncate the WAL so deleted payloads do not
+				// linger — only after an actual deletion, not
+				// on every poll.
+				c.checkpointWAL()
+			}
 			// Durable local record committed above; only now ack.
 			if err := client.Ack(ctx, msg.ID); err != nil {
 				c.recordFailure(err)
@@ -713,7 +719,6 @@ func (c *Client) pollOnceLocked(ctx context.Context) (PollResult, error) {
 			break
 		}
 	}
-	c.checkpointWAL()
 	if _, err := c.flushOutboundLocked(ctx); err != nil {
 		return result, err
 	}
@@ -725,6 +730,9 @@ func (c *Client) pollOnceLocked(ctx context.Context) (PollResult, error) {
 type processOutcome struct {
 	kind      string // accepted | duplicate | refused | rejected
 	escalated bool
+	// evidenceDeleted marks a poll message that executed a
+	// signed deletion order; only then is the WAL truncated.
+	evidenceDeleted bool
 }
 
 // processMessage verifies and records one relay message in a
@@ -988,6 +996,7 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 			if err := c.executeEvidenceDeleteTx(tx, env, order, now); err != nil {
 				return err
 			}
+			outcome.evidenceDeleted = true
 		}
 		if env.Type == protocol.MessageFileManifest || env.Type == protocol.MessageFileChunk {
 			wake, err := c.applyInboundFileTx(tx, env, payload, now)

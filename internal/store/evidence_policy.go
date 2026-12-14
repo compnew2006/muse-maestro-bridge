@@ -295,9 +295,18 @@ func (s *Store) SetEvidenceHold(taskID string, hold bool, actor, reason string, 
 			return err
 		}
 		if lc.PurgedAt != nil {
-			return &rejection{fmt.Errorf(
-				"%w: task %s evidence already purged at %s; a hold cannot restore it",
-				ErrEvidencePurgeRefused, taskID, lc.PurgedAt.Format(time.RFC3339))}
+			// A hold cannot restore purged content, but it can
+			// still protect content that remained (unacked mail
+			// an owner purge kept) or arrived late after a purge.
+			remaining, err := remainingEvidenceContentTx(tx, taskID)
+			if err != nil {
+				return err
+			}
+			if !remaining {
+				return &rejection{fmt.Errorf(
+					"%w: task %s evidence already purged at %s; a hold cannot restore it",
+					ErrEvidencePurgeRefused, taskID, lc.PurgedAt.Format(time.RFC3339))}
+			}
 		}
 		kind := "evidence.hold_released"
 		if hold {
@@ -331,11 +340,17 @@ type EvidenceDue struct {
 	WarnedAt        *time.Time
 	Held            bool
 	HoldReason      string
+	// Purged marks a task already purged once that still holds
+	// content (unacked mail an owner purge kept, or content that
+	// arrived after a purge): it stays on the retention clock
+	// until that remainder is deleted too.
+	Purged bool
 }
 
 // EvidenceRetentionPreview is the read-only retention picture:
-// the effective policy and every closed, unpurged task with its
-// warning/deletion/access-expiry dates.
+// the effective policy and every closed task still holding
+// evidence content (unpurged, or purged with a remainder) with
+// its warning/deletion/access-expiry dates.
 type EvidenceRetentionPreview struct {
 	Policy   EvidencePolicy
 	OwnerSet bool
@@ -392,16 +407,77 @@ func evidenceDueTx(tx *sql.Tx, policy EvidencePolicy) ([]EvidenceDue, map[string
 		if err != nil {
 			return nil, nil, err
 		}
+		due := evidenceDue(policy, t, lc)
 		if lc.PurgedAt != nil {
-			continue
+			// A purge is not the end of the clock while content
+			// remains: unacked mail an owner purge deliberately
+			// kept, and content arriving after any purge, would
+			// otherwise escape finite retention forever. Such a
+			// task stays due; the pass warns first if it never
+			// warned, and a warned task whose date passed purges
+			// the remainder (with fresh deletion orders) on the
+			// next pass.
+			remaining, err := remainingEvidenceContentTx(tx, t.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !remaining {
+				continue
+			}
+			due.Purged = true
 		}
-		dues = append(dues, evidenceDue(policy, t, lc))
+		dues = append(dues, due)
 		byID[t.ID] = t
 	}
 	return dues, byID, nil
 }
 
-// EvidenceRetentionPreviewAt lists closed unpurged tasks on the
+// remainingEvidenceContentTx reports whether a task still holds
+// evidence content a purge would delete: task queue envelopes
+// (the deletion order/ack record itself excluded), artifact
+// content or chunks, or unredacted free-text log detail. The
+// purge markers are the tombstones a previous purge left.
+func remainingEvidenceContentTx(tx *sql.Tx, taskID string) (bool, error) {
+	var n int
+	err := tx.QueryRow(
+		`SELECT
+		   (SELECT COUNT(*) FROM queue
+		     WHERE task_id = ? AND type NOT IN ('evidence.delete', 'evidence.deleted'))
+		 + (SELECT COUNT(*) FROM artifact_versions
+		     WHERE task_id = ? AND content IS NOT NULL)
+		 + (SELECT COUNT(*) FROM artifact_chunks c
+		     JOIN artifact_versions v
+		       ON v.artifact_id = c.artifact_id AND v.version = c.version
+		     WHERE v.task_id = ?)
+		 + (SELECT COUNT(*) FROM effects
+		     WHERE task_id = ? AND description NOT LIKE '[evidence purged%')
+		 + (SELECT COUNT(*) FROM effect_confirmations
+		     WHERE task_id = ? AND receipt NOT LIKE '[evidence purged%')
+		 + (SELECT COUNT(*) FROM false_commits
+		     WHERE task_id = ? AND detail != '' AND detail NOT LIKE '[evidence purged%')
+		 + (SELECT COUNT(*) FROM override_events
+		     WHERE task_id = ? AND (detail != '' OR narrowed_scope != '')
+		       AND detail NOT LIKE '[evidence purged%')
+		 + (SELECT COUNT(*) FROM owner_approvals
+		     WHERE task_id = ? AND kind != 'evidence_purge'
+		       AND detail != '' AND detail NOT LIKE '[evidence purged%')
+		 + (SELECT COUNT(*) FROM artifact_versions
+		     WHERE task_id = ? AND (reference != ''
+		       OR (decision_reason != ''
+		           AND decision_reason NOT LIKE '[evidence purged%')))
+		 + (SELECT COUNT(*) FROM effect_owner_decisions d
+		     JOIN effects e ON e.seq = d.effect_seq
+		     WHERE e.task_id = ? AND d.reason NOT LIKE '[evidence purged%')
+		 + (SELECT COUNT(*) FROM effect_freezes
+		     WHERE scope = 'task' AND subject = ?
+		       AND reason NOT LIKE '[evidence purged%')`,
+		taskID, taskID, taskID, taskID, taskID, taskID, taskID,
+		taskID, taskID, taskID, taskID).Scan(&n)
+	return n > 0, err
+}
+
+// EvidenceRetentionPreviewAt lists closed tasks still holding
+// evidence content on the
 // retention clock, soonest deletion first.
 func (s *Store) EvidenceRetentionPreviewAt(now time.Time) (EvidenceRetentionPreview, error) {
 	if err := requireNow(now); err != nil {
@@ -570,9 +646,10 @@ func (s *Store) ApplyEvidenceRetention(actor string, now time.Time) (EvidenceRet
 				if err := raiseAlertTx(tx, "evidence_retention_purged", due.TaskID,
 					fmt.Sprintf("task %s evidence deleted by retention policy: %d envelopes, "+
 						"%d artifact contents; hashes/metadata/audit remain; %d signed deletion "+
-						"order(s) created for participants, acknowledgements tracked in evidence_deletion_orders",
+						"order(s) created and %d reopened for participants, acknowledgements "+
+						"tracked in evidence_deletion_orders",
 						due.TaskID, purged.QueueDeleted, purged.ArtifactContentPurged,
-						purged.DeletionOrdersCreated), now); err != nil {
+						purged.DeletionOrdersCreated, purged.DeletionOrdersReopened), now); err != nil {
 					return err
 				}
 				result.Purged = append(result.Purged, purged)
@@ -720,12 +797,19 @@ func scanEvidenceDeletionOrder(row interface{ Scan(...any) error }) (EvidenceDel
 	return o, nil
 }
 
-// createDeletionOrdersTx records one order per participant.
-// Already-acked orders stay acked (a second purge of late mail
-// does not resurrect a completed deletion); revoked or unknown
-// members are recorded blocked, visibly, never silently dropped.
-func createDeletionOrdersTx(tx *sql.Tx, taskID string, participants []string, reason string, now time.Time) (int, error) {
-	created := 0
+// createDeletionOrdersTx records one order per participant and
+// reports how many rows were actually created and how many
+// previously-acked orders were reopened. A purge carrying new
+// content (reopenAcked) reopens an acked order — and a
+// sent-but-unacked one, whose execution may predate the new
+// content — because the member may hold copies of it: the old
+// acknowledgement must not keep the order closed, and a fresh
+// order envelope is issued for the new cycle (ack stamp and
+// counts cleared; an ack for the superseded envelope is then
+// unmatched). A repeat purge with no new content leaves acked
+// and sent orders as they are. Revoked or unknown members are
+// recorded blocked, visibly, never silently dropped.
+func createDeletionOrdersTx(tx *sql.Tx, taskID string, participants []string, reason string, reopenAcked bool, now time.Time) (created, reopened int, err error) {
 	for _, member := range participants {
 		state := evidenceDeletionOrderPending
 		var revoked int
@@ -733,27 +817,65 @@ func createDeletionOrdersTx(tx *sql.Tx, taskID string, participants []string, re
 		if errors.Is(err, sql.ErrNoRows) {
 			state = evidenceDeletionOrderUnknown
 		} else if err != nil {
-			return created, err
+			return created, reopened, err
 		} else if revoked != 0 {
 			state = evidenceDeletionOrderRevoked
 		}
-		res, err := tx.Exec(
-			`INSERT INTO evidence_deletion_orders
-			 (task_id, member, state, reason, requested_at)
-			 VALUES (?, ?, ?, ?, ?)
-			 ON CONFLICT(task_id, member) DO UPDATE SET
-			   state = CASE WHEN evidence_deletion_orders.state = 'acked'
-			                THEN 'acked' ELSE excluded.state END,
-			   reason = excluded.reason`,
-			taskID, member, state, reason, nanos(now))
-		if err != nil {
-			return created, err
+		var existing string
+		err = tx.QueryRow(
+			`SELECT state FROM evidence_deletion_orders
+			 WHERE task_id = ? AND member = ?`, taskID, member).Scan(&existing)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return created, reopened, err
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			if _, err := tx.Exec(
+				`INSERT INTO evidence_deletion_orders
+				 (task_id, member, state, reason, requested_at)
+				 VALUES (?, ?, ?, ?, ?)`,
+				taskID, member, state, reason, nanos(now)); err != nil {
+				return created, reopened, err
+			}
 			created++
+		case reopenAcked && (existing == evidenceDeletionOrderAcked ||
+			existing == evidenceDeletionOrderSent):
+			if _, err := tx.Exec(
+				`UPDATE evidence_deletion_orders
+				 SET state = ?, reason = ?, order_envelope_id = '',
+				     requested_at = ?, sent_at = NULL, acked_at = NULL,
+				     inbound_deleted = 0, outbound_deleted = 0,
+				     artifact_files_deleted = 0,
+				     artifact_records_deleted = 0, detail = ''
+				 WHERE task_id = ? AND member = ?`,
+				state, reason, nanos(now), taskID, member); err != nil {
+				return created, reopened, err
+			}
+			reopened++
+		case existing == evidenceDeletionOrderAcked:
+			// No new content: the completed deletion stands.
+		default:
+			// An open order (pending/sent/blocked) stays open;
+			// refresh its reason, and a blocked classification
+			// (revoked/unknown) still applies. A sent order
+			// keeps its state and envelope so its ack can
+			// still match.
+			if existing == evidenceDeletionOrderSent {
+				if _, err := tx.Exec(
+					`UPDATE evidence_deletion_orders SET reason = ?
+					 WHERE task_id = ? AND member = ?`,
+					reason, taskID, member); err != nil {
+					return created, reopened, err
+				}
+			} else if _, err := tx.Exec(
+				`UPDATE evidence_deletion_orders SET state = ?, reason = ?
+				 WHERE task_id = ? AND member = ?`,
+				state, reason, taskID, member); err != nil {
+				return created, reopened, err
+			}
 		}
 	}
-	return created, nil
+	return created, reopened, nil
 }
 
 // EvidenceDeletionOrders lists orders, optionally for one task
@@ -876,11 +998,14 @@ func (s *Store) MarkEvidenceOrderBlocked(taskID, member, state, detail string, n
 }
 
 // recordEvidenceDeletedTx applies a member's signed deletion
-// acknowledgement inside the envelope accept transaction: the
-// order closes with the client's counts, audited. An ack with no
-// matching order is still recorded (marked unordered) — the
-// envelope itself is authenticated, and losing the record would
-// be worse than flagging it.
+// acknowledgement inside the envelope accept transaction. An
+// acknowledgement closes an order only when that order was
+// actually sent and the ack names the sent order envelope:
+// a pre-emptive ack (no order, an unsent order, or a mismatched
+// envelope id) must never close — or create — an order, or the
+// real order would never be sent. Unmatched acks are audited
+// and alerted, and any open order stays open. A duplicate ack
+// for the already-acked sent order changes nothing.
 func recordEvidenceDeletedTx(tx *sql.Tx, member string, ack evidence.Deleted, now time.Time) error {
 	var state, orderEnvelopeID string
 	err := tx.QueryRow(
@@ -890,39 +1015,48 @@ func recordEvidenceDeletedTx(tx *sql.Tx, member string, ack evidence.Deleted, no
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if ordered && state == evidenceDeletionOrderAcked {
+	matched := ordered && orderEnvelopeID != "" &&
+		ack.OrderEnvelopeID == orderEnvelopeID
+	if matched && state == evidenceDeletionOrderAcked {
 		// Duplicate ack (redelivery absorbed by dedup normally;
 		// a fresh envelope repeating the ack changes nothing).
 		return nil
 	}
-	if ordered {
-		if _, err := tx.Exec(
-			`UPDATE evidence_deletion_orders
-			 SET state = ?, acked_at = ?, inbound_deleted = ?, outbound_deleted = ?,
-			     artifact_files_deleted = ?, artifact_records_deleted = ?, detail = ?
-			 WHERE task_id = ? AND member = ?`,
-			evidenceDeletionOrderAcked, nanos(now), ack.InboundDeleted, ack.OutboundDeleted,
-			ack.ArtifactFilesDeleted, ack.ArtifactRecordsDeleted, ack.Detail,
-			ack.TaskID, member); err != nil {
+	if !matched || state != evidenceDeletionOrderSent {
+		if _, err := appendAuditTx(tx, member, "evidence.deletion_ack_unmatched", ack.TaskID,
+			map[string]any{
+				"member": member, "ordered": ordered,
+				"order_state":               state,
+				"claimed_order_envelope_id": ack.OrderEnvelopeID,
+				"sent_order_envelope_id":    orderEnvelopeID,
+				"scope":                     ack.Scope,
+				"inbound_deleted":           ack.InboundDeleted,
+				"outbound_deleted":          ack.OutboundDeleted,
+				"artifact_files_deleted":    ack.ArtifactFilesDeleted,
+				"artifact_records_deleted":  ack.ArtifactRecordsDeleted,
+			}, now); err != nil {
 			return err
 		}
-	} else {
-		if _, err := tx.Exec(
-			`INSERT INTO evidence_deletion_orders
-			 (task_id, member, state, reason, order_envelope_id, attempts,
-			  requested_at, acked_at, inbound_deleted, outbound_deleted,
-			  artifact_files_deleted, artifact_records_deleted, detail)
-			 VALUES (?, ?, ?, '', ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
-			ack.TaskID, member, evidenceDeletionOrderAcked, ack.OrderEnvelopeID,
-			nanos(now), nanos(now), ack.InboundDeleted, ack.OutboundDeleted,
-			ack.ArtifactFilesDeleted, ack.ArtifactRecordsDeleted,
-			"unordered acknowledgement recorded"); err != nil {
-			return err
-		}
+		return raiseAlertTx(tx, "evidence_deletion_ack_unmatched", member,
+			fmt.Sprintf("member %s acknowledged evidence deletion for task %s without a "+
+				"matching sent order (ordered=%v state=%q claimed envelope %q, sent %q); "+
+				"no order was closed or created — a real order, when created, still sends",
+				member, ack.TaskID, ordered, state, ack.OrderEnvelopeID, orderEnvelopeID),
+			now)
+	}
+	if _, err := tx.Exec(
+		`UPDATE evidence_deletion_orders
+		 SET state = ?, acked_at = ?, inbound_deleted = ?, outbound_deleted = ?,
+		     artifact_files_deleted = ?, artifact_records_deleted = ?, detail = ?
+		 WHERE task_id = ? AND member = ? AND state = ? AND order_envelope_id = ?`,
+		evidenceDeletionOrderAcked, nanos(now), ack.InboundDeleted, ack.OutboundDeleted,
+		ack.ArtifactFilesDeleted, ack.ArtifactRecordsDeleted, ack.Detail,
+		ack.TaskID, member, evidenceDeletionOrderSent, ack.OrderEnvelopeID); err != nil {
+		return err
 	}
 	_, err = appendAuditTx(tx, member, "evidence.deletion_acknowledged", ack.TaskID,
 		map[string]any{
-			"member": member, "ordered": ordered,
+			"member": member, "ordered": true,
 			"order_envelope_id":        ack.OrderEnvelopeID,
 			"scope":                    ack.Scope,
 			"inbound_deleted":          ack.InboundDeleted,

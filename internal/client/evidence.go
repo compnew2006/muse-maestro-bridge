@@ -131,13 +131,28 @@ func (c *Client) executeEvidenceDeleteTx(tx *sql.Tx, env protocol.Envelope, orde
 	if sharedSkipped > 0 {
 		detail = fmt.Sprintf("%d artifact version(s) kept: also distributed under another task", sharedSkipped)
 	}
+	// Counts are exact up to the protocol bound
+	// (evidence.MaxDeletedCount); beyond it they are capped and
+	// the cap is stated in the ack detail, never silent.
+	if inboundDeleted > evidence.MaxDeletedCount ||
+		outboundDeleted > evidence.MaxDeletedCount ||
+		int64(filesDeleted) > evidence.MaxDeletedCount ||
+		int64(recordsDeleted) > evidence.MaxDeletedCount {
+		if detail != "" {
+			detail += "; "
+		}
+		detail += fmt.Sprintf(
+			"counts capped at %d (actual inbound=%d outbound=%d artifact_files=%d artifact_records=%d)",
+			evidence.MaxDeletedCount, inboundDeleted, outboundDeleted,
+			filesDeleted, recordsDeleted)
+	}
 	ack := evidence.Deleted{
 		TaskID: order.TaskID, OrderEnvelopeID: env.ID,
 		Scope:                  evidence.ScopeClientStore,
 		InboundDeleted:         capCount(inboundDeleted),
 		OutboundDeleted:        capCount(outboundDeleted),
-		ArtifactFilesDeleted:   filesDeleted,
-		ArtifactRecordsDeleted: recordsDeleted,
+		ArtifactFilesDeleted:   capCount(int64(filesDeleted)),
+		ArtifactRecordsDeleted: capCount(int64(recordsDeleted)),
 		CompletedAt:            now,
 		Detail:                 detail,
 	}
@@ -171,9 +186,11 @@ func (c *Client) executeEvidenceDeleteTx(tx *sql.Tx, env protocol.Envelope, orde
 	return err
 }
 
+// capCount bounds one ack count at the protocol maximum; the
+// caller states any capping in the ack detail.
 func capCount(n int64) int {
-	if n > 100000 {
-		return 100000
+	if n > evidence.MaxDeletedCount {
+		return evidence.MaxDeletedCount
 	}
 	if n < 0 {
 		return 0

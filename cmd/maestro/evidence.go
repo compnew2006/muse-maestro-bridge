@@ -142,17 +142,17 @@ func (c *cliEnv) cmdEvidencePurge(args []string) error {
 	}
 	_, _ = st.ClearAlerts("owner_approval_needed:"+*approval, result.TaskID, now)
 	fmt.Fprintf(c.stdout,
-		"purged task %s evidence: queue_deleted=%d queue_pending_kept=%d artifact_content_purged=%d artifact_chunks_deleted=%d canonical_purged=%d project_brief_tombstoned=%v effects_redacted=%d receipts_redacted=%d false_commits_redacted=%d overrides_redacted=%d approvals_redacted=%d deletion_orders=%d participants=%v envelope_digest=%s\n",
+		"purged task %s evidence: queue_deleted=%d queue_pending_kept=%d artifact_content_purged=%d artifact_chunks_deleted=%d canonical_purged=%d project_brief_tombstoned=%v effects_redacted=%d receipts_redacted=%d false_commits_redacted=%d overrides_redacted=%d approvals_redacted=%d deletion_orders_created=%d deletion_orders_reopened=%d participants=%v envelope_digest=%s\n",
 		result.TaskID, result.QueueDeleted, result.QueuePendingKept,
 		result.ArtifactContentPurged, result.ArtifactChunksDeleted, result.CanonicalPurged,
 		result.ProjectBriefTombstoned, result.EffectsRedacted, result.ReceiptsRedacted,
 		result.FalseCommitsRedacted, result.OverridesRedacted, result.ApprovalsRedacted,
-		result.DeletionOrdersCreated, result.Participants,
-		result.EnvelopeDigest)
+		result.DeletionOrdersCreated, result.DeletionOrdersReopened,
+		result.Participants, result.EnvelopeDigest)
 	fmt.Fprintln(c.stderr, "signed deletion orders dispatch on serve (startup/heartbeat/retention) or evidence-retention --apply; track acknowledgements with evidence-orders")
 	if result.QueuePendingKept > 0 {
 		fmt.Fprintf(c.stderr,
-			"note: %d unacknowledged envelope(s) for task %s were kept (purge never silently loses undelivered mail); purge again after acknowledgement to remove them\n",
+			"note: %d unacknowledged envelope(s) for task %s were kept (purge never silently loses undelivered mail); they stay on the retention clock and are deleted by policy after warning, or purge again after acknowledgement\n",
 			result.QueuePendingKept, result.TaskID)
 	}
 	return nil
@@ -266,9 +266,10 @@ func (c *cliEnv) cmdEvidenceRetention(args []string) error {
 		len(result.Warned), len(result.Purged), result.HeldSkipped,
 		sent.Sent, sent.Blocked, sent.Failed)
 	for _, purged := range result.Purged {
-		fmt.Fprintf(c.stdout, "purged task %s: queue_deleted=%d artifact_content_purged=%d deletion_orders=%d participants=%v envelope_digest=%s\n",
+		fmt.Fprintf(c.stdout, "purged task %s: queue_deleted=%d artifact_content_purged=%d deletion_orders_created=%d deletion_orders_reopened=%d participants=%v envelope_digest=%s\n",
 			purged.TaskID, purged.QueueDeleted, purged.ArtifactContentPurged,
-			purged.DeletionOrdersCreated, purged.Participants, purged.EnvelopeDigest)
+			purged.DeletionOrdersCreated, purged.DeletionOrdersReopened,
+			purged.Participants, purged.EnvelopeDigest)
 	}
 	return nil
 }

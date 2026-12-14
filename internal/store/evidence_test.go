@@ -211,14 +211,15 @@ func TestRetentionNeverDeletesTaskEvidence(t *testing.T) {
 	if got := DefaultEvidencePolicy(); got.RetentionDays != 90 || got.WarningDays != 14 || got.ParticipantAccessDays != 30 {
 		t.Fatalf("default evidence policy = %+v, want 90/14/30", got)
 	}
-	// Aggressive acked-queue retention: the accepted result
-	// envelope of record survives; other acked task mail goes.
+	// Aggressive acked-queue retention: task mail is evidence,
+	// owned entirely by EvidencePolicy — operational retention
+	// deletes none of it, terminal task or not.
 	res, err := st.ApplyRetention(RetentionPolicy{AckedQueue: time.Hour}, "maestro", t0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.QueueDeleted != 1 {
-		t.Fatalf("retention deleted %d, want 1 (review copy only)", res.QueueDeleted)
+	if res.QueueDeleted != 0 {
+		t.Fatalf("retention deleted %d task envelopes, want 0", res.QueueDeleted)
 	}
 	queue, err := st.QueueForTask("task-1")
 	if err != nil {
@@ -228,7 +229,7 @@ func TestRetentionNeverDeletesTaskEvidence(t *testing.T) {
 	for _, item := range queue {
 		ids[item.Envelope.ID] = true
 	}
-	if !ids["env-r1"] || ids["env-req1"] || !ids["env-note1"] {
+	if !ids["env-r1"] || !ids["env-req1"] || !ids["env-note1"] {
 		t.Fatalf("queue after retention = %v", ids)
 	}
 }

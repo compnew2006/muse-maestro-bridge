@@ -33,7 +33,8 @@ import (
 // What moves in the rename transaction is every live reference:
 // roster, dedup, queue routing columns, alerts, task assignee and
 // candidate/excluded/past lists, task results, review executor
-// and seats, artifact/project authorship and step assignees.
+// and seats, artifact/project authorship and step assignees,
+// evidence deletion orders, and evidence lifecycle holds.
 // Append-only history (audit, traces, false-commits, effects,
 // project checkpoints, past approvals/overrides) keeps the name
 // as it was at the time; the member.renamed audit entry and the
@@ -468,10 +469,30 @@ func renameMemberTx(tx *sql.Tx, member Member, to, newFingerprint, actor, reason
 		`UPDATE artifact_versions SET decided_by = ? WHERE decided_by = ?`,
 		`UPDATE projects SET created_by = ? WHERE created_by = ?`,
 		`UPDATE project_steps SET member = ? WHERE member = ?`,
+		`UPDATE evidence_lifecycle SET held_by = ? WHERE held_by = ?`,
 	} {
 		if _, err := tx.Exec(stmt, to, from); err != nil {
 			return result, err
 		}
+	}
+	// Evidence deletion orders (ADR-0013) are live references:
+	// an open order must follow the member or it can never be
+	// sent/acked under the new name. The rename target is not on
+	// the roster, so an order already under the new name for the
+	// same task can only be a blocked unknown-member row for
+	// this same person; drop that duplicate and keep the real
+	// order (its state/envelope/ack history) under the new name.
+	if _, err := tx.Exec(
+		`DELETE FROM evidence_deletion_orders
+		 WHERE member = ? AND task_id IN
+		   (SELECT task_id FROM evidence_deletion_orders WHERE member = ?)`,
+		to, from); err != nil {
+		return result, err
+	}
+	if _, err := tx.Exec(
+		`UPDATE evidence_deletion_orders SET member = ? WHERE member = ?`,
+		to, from); err != nil {
+		return result, err
 	}
 	// Name lists inside JSON columns.
 	for _, col := range []struct{ table, column, key string }{

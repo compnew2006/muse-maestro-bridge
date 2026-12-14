@@ -198,7 +198,11 @@ type EvidencePurgeResult struct {
 	// (ADR-0013): signed evidence.delete orders the maestro
 	// sends, acknowledged by each member client.
 	DeletionOrdersCreated int
-	Participants          []string
+	// DeletionOrdersReopened counts previously-acked orders this
+	// purge reopened because it deleted new content the members
+	// may also hold; they are sent again like new orders.
+	DeletionOrdersReopened int
+	Participants           []string
 }
 
 // evidencePurgeScope is what the owner is shown and what the
@@ -236,13 +240,9 @@ type evidencePurgeKey struct {
 // unacknowledged mail and counts it as kept.
 func purgeScopeTx(tx *sql.Tx, taskID string, includeUnacked bool) (evidencePurgeScope, error) {
 	var scope evidencePurgeScope
-	ackedClause := "AND acked_at IS NOT NULL"
-	if includeUnacked {
-		ackedClause = ""
-	}
 	rows, err := tx.Query(
-		`SELECT envelope_id, wire FROM queue
-		 WHERE task_id = ? `+ackedClause+`
+		`SELECT envelope_id, wire, acked_at FROM queue
+		 WHERE task_id = ?
 		   AND type NOT IN ('evidence.delete', 'evidence.deleted')
 		 ORDER BY seq`, taskID)
 	if err != nil {
@@ -252,13 +252,24 @@ func purgeScopeTx(tx *sql.Tx, taskID string, includeUnacked bool) (evidencePurge
 	for rows.Next() {
 		var envelopeID string
 		var wire []byte
-		if err := rows.Scan(&envelopeID, &wire); err != nil {
+		var ackedAt sql.NullInt64
+		if err := rows.Scan(&envelopeID, &wire, &ackedAt); err != nil {
 			rows.Close()
 			return scope, err
 		}
-		wireHash := sha256.Sum256(wire)
-		fmt.Fprintf(digest, "%s %x\n", envelopeID, wireHash)
-		scope.QueueAcked++
+		// Acked and pending are counted separately, always: with
+		// includeUnacked the digest covers both, but QueueAcked
+		// must not absorb the pending rows or the deleted total
+		// double-counts them.
+		if ackedAt.Valid {
+			scope.QueueAcked++
+		} else {
+			scope.QueuePending++
+		}
+		if ackedAt.Valid || includeUnacked {
+			wireHash := sha256.Sum256(wire)
+			fmt.Fprintf(digest, "%s %x\n", envelopeID, wireHash)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -270,7 +281,6 @@ func purgeScopeTx(tx *sql.Tx, taskID string, includeUnacked bool) (evidencePurge
 		dst   *int
 		query string
 	}{
-		{&scope.QueuePending, `SELECT COUNT(*) FROM queue WHERE task_id = ? AND acked_at IS NULL AND type NOT IN ('evidence.delete', 'evidence.deleted')`},
 		{&scope.ArtifactContents, `SELECT COUNT(*) FROM artifact_versions WHERE task_id = ? AND content IS NOT NULL`},
 		{&scope.ArtifactChunks, `SELECT COUNT(*) FROM artifact_chunks c
 			JOIN artifact_versions v ON v.artifact_id = c.artifact_id AND v.version = c.version
@@ -572,11 +582,17 @@ func purgeTaskEvidenceTx(tx *sql.Tx, t Task, scope evidencePurgeScope, actor, ma
 	}
 	result.ProjectBriefTombstoned = projectRows > 0
 
-	orders, err := createDeletionOrdersTx(tx, t.ID, participants, reason, now)
+	// Reopen acked orders only when this purge actually deleted
+	// content members may hold a copy of; a repeat purge over an
+	// empty remainder must not resurrect a completed deletion.
+	reopenAcked := result.QueueDeleted+result.ArtifactContentPurged+
+		result.ArtifactChunksDeleted > 0
+	created, reopened, err := createDeletionOrdersTx(tx, t.ID, participants, reason, reopenAcked, now)
 	if err != nil {
 		return result, err
 	}
-	result.DeletionOrdersCreated = orders
+	result.DeletionOrdersCreated = created
+	result.DeletionOrdersReopened = reopened
 	if err := recordEvidencePurgedTx(tx, t.ID, reason, result.EnvelopeDigest, approvalID, now); err != nil {
 		return result, err
 	}
@@ -596,6 +612,7 @@ func purgeTaskEvidenceTx(tx *sql.Tx, t Task, scope evidencePurgeScope, actor, ma
 		"envelope_digest":          result.EnvelopeDigest,
 		"accepted_result_envelope": result.AcceptedResultEnvelope,
 		"deletion_orders_created":  result.DeletionOrdersCreated,
+		"deletion_orders_reopened": result.DeletionOrdersReopened,
 		"participants":             result.Participants,
 	}
 	for k, v := range auditExtra {

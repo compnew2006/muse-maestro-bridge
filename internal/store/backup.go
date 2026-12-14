@@ -346,9 +346,10 @@ type RetentionResult struct {
 // the CLI uses that path. Tasks, owner approvals, and override
 // events are never retention-deleted.
 //
-// It deletes only expired records: acked queue mail (never mail
-// tied to a non-terminal task, never the accepted result
-// envelope — ADR-0012), dedup keys, dead invites, and the audit
+// It deletes only expired records: acked non-task queue mail
+// (task mail is evidence, owned entirely by EvidencePolicy —
+// ADR-0013 — and is never deleted here at any age or task
+// state), dedup keys, dead invites, and the audit
 // prefix older than the
 // audit cutoff. Audit deletion removes a contiguous prefix only,
 // records a checkpoint (seq+hash of the last deleted entry) so the
@@ -381,19 +382,16 @@ func applyRetentionTx(tx *sql.Tx, policy RetentionPolicy, actor string, now time
 		}
 		var err error
 		if policy.AckedQueue > 0 {
-			// Evidence guard (ADR-0012): acked mail tied to a task
-			// that is not purgeable-terminal is the working record
-			// (the result under review lives only in its envelope),
-			// and the accepted result envelope is the evidence of
-			// record — retention never deletes either. The accepted
-			// envelope leaves only through owner-approved evidence
-			// purge.
+			// Task mail is evidence and belongs entirely to
+			// EvidencePolicy (ADR-0013: finite retention with
+			// warning, owner purge, deletion orders). Operational
+			// retention must not delete it — not for terminal
+			// tasks, not the accepted result, not any of it — or
+			// it would bypass the warning and the orders. Only
+			// acked mail with no task is operational.
 			result.QueueDeleted, err = deleteCount(
 				`DELETE FROM queue WHERE acked_at IS NOT NULL AND acked_at < ?
-				 AND NOT EXISTS (
-				   SELECT 1 FROM tasks t WHERE t.task_id = queue.task_id
-				     AND (t.state NOT IN ('accepted', 'cancelled', 'outcome_resolved')
-				          OR queue.envelope_id = t.accepted_result_envelope_id))`,
+				 AND task_id = ''`,
 				nanos(now.Add(-policy.AckedQueue)))
 			if err != nil {
 				return err

@@ -501,3 +501,60 @@ func TestRenameDoesNotResurrectStaleFreeze(t *testing.T) {
 		}
 	}
 }
+
+// Review repair P1-3 (PR #44): a rename moves evidence deletion
+// orders and lifecycle holds with the member, so an open order
+// can still be sent and acked under the new name. A blocked
+// unknown-member order already sitting under the new name for
+// the same task is the same person: it is dropped and the real
+// order (state/envelope history) survives the move.
+func TestRenameMovesEvidenceOrdersAndHold(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	// Open order + hold under the old name; a duplicate blocked
+	// order under the rename target for the same task.
+	if _, err := st.db.Exec(
+		`INSERT INTO evidence_deletion_orders
+		 (task_id, member, state, reason, order_envelope_id, attempts, requested_at, sent_at)
+		 VALUES ('task-1', 'worker-a', 'sent', 'retention_expired', 'env-del1', 1, ?, ?),
+		        ('task-1', 'worker-b', 'blocked_unknown_member', 'retention_expired', '', 0, ?, NULL),
+		        ('task-2', 'worker-a', 'pending', 'owner_purge', '', 0, ?, NULL)`,
+		nanos(t0), nanos(t0), nanos(t0), nanos(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(
+		`INSERT INTO evidence_lifecycle (task_id, held_at, held_by, hold_reason)
+		 VALUES ('task-1', ?, 'worker-a', 'dispute')`, nanos(t0)); err != nil {
+		t.Fatal(err)
+	}
+
+	renameApproved(t, st, "worker-a", "worker-b")
+
+	orders, err := st.EvidenceDeletionOrders("")
+	if err != nil || len(orders) != 2 {
+		t.Fatalf("orders after rename = %+v err=%v", orders, err)
+	}
+	byTask := map[string]EvidenceDeletionOrder{}
+	for _, order := range orders {
+		if order.Member != "worker-b" {
+			t.Fatalf("order did not move with rename: %+v", order)
+		}
+		byTask[order.TaskID] = order
+	}
+	if got := byTask["task-1"]; got.State != "sent" || got.OrderEnvelopeID != "env-del1" {
+		t.Fatalf("sent order after rename = %+v, want sent/env-del1 preserved", got)
+	}
+	if got := byTask["task-2"]; got.State != "pending" {
+		t.Fatalf("pending order after rename = %+v", got)
+	}
+	lifecycle, found, err := st.EvidenceLifecycleFor("task-1")
+	if err != nil || !found || lifecycle.HeldBy != "worker-b" {
+		t.Fatalf("lifecycle after rename = %+v found=%v err=%v", lifecycle, found, err)
+	}
+	// The moved sent order is ackable under the new name.
+	ackOrderDirect(t, st, "task-2", "worker-b", "env-del2", t0)
+	orders, err = st.EvidenceDeletionOrders("task-2")
+	if err != nil || len(orders) != 1 || orders[0].State != "acked" {
+		t.Fatalf("task-2 order after ack = %+v err=%v", orders, err)
+	}
+}

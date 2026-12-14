@@ -337,10 +337,13 @@ export default {
       return handleJoin(env, request);
     }
     if (["/send", "/inbox", "/ack"].includes(pathname)) {
-      await maybeCleanup(env);
       const { member, rateLimited } = await authenticate(env, request, pathname);
       if (rateLimited) return json({ error: "rate_limited" }, 429);
       if (!member) return json({ error: "unauthenticated" }, 401);
+      // Opportunistic retention cleanup runs only on
+      // authenticated traffic: an unauthenticated request must
+      // not be able to trigger deletion work (or its timing).
+      await maybeCleanup(env);
       if (pathname === "/send" && request.method === "POST")
         return handleSend(env, request, member);
       if (pathname === "/inbox" && request.method === "GET")

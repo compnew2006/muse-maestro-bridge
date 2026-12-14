@@ -60,6 +60,13 @@ special event instead of a routine, warned, audited one.
   audited and alerted, and `maestro evidence-retention` previews
   the clock. A one-off earlier deletion still goes through the
   owner-approved `evidence-purge` (ADR-0012).
+- A purge does not end the clock while content remains: unacked
+  mail an owner purge kept, and content arriving after any
+  purge, stays on the retention clock (warning first if the
+  task never warned; a warned task past its date purges the
+  remainder on the next pass) and the repeat purge reopens
+  previously-acked deletion orders, because members may hold
+  copies of the new content.
 - Policy purge deletes acked **and unacknowledged** task
   envelopes (except the deletion order/ack record itself),
   artifact content/chunks, the brief and project-step brief
@@ -71,7 +78,10 @@ special event instead of a routine, warned, audited one.
 - Operational retention classes (acked non-task queue mail,
   dedup, dead invites, audit prefix, traces) keep their ADR-0012
   rules: keep-forever unless the owner configures a scheduled
-  policy or approves a manual run. They are not evidence.
+  policy or approves a manual run. They are not evidence, and
+  operational retention never deletes task mail at any age or
+  task state — task mail is owned entirely by this policy, so
+  no deletion bypasses the warning or the deletion orders.
 
 ### Participant access expiry (default 30 days)
 
@@ -96,11 +106,13 @@ special event instead of a routine, warned, audited one.
 - The maestro sends each order as a sealed, signed
   `evidence.delete` envelope (task, reason `retention_expired`
   or `owner_purge`, closure date, purge digest). Direction is
-  enforced at maestro, client, and relay routing: orders are
+  enforced at the maestro and the client only: orders are
   maestro → member only; a member cannot order another member
-  (or the maestro) to delete evidence. Generic send on both
-  sides refuses both evidence types — orders exist only as
-  recorded lifecycle acts.
+  (or the maestro) to delete evidence. The relay is a dumb
+  ciphertext broker — it cannot see envelope types and enforces
+  no direction; it only routes by member token. Generic send
+  on both sides refuses both evidence types — orders exist
+  only as recorded lifecycle acts.
 - Members announcing a skill below `wakilmesh/1.18.0` cannot
   parse the order type, so their order is recorded
   `blocked_stale_skill` (visible, alerted) and sends

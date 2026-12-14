@@ -39,6 +39,16 @@
   maestro binary first (v14 migration, policy audited at
   start), members to skill/client 1.18.0, then owner/operator
   Worker deploy + `mailbox/retention-indexes.sql` + daily cron.
+  Independent-review repairs on the same branch: a pre-emptive
+  or mismatched `evidence.deleted` ack closes/creates nothing
+  (audited + alerted; only a sent order named by the ack
+  closes); purged tasks with remaining/late content stay on
+  the retention clock and repeat purges reopen acked orders;
+  rename moves deletion orders + lifecycle holds; queue/order
+  counts are exact (no double count, created vs reopened
+  split); operational retention never deletes task mail;
+  mailbox opportunistic cleanup runs only after auth; MCP
+  version 1.18.0.
 
 - **Evaluation conditions status (2026-12-14, owner order
   20:26 Cairo):** (1) Fixed release: **done** —

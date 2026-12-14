@@ -125,6 +125,27 @@ function req(path, { method = "POST", body, token, ip } = {}) {
   });
 }
 
+// Review repair P2-6 (PR #44): opportunistic retention cleanup
+// runs only after authentication — an unauthenticated request
+// must not trigger deletion work. (First test in the file: the
+// hourly cleanup throttle is module state.)
+test("unauthenticated request does not trigger cleanup", async () => {
+  const db = new FakeDB();
+  const env = { DB: db };
+  db.members.set("worker-a", { token_hash: await sha256hex("tok-a"), revoked_at: null });
+  const old = new Date(Date.now() - 30 * 86400e3).toISOString();
+  db.messages.set("old-acked", {
+    id: "old-acked", sender: "maestro", recipient: "worker-a",
+    body: "x", created_at: old, acked_at: old,
+  });
+  const unauth = await worker.fetch(req("/inbox", { method: "GET", token: "bad" }), env);
+  assert.equal(unauth.status, 401);
+  assert.ok(db.messages.has("old-acked"), "unauthenticated request triggered cleanup");
+  const auth = await worker.fetch(req("/inbox", { method: "GET", token: "tok-a" }), env);
+  assert.equal(auth.status, 200);
+  assert.ok(!db.messages.has("old-acked"), "authenticated traffic did not run cleanup");
+});
+
 test("join rate limit pauses guesses without burning the invite", async () => {
   const db = new FakeDB();
   const env = { DB: db };
