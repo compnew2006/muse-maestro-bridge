@@ -24,6 +24,7 @@ func (s *Service) ChatOpen(ctx context.Context, member, topic, purpose, taskID, 
 		return protocol.Envelope{}, false, fmt.Errorf(
 			"maestro: chat.open asks a member, not the maestro itself")
 	}
+	member = s.canonical(member)
 	recipient, ok, err := s.store.GetMember(member)
 	if err != nil {
 		return protocol.Envelope{}, false, err

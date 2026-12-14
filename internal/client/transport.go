@@ -314,7 +314,7 @@ func (c *Client) sendDirectLocked(ctx context.Context, env protocol.Envelope) er
 	if err != nil {
 		return err
 	}
-	if _, err := client.Send(ctx, MailboxMessageID(c.Member(), env.ID), c.maestroName, string(wire)); err != nil {
+	if _, err := client.Send(ctx, MailboxMessageID(env.From, env.ID), c.maestroName, string(wire)); err != nil {
 		c.recordFailure(err)
 		return err
 	}
@@ -583,7 +583,14 @@ func (c *Client) flushOutboundLocked(ctx context.Context) (int, error) {
 	}
 	sent := 0
 	for _, it := range items {
-		_, err := client.Send(ctx, MailboxMessageID(c.Member(), it.envelopeID),
+		// The relay ID derives from the envelope's own From, so
+		// mail queued before a rename keeps its relay ID (and
+		// dedup) when flushed after it (ADR-0011).
+		from := c.Member()
+		if queued, err := protocol.Decode(it.wire); err == nil {
+			from = queued.From
+		}
+		_, err := client.Send(ctx, MailboxMessageID(from, it.envelopeID),
 			c.maestroName, string(it.wire))
 		if err == nil {
 			if _, err := c.db.Exec(`UPDATE outbound SET state = ?, sent_at = ?, last_error = ''
@@ -719,7 +726,10 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 	if msg.Sender != c.maestroName {
 		return reject("sender_mismatch", false)
 	}
-	if env.To != c.Member() {
+	// Mail sealed to the previous name (queued before a rename)
+	// is still this member's: same keys, opened below under the
+	// name it was addressed to (ADR-0011).
+	if env.To != c.Member() && env.To != c.PreviousMember() {
 		return reject("wrong_recipient", true)
 	}
 	peer, ok, err := c.peer(env.From)
@@ -740,7 +750,15 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 		// would expose it to the relay.
 		return reject("unsealed", true)
 	}
-	payload, err := env.OpenPayload(c.identity)
+	recipient := c.identity
+	if env.To != c.Member() {
+		renamed, err := c.identity.Renamed(env.To)
+		if err != nil {
+			return reject("wrong_recipient", true)
+		}
+		recipient = renamed
+	}
+	payload, err := env.OpenPayload(recipient)
 	if err != nil {
 		return reject("undecryptable", true)
 	}

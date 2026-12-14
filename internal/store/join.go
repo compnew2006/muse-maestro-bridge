@@ -113,6 +113,13 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 		if err := protocol.ValidateJoinClaim(claim, announce); err != nil {
 			return reject("claim_mismatch", fmt.Errorf("%w: %v", ErrJoinRejected, err))
 		}
+		// A reserved renamed-away name cannot be joined until the
+		// owner releases it (ADR-0011), even with an invite issued
+		// before the rename (the rename revokes those, this is
+		// defense in depth). The invite is not consumed.
+		if err := guardReservedNameTx(tx, join.Identity.Member); err != nil {
+			return reject("name_reserved", fmt.Errorf("%w: %v", ErrJoinRejected, err))
+		}
 		existing, ok, err := getMemberTx(tx, join.Identity.Member)
 		if err != nil {
 			return err

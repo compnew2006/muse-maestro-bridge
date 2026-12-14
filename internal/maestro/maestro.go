@@ -185,6 +185,17 @@ func (s *Service) Name() string { return s.cfg.Name }
 
 func (s *Service) now() time.Time { return s.cfg.Now().UTC() }
 
+// canonical resolves a possibly renamed-away name to the current
+// roster name (ADR-0011). Unknown names pass through unchanged so
+// the store gate refuses them as unknown, never silently rerouted.
+func (s *Service) canonical(name string) string {
+	resolved, _, err := s.store.ResolveMemberName(name)
+	if err != nil {
+		return name
+	}
+	return resolved
+}
+
 // Join processes a sealed member.announce join envelope: decrypt,
 // redeem the invite and register pending owner confirmation,
 // atomically in the store.
@@ -365,7 +376,7 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			// a relay could replay). The maestro's own mail does
 			// not make the maestro "present".
 			if env.From != s.cfg.Name {
-				if err := s.store.TouchMember(env.From, "", nil, now); err != nil {
+				if err := s.store.TouchMember(s.canonical(env.From), "", nil, now); err != nil {
 					s.cfg.Logger.Warn("presence activity touch", "member", env.From, "error", err)
 				}
 			}
@@ -396,7 +407,7 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			// (idempotency-keyed, so no second copy queues): the
 			// member may have missed the first notice.
 			if t, found, err := s.store.GetTask(env.TaskID); err == nil && found &&
-				t.State == store.TaskRunning && t.Assignee == env.From {
+				t.State == store.TaskRunning && t.Assignee == s.canonical(env.From) {
 				s.notifyMember(ctx, env.From, "task_accept_confirmed", env.TaskID,
 					fmt.Sprintf("task %s is yours and running; you are the recorded assignee", env.TaskID),
 					"task-notice:"+env.ID+":task_accept_confirmed")
@@ -417,11 +428,19 @@ func (s *Service) submitAnnounce(ctx context.Context, env protocol.Envelope, now
 		_ = s.store.RejectUndecodable(env.From, "announce_invalid", now)
 		return SubmitResult{}, fmt.Errorf("%w: %v", store.ErrJoinRejected, err)
 	}
-	member, ok, err := s.store.GetMember(env.From)
+	// An announce under a since-renamed name (in flight during
+	// the rename, or the client has not renamed locally yet)
+	// resolves to the current roster row; its fingerprint is the
+	// old-name fingerprint of the same keys (ADR-0011).
+	canonical := s.canonical(env.From)
+	member, ok, err := s.store.GetMember(canonical)
 	if err != nil {
 		return SubmitResult{}, err
 	}
-	if !ok || member.Revoked || member.Fingerprint != announce.Fingerprint {
+	announcedPub := member.PublicIdentity()
+	announcedPub.Member = env.From
+	announcedFP, fpErr := announcedPub.Fingerprint()
+	if !ok || member.Revoked || fpErr != nil || announcedFP != announce.Fingerprint {
 		// Announce with keys the roster does not hold: rotation or
 		// a fresh join is the path, never a silent key swap.
 		_ = s.store.RejectUndecodable(env.From, "announce_keys_not_on_roster", now)
@@ -442,17 +461,17 @@ func (s *Service) submitAnnounce(ctx context.Context, env protocol.Envelope, now
 		// absent member, clear its absence alert, or trigger
 		// dispatch. Redelivery below still re-offers unacked mail
 		// on a duplicate, like the duplicate task.accept re-offer.
-		if err := s.store.TouchAnnounce(env.From, announce.SkillVersion, announce.Capabilities, now); err != nil {
+		if err := s.store.TouchAnnounce(canonical, announce.SkillVersion, announce.Capabilities, now); err != nil {
 			return SubmitResult{}, err
 		}
-		_, _ = s.store.ClearAlerts("member_absent", env.From, now)
+		_, _ = s.store.ClearAlerts("member_absent", canonical, now)
 		if _, err := s.DispatchAvailable(ctx); err != nil {
-			s.cfg.Logger.Warn("dispatch on announce", "member", env.From, "error", err)
+			s.cfg.Logger.Warn("dispatch on announce", "member", canonical, "error", err)
 		}
 	}
 	result := SubmitResult{Duplicate: accepted.Duplicate}
 	if s.mailbox != nil && env.From != s.cfg.Name {
-		redelivered, err := s.Redeliver(ctx, env.From)
+		redelivered, err := s.Redeliver(ctx, canonical)
 		result.Redelivered = redelivered
 		result.ForwardErr = err
 	}
@@ -482,15 +501,16 @@ func (s *Service) submitHeartbeat(ctx context.Context, env protocol.Envelope, no
 		// envelope path.
 		return SubmitResult{Duplicate: true}, nil
 	}
-	if err := s.store.TouchHeartbeat(env.From, payload.SkillVersion, now); err != nil {
+	canonical := s.canonical(env.From)
+	if err := s.store.TouchHeartbeat(canonical, payload.SkillVersion, now); err != nil {
 		return SubmitResult{}, err
 	}
-	if _, err := s.store.AckQueue(env.From, payload.AckedIDs, now); err != nil {
+	if _, err := s.store.AckQueue(canonical, payload.AckedIDs, now); err != nil {
 		return SubmitResult{}, err
 	}
-	_, _ = s.store.ClearAlerts("member_absent", env.From, now)
+	_, _ = s.store.ClearAlerts("member_absent", canonical, now)
 	if _, err := s.DispatchAvailable(ctx); err != nil {
-		s.cfg.Logger.Warn("dispatch on heartbeat", "member", env.From, "error", err)
+		s.cfg.Logger.Warn("dispatch on heartbeat", "member", canonical, "error", err)
 	}
 	return SubmitResult{Duplicate: accepted.Duplicate}, nil
 }
@@ -809,6 +829,10 @@ func (s *Service) sendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 			"%w: chat.open envelope task %q != payload task %q",
 			chat.ErrInvalidPayload, taskID, chat.TaskIDOf(typ, payload))
 	}
+	// Addressing a reserved old name routes to the renamed
+	// member under its current name (ADR-0011); new mail is
+	// sealed to the current name, never the alias.
+	to = s.canonical(to)
 	recipient, ok, err := s.store.GetMember(to)
 	if err != nil {
 		return protocol.Envelope{}, false, err
@@ -947,8 +971,16 @@ func mailboxID(env protocol.Envelope) string {
 // spam.
 func (s *Service) forwardOne(ctx context.Context, item store.QueueItem) (bool, error) {
 	now := s.now()
+	// Relay to the current routing name: the envelope may have
+	// been sealed to a since-renamed name, whose mailbox row now
+	// carries the new name (ADR-0011). The wire is unchanged;
+	// the renamed client opens it under its previous name.
+	recipient := item.ToMember
+	if recipient == "" {
+		recipient = item.Envelope.To
+	}
 	_, err := s.mailbox.Send(ctx, mailboxID(item.Envelope),
-		item.Envelope.To, string(item.Wire))
+		recipient, string(item.Wire))
 	if err == nil {
 		if err := s.store.MarkForwarded(item.Seq, now); err != nil {
 			return false, err
@@ -958,8 +990,8 @@ func (s *Service) forwardOne(ctx context.Context, item store.QueueItem) (bool, e
 	if errors.Is(err, ErrMailboxTooLarge) || errors.Is(err, ErrMailboxConflict) ||
 		errors.Is(err, ErrMailboxInvalidShape) {
 		_ = s.store.MarkForwardFailed(item.Seq, err.Error(), now)
-		s.raiseAlert(ctx, "forward_failed", item.Envelope.To,
-			fmt.Sprintf("envelope %s to %s cannot relay: %v", item.Envelope.ID, item.Envelope.To, err))
+		s.raiseAlert(ctx, "forward_failed", recipient,
+			fmt.Sprintf("envelope %s to %s cannot relay: %v", item.Envelope.ID, recipient, err))
 		return false, nil
 	}
 	if errors.Is(err, ErrMailboxAuth) {
@@ -1088,7 +1120,10 @@ func (s *Service) pollPage(ctx context.Context, messages []MailboxMessage, resul
 			}
 			continue
 		}
-		if msg.Sender != env.From {
+		// The transport sender must be the envelope sender, or
+		// its rename counterpart while a rename lands across
+		// maestro, mailbox, and client in any order (ADR-0011).
+		if msg.Sender != env.From && !s.store.NamesSameMember(msg.Sender, env.From) {
 			_ = s.store.RejectUndecodable(msg.Sender, "sender_mismatch", s.now())
 			result.Rejected++
 			if err := s.mailbox.Ack(ctx, msg.ID); err != nil {

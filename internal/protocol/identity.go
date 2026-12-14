@@ -153,6 +153,28 @@ func GenerateIdentityFrom(random io.Reader, member string, role Role) (*Identity
 	}, nil
 }
 
+// Renamed returns the same identity — same signing and encryption
+// keys, same role — under a new member name (member rename,
+// ADR-0011). The fingerprint changes because it covers the name;
+// the keys do not, so envelopes sealed to the old name still open
+// with the renamed identity re-expressed under the old name, and
+// vice versa. Renaming is an owner-approved roster act at the
+// maestro; this only re-expresses the local identity.
+func (id *Identity) Renamed(member string) (*Identity, error) {
+	if id == nil {
+		return nil, errors.New("protocol: nil identity")
+	}
+	if !ValidMemberName(member) {
+		return nil, fmt.Errorf("protocol: invalid member name %q", member)
+	}
+	return &Identity{
+		member:        member,
+		role:          id.role,
+		signingKey:    ed25519.PrivateKey(append([]byte(nil), id.signingKey...)),
+		encryptionKey: id.encryptionKey,
+	}, nil
+}
+
 // Member returns the member name this identity speaks as.
 func (id *Identity) Member() string { return id.member }
 

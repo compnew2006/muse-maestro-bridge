@@ -322,8 +322,23 @@ func Open(dbPath, identityPath string, opts Options) (*Client, error) {
 		return nil, errors.New("client: database is not initialized (run init first)")
 	}
 	if member != identity.Member() {
-		c.Close()
-		return nil, fmt.Errorf("client: identity is %q, database belongs to %q", identity.Member(), member)
+		// A rename whose database move committed but whose
+		// identity-file replace crashed (ADR-0011) completes
+		// here: previous_member is the identity's name, member
+		// is the new one, keys are the same either way.
+		previous, _ := c.meta("previous_member")
+		if previous != identity.Member() {
+			c.Close()
+			return nil, fmt.Errorf("client: identity is %q, database belongs to %q", identity.Member(), member)
+		}
+		renamed, err := completeInterruptedRename(identity, identityPath, member)
+		if err != nil {
+			c.Close()
+			return nil, err
+		}
+		identity = renamed
+		c.identity = renamed
+		c.logger.Info("completed interrupted member rename", "from", previous, "to", member)
 	}
 	role, _ := c.meta("role")
 	if protocol.Role(role) != identity.Role() {
@@ -784,6 +799,7 @@ func (c *Client) RevokePeer(member string) error {
 // Status is the operator-visible client state.
 type Status struct {
 	Member               string
+	PreviousMember       string
 	Role                 protocol.Role
 	Fingerprint          string
 	Maestro              string
@@ -823,7 +839,8 @@ func (c *Client) Status() (Status, error) {
 		return Status{}, err
 	}
 	status := Status{
-		Member: c.Member(), Role: c.Role(), Fingerprint: c.Fingerprint(),
+		Member: c.Member(), PreviousMember: c.PreviousMember(),
+		Role: c.Role(), Fingerprint: c.Fingerprint(),
 		Maestro: c.maestroName, SkillVersion: cfg.skillVersion,
 		Capabilities: cfg.capabilities, MailboxURL: c.mailboxURL,
 		QuietNow: cfg.quietNow(c.now()), QuietStart: cfg.quietStart,

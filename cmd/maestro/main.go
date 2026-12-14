@@ -53,6 +53,10 @@ const usage = `usage: maestro <command> [flags]
                 (--member --topic --purpose [--task])
   confirm       confirm a member fingerprint (owner channel)
   role          request owner approval for a role change; with --approval, execute
+  rename        request owner approval to rename a member; with --approval, execute
+                (--member --to --reason; old name stays reserved, keys/history kept)
+  rename-release request owner approval to free a reserved old name; with
+                --approval, execute (--member --reason)
   revoke        revoke a member identity (reason required, audited)
   send          seal and queue/route a maestro envelope
   queue         show unacknowledged queued mail
@@ -131,6 +135,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"update-verify": c.cmdUpdateVerify, "members": c.cmdMembers,
 		"presence": c.cmdPresence, "chat-open": c.cmdChatOpen,
 		"confirm": c.cmdConfirm, "role": c.cmdRole, "revoke": c.cmdRevoke,
+		"rename": c.cmdRename, "rename-release": c.cmdRenameRelease,
 		"send": c.cmdSend, "queue": c.cmdQueue, "alerts": c.cmdAlerts,
 		"hook": c.cmdHook, "inbox": c.cmdInbox, "inbox-ack": c.cmdInboxAck,
 		"task-assign": c.cmdTaskAssign, "tasks": c.cmdTasks,
@@ -385,6 +390,7 @@ func (c *cliEnv) cmdMembers(args []string) error {
 		fmt.Fprintf(c.stdout, "%s role=%s default=%s %s skill=%s last_seen=%s fingerprint=%s\n",
 			m.Name, m.CurrentRole, m.DefaultRole, state, m.SkillVersion, lastSeen, m.Fingerprint)
 	}
+	printAliases(c, st)
 	return nil
 }
 

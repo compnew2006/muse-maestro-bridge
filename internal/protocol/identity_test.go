@@ -413,3 +413,36 @@ func TestIdempotencyEnvelopeIDDerivation(t *testing.T) {
 		t.Fatalf("derived ID %q is not a valid envelope ID", base)
 	}
 }
+
+func TestIdentityRenamedKeepsKeysChangesFingerprint(t *testing.T) {
+	id, err := GenerateIdentity("worker-a", RoleWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := id.Renamed("worker-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed.Member() != "worker-b" || renamed.Role() != RoleWorker {
+		t.Fatalf("renamed = %s/%s", renamed.Member(), renamed.Role())
+	}
+	if string(renamed.Public().SigningPublicKey) != string(id.Public().SigningPublicKey) ||
+		string(renamed.Public().EncryptionPublicKey) != string(id.Public().EncryptionPublicKey) {
+		t.Fatal("keys changed on rename")
+	}
+	if renamed.Fingerprint() == id.Fingerprint() {
+		t.Fatal("fingerprint must change: it covers the name")
+	}
+	exported, err := renamed.ExportPrivate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := ImportIdentity(exported)
+	if err != nil || imported.Member() != "worker-b" ||
+		imported.Fingerprint() != renamed.Fingerprint() {
+		t.Fatalf("imported renamed identity: %v", err)
+	}
+	if _, err := id.Renamed("Bad Name"); err == nil {
+		t.Fatal("invalid rename accepted")
+	}
+}

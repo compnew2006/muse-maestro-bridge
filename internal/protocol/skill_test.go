@@ -3,7 +3,7 @@ package protocol
 import "testing"
 
 func TestSkillVersionSensitiveFloor(t *testing.T) {
-	if CurrentSkillVersion != "wakilmesh/1.14.0" {
+	if CurrentSkillVersion != "wakilmesh/1.15.0" {
 		t.Fatalf("current=%q", CurrentSkillVersion)
 	}
 	if MinSensitiveSkillVersion != "wakilmesh/1.10.0" {
@@ -14,7 +14,7 @@ func TestSkillVersionSensitiveFloor(t *testing.T) {
 		want bool
 	}{
 		// New WakilMesh series.
-		{"wakilmesh/1.14.0", true}, {"wakilmesh/1.14.0", true},
+		{"wakilmesh/1.15.0", true}, {"wakilmesh/1.15.0", true},
 		{"wakilmesh/1.10.0", true},
 		{"wakilmesh/1.9.0", false}, {"wakilmesh/1.8.0", false},
 		// Legacy series stays eligible during the rename transition.
@@ -27,8 +27,8 @@ func TestSkillVersionSensitiveFloor(t *testing.T) {
 		{"wakilmesh/latest", false},
 		// Doubled prefixes never parse, either order.
 		{"wakilmesh/muse-bridge/1.10.0", false},
-		{"muse-bridge/wakilmesh/1.14.0", false},
-		{"wakilmesh/wakilmesh/1.14.0", false},
+		{"muse-bridge/wakilmesh/1.15.0", false},
+		{"wakilmesh/wakilmesh/1.15.0", false},
 		// Bare numeric versions stay parseable (pre-existing
 		// prefix-optional behavior, pinned here).
 		{"1.10.0", true}, {"1.9.0", false},
@@ -44,17 +44,17 @@ func TestSkillVersionCompareAcrossRename(t *testing.T) {
 		a, b string
 		want int
 	}{
-		{"muse-bridge/1.10.0", "wakilmesh/1.14.0", -1},
-		{"wakilmesh/1.14.0", "muse-bridge/1.10.0", 1},
+		{"muse-bridge/1.10.0", "wakilmesh/1.15.0", -1},
+		{"wakilmesh/1.15.0", "muse-bridge/1.10.0", 1},
 		{"muse-bridge/1.10.0", "wakilmesh/1.10.0", 0},
-		{"wakilmesh/1.14.0", "wakilmesh/1.14.0", 0},
+		{"wakilmesh/1.15.0", "wakilmesh/1.15.0", 0},
 	} {
 		got, ok := CompareSkillVersions(tc.a, tc.b)
 		if !ok || got != tc.want {
 			t.Errorf("CompareSkillVersions(%q,%q)=%d,%v want %d,true", tc.a, tc.b, got, ok, tc.want)
 		}
 	}
-	if _, ok := CompareSkillVersions("evil/1.0.0", "wakilmesh/1.14.0"); ok {
+	if _, ok := CompareSkillVersions("evil/1.0.0", "wakilmesh/1.15.0"); ok {
 		t.Error("foreign prefix parsed as skill version")
 	}
 }

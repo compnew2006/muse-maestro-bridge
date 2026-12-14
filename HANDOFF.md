@@ -2,6 +2,31 @@
 
 ## Current status (English summary, 2026-12-14)
 
+- **Member rename implemented, not yet live (2026-12-14, owner
+  order 14:32 Cairo):** rename `instinct` -> `instinct781`
+  instead of a fresh join. The colliding `instinct781` invites
+  were cancelled first (protocol invite revoked at the maestro;
+  unused mailbox invite hash deleted from D1 and verified gone).
+  ADR-0011: owner-approved one-shot `maestro rename` (role/invite
+  pattern), keys/roles/confirmation/tasks/reviews/queue/history
+  preserved in one transaction, fingerprint changes with the
+  name and both are linked in the `member.renamed` audit entry,
+  old name reserved in `member_aliases` (schema v12) routing
+  in-flight mail and refusing invite/join/rename onto it until
+  an explicit owner-approved `maestro rename-release`. Mailbox
+  half is a D1 data move (`mailbox/rename-member.sql`, same
+  token, no Worker change/deploy). Client half is `client
+  rename --from --to` (same keys, token untouched, announces;
+  crash-interrupted rename completes on Open) plus
+  `client peer-rename` for peers. Skill `wakilmesh/1.15.0`,
+  floor unchanged. Live sequence (maestro binary -> rename
+  approval+execute -> D1 SQL -> client rename/announce -> peer
+  re-pins -> much later release before the second account joins
+  as `instinct`) is in ADR-0011; each step leaves the member
+  connected and is retryable. Not merged, not deployed by this
+  change. Merge note: a parallel effects change also claims
+  schema v12 / skill 1.14.0 — whichever lands second rebases to
+
 - **Effects monitor phase 3 implemented; phases 3–4 approved
   (2026-12-14 14:33 Cairo):** owner approved phases 3 and 4;
   phase 3 lands in this PR, phase 4 (gate-to-effects linkage)
@@ -24,7 +49,7 @@
   `read_only`/`internal_write` running. CLI:
   `effects-freeze`/`effects-unfreeze`/`effects-freezes`;
   `task-effects` shows approval id/state. Skill
-  `wakilmesh/1.14.0` (floor stays 1.10.0). Rollout: maestro
+  `wakilmesh/1.15.0` (floor stays 1.10.0). Rollout: maestro
   first (schema v11 + approval/freeze surfaces), then member
   binaries/skill — a pre-1.14 member still parses decisions
   (codes are additive) but does not know the wait/re-propose

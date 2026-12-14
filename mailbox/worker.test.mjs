@@ -173,3 +173,33 @@ test("inbox with a full 100-message page stays within D1 parameter limit", async
   assert.equal(data.messages.length, 100);
   assert.equal(data.messages[0].id, "m0");
 });
+
+test("member rename in D1 keeps the same token working under the new name", async () => {
+  // ADR-0011: renaming is a D1 data move (members.member_id and
+  // unacked messages), never a Worker change and never a new
+  // token: auth resolves the token hash to whatever member_id
+  // the row now carries. See rename-member.sql.
+  const db = new FakeDB();
+  const env = { DB: db };
+  db.members.set("worker-a", { token_hash: await sha256hex("tok-a"), revoked_at: null });
+  db.messages.set("m1", {
+    id: "m1", sender: "maestro", recipient: "worker-a", body: "sealed",
+    created_at: new Date().toISOString(), acked_at: null,
+  });
+  // The rename-member.sql move, in fake form.
+  db.members.set("worker-b", db.members.get("worker-a"));
+  db.members.delete("worker-a");
+  for (const m of db.messages.values()) {
+    if (m.recipient === "worker-a" && !m.acked_at) m.recipient = "worker-b";
+    if (m.sender === "worker-a" && !m.acked_at) m.sender = "worker-b";
+  }
+  const inbox = await worker.fetch(req("/inbox", { method: "GET", token: "tok-a" }), env);
+  assert.equal(inbox.status, 200);
+  const data = await inbox.json();
+  assert.equal(data.member, "worker-b");
+  assert.equal(data.messages.length, 1);
+  const sent = await worker.fetch(
+    req("/send", { token: "tok-a", body: { id: "m2", to: "maestro", body: "hello" } }), env);
+  assert.equal(sent.status, 200);
+  assert.equal(db.messages.get("m2").sender, "worker-b");
+});

@@ -51,14 +51,17 @@ import (
 // both append-only. v11 adds per-effect owner decisions and the
 // effect freeze log (ADR-0009 phase 3), both append-only; the
 // effective decision and freeze state are derived, never updated
-// in place.
+// in place. v12 adds member_aliases (member rename, ADR-0011):
+// the old name stays reserved, routing in-flight mail and
+// refusing invite/join/rename onto it, until owner-approved
+// release.
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
 // version stamp advances; no older data is touched, except that a
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 11
+const schemaVersion = 12
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -145,6 +148,21 @@ func (s *Store) migrate() error {
 			expires_at INTEGER NOT NULL,
 			consumed_at INTEGER,
 			revoked INTEGER NOT NULL DEFAULT 0)`,
+		// Member rename aliases (ADR-0011, schema v12): one row per
+		// renamed-away name. state=reserved routes in-flight mail
+		// and blocks invite/join/rename onto the old name;
+		// state=released (explicit owner-approved act) frees it.
+		// Rows are history: never deleted.
+		`CREATE TABLE IF NOT EXISTS member_aliases (
+			old_name TEXT PRIMARY KEY,
+			new_name TEXT NOT NULL,
+			state TEXT NOT NULL,
+			renamed_at INTEGER NOT NULL,
+			released_at INTEGER,
+			approval_id TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '')`,
+		`CREATE INDEX IF NOT EXISTS member_aliases_new
+			ON member_aliases (new_name, state)`,
 		`CREATE TABLE IF NOT EXISTS dedup (
 			from_member TEXT NOT NULL,
 			idempotency_key TEXT NOT NULL,

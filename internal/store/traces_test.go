@@ -366,6 +366,9 @@ func TestSchemaV1MigratesToCurrent(t *testing.T) {
 	if _, err := reopened.ListProjects(""); err != nil {
 		t.Fatalf("projects after migration: %v", err)
 	}
+	if aliases, err := reopened.ListAliases(); err != nil || len(aliases) != 0 {
+		t.Fatalf("aliases after migration: %d err=%v", len(aliases), err)
+	}
 	if members, err := reopened.ListMembers(); err != nil || len(members) != 3 {
 		t.Fatalf("members after migration: %d err=%v", len(members), err)
 	}

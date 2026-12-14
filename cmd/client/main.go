@@ -64,6 +64,9 @@ const usage = `usage: client <command> [flags]
   outbound      list outbound                    status   client state
   peer-add      pin a peer identity by fingerprint
   peers         list pinned peers                peer-revoke  stop trusting a peer
+  rename        rename this member locally after a maestro rename
+                (--from --to [--no-announce]; same keys, token unchanged)
+  peer-rename   re-pin a renamed peer (--from --to --fingerprint)
   config        update skill/capabilities/quiet hours/load caps
   update-pin    pin the separate update-signing key (owner prompt)
   update-verify verify a signed update against the pinned key
@@ -107,6 +110,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"release": c.cmdRelease, "touch": c.cmdTouch, "queue": c.cmdQueue,
 		"outbound": c.cmdOutbound, "status": c.cmdStatus,
 		"peer-add": c.cmdPeerAdd, "peers": c.cmdPeers, "peer-revoke": c.cmdPeerRevoke,
+		"rename": c.cmdRename, "peer-rename": c.cmdPeerRename,
 		"config":     c.cmdConfig,
 		"update-pin": c.cmdUpdatePin, "update-verify": c.cmdUpdateVerify,
 		"owner-direct-report":    c.cmdOwnerDirectReport,
@@ -631,6 +635,9 @@ func (c *cliEnv) cmdStatus(args []string) error {
 	fmt.Fprintf(c.stdout, "%s role=%s skill=%s capabilities=%s joined=%v\n",
 		status.Member, status.Role, status.SkillVersion,
 		strings.Join(status.Capabilities, ","), status.Joined)
+	if status.PreviousMember != "" {
+		fmt.Fprintf(c.stdout, "previous_member: %s (renamed; its mail still opens)\n", status.PreviousMember)
+	}
 	fmt.Fprintf(c.stdout, "fingerprint: %s\nmaestro: %s pinned=%s\nmailbox: %s\n",
 		status.Fingerprint, status.Maestro, status.MaestroFingerprint, status.MailboxURL)
 	fmt.Fprintf(c.stdout, "last_poll=%s last_heartbeat=%s last_announce=%s failures=%d",
@@ -786,5 +793,76 @@ func (c *cliEnv) cmdConfig(args []string) error {
 		return err
 	}
 	fmt.Fprintln(c.stdout, "config updated (applies to the running daemon; announce/heartbeat carry the new skill version)")
+	return nil
+}
+
+// cmdRename is the client half of a member rename (ADR-0011):
+// run after the maestro rename and the mailbox D1 rename. It
+// moves the local identity/database to the new name (same keys,
+// token file untouched), then announces under the new name
+// unless --no-announce. An announce failure leaves the local
+// rename standing; retry announce once the maestro/mailbox side
+// is ready — mail under the old name keeps routing meanwhile.
+func (c *cliEnv) cmdRename(args []string) error {
+	fs := c.flags("rename")
+	dbPath := c.dbFlag(fs)
+	identityPath := c.identityFlag(fs)
+	tokenPath := c.tokenFileFlag(fs)
+	mailboxURL := c.mailboxFlag(fs)
+	from := fs.String("from", "", "expected current member name")
+	to := fs.String("to", "", "new member name")
+	noAnnounce := fs.Bool("no-announce", false, "rename locally only; announce later")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *from == "" || *to == "" {
+		return fmt.Errorf("--from and --to are required")
+	}
+	cl, err := c.openPaths(*dbPath, *identityPath, *tokenPath, *mailboxURL)
+	if err != nil {
+		return err
+	}
+	defer cl.Close()
+	oldFP, newFP, err := cl.Rename(*from, *to)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "renamed %s -> %s (same keys, token unchanged)\nold fingerprint: %s\nnew fingerprint: %s\n",
+		*from, *to, oldFP, newFP)
+	if *noAnnounce {
+		fmt.Fprintln(c.stdout, "announce skipped; run client announce to appear under the new name")
+		return nil
+	}
+	if err := cl.Announce(c.ctx); err != nil {
+		return fmt.Errorf("renamed locally to %s, but announce failed (retry client announce): %w", *to, err)
+	}
+	fmt.Fprintf(c.stdout, "announced %s (%s) to %s\n", cl.Member(), cl.Role(), cl.MaestroName())
+	return nil
+}
+
+// cmdPeerRename re-pins a renamed peer under its new name, with
+// the new fingerprint supplied from the owner channel.
+func (c *cliEnv) cmdPeerRename(args []string) error {
+	fs := c.flags("peer-rename")
+	dbPath := c.dbFlag(fs)
+	identityPath := c.identityFlag(fs)
+	from := fs.String("from", "", "pinned peer's old name")
+	to := fs.String("to", "", "peer's new name")
+	fingerprint := fs.String("fingerprint", "", "peer's new fingerprint from the owner channel")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *from == "" || *to == "" || *fingerprint == "" {
+		return fmt.Errorf("--from, --to and --fingerprint are required")
+	}
+	cl, err := c.openPaths(*dbPath, *identityPath)
+	if err != nil {
+		return err
+	}
+	defer cl.Close()
+	if err := cl.RenamePeer(*from, *to, *fingerprint); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "peer renamed %s -> %s pinned %s\n", *from, *to, *fingerprint)
 	return nil
 }
