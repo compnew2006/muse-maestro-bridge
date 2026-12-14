@@ -2,6 +2,19 @@
 
 ## Current status (English summary, 2026-12-14)
 
+- **Evaluation conditions status (2026-12-14, owner order
+  20:26 Cairo):** (1) Fixed release: **done** —
+  [v1.17.0](https://github.com/compnew2006/wakilmesh/releases/tag/v1.17.0)
+  tagged at `d8a530b`, Linux amd64 maestro+client binaries with
+  `SHA256SUMS` (download checksum verified), honest
+  proven/not-yet notes. (2) Evidence access/deletion rules:
+  **done** in PR #40 (ADR-0012), live rollout pending maestro
+  binary first. (3) Two-reviewer + interruption trial: local
+  protocol proof **done** in PR #41; live two-real-account rerun
+  **ready, waiting** on Instinct781 resuming plus a second real
+  reviewer. (4) Supported connection inside the evaluating
+  account: **not ours to prove** — no invite sent, per its
+  verdict; it decides after the live proof.
 - **Two-reviewer + interruption trial: local protocol proof done,
   live proof owed (2026-12-14, owner order; evaluation
   condition):** `TestTrialTwoReviewersRepairInterruptRecover`
