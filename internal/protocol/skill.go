@@ -7,21 +7,35 @@ import (
 
 // Skill versions are announced on every connect (member.announce /
 // heartbeat). Sensitive work — execution and review seats —
-// requires at least MinSensitiveSkillVersion, the current version:
-// 1.10.0 carries the Agent Contract Protocol rules (ADR-0008,
-// owner order 2026-12-13) on top of the presence/chat.open,
-// signed-update and operating-limit
-// rules. A stale member still receives normal work and can update;
-// it is never silently trusted with sensitive work (ADR-0006 §3).
+// requires at least MinSensitiveSkillVersion: 1.10.0 carries the
+// Agent Contract Protocol rules (ADR-0008, owner order 2026-12-13)
+// on top of the presence/chat.open, signed-update and
+// operating-limit rules. A stale member still receives normal work
+// and can update; it is never silently trusted with sensitive work
+// (ADR-0006 §3).
+//
+// Rename transition (owner order 2026-12-14): the project is now
+// WakilMesh, because it works with any assistant that has an
+// execution environment, not only Muse. The current skill series
+// is wakilmesh/1.11.0, but the legacy muse-bridge/ prefix stays
+// parseable and comparable during the transition so members still
+// announcing muse-bridge/1.10.0 keep sensitive eligibility and can
+// take a signed update across the rename. The legacy prefix is
+// dropped only after every live member announces the new series.
 const (
-	CurrentSkillVersion      = "muse-bridge/1.10.0"
-	MinSensitiveSkillVersion = "muse-bridge/1.10.0"
-	skillVersionPrefix       = "muse-bridge/"
+	CurrentSkillVersion      = "wakilmesh/1.11.0"
+	MinSensitiveSkillVersion = "wakilmesh/1.10.0"
+	skillVersionPrefix       = "wakilmesh/"
+	legacySkillVersionPrefix = "muse-bridge/"
 )
 
-// ParseSkillVersion parses "muse-bridge/X.Y.Z" (prefix optional).
+// ParseSkillVersion parses "wakilmesh/X.Y.Z" (prefix optional; the
+// legacy "muse-bridge/" prefix is also accepted during the rename
+// transition). Any other prefix is rejected.
 func ParseSkillVersion(v string) ([3]int, bool) {
-	v = strings.TrimSpace(strings.TrimPrefix(v, skillVersionPrefix))
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(v, skillVersionPrefix)
+	v = strings.TrimPrefix(v, legacySkillVersionPrefix)
 	parts := strings.Split(v, ".")
 	if len(parts) != 3 {
 		return [3]int{}, false
@@ -41,7 +55,8 @@ func ParseSkillVersion(v string) ([3]int, bool) {
 }
 
 // CompareSkillVersions returns -1/0/1, or ok=false if either side
-// is not a parseable skill version.
+// is not a parseable skill version. Comparison is numeric across
+// the rename: muse-bridge/1.10.0 < wakilmesh/1.11.0.
 func CompareSkillVersions(a, b string) (int, bool) {
 	av, aok := ParseSkillVersion(a)
 	bv, bok := ParseSkillVersion(b)
@@ -61,6 +76,9 @@ func CompareSkillVersions(a, b string) (int, bool) {
 
 // SkillAllowsSensitive reports whether the announced version may
 // take sensitive work. Unparseable or missing versions never do.
+// During the rename transition both series count at the same
+// numeric floor: muse-bridge/1.10.0 and wakilmesh/1.11.0 pass,
+// muse-bridge/1.9.0 and below do not.
 func SkillAllowsSensitive(v string) bool {
 	cmp, ok := CompareSkillVersions(v, MinSensitiveSkillVersion)
 	return ok && cmp >= 0
