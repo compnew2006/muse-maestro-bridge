@@ -1,6 +1,6 @@
 package store
 
-// Effects monitor (ADR-0009, phases 2–3): the deterministic
+// Effects monitor (ADR-0009, phases 2–4): the deterministic
 // decision on a member's proposed effect, recorded append-only
 // with an audit event in the same transaction. Rules are
 // tabular, in order:
@@ -51,10 +51,18 @@ package store
 // a narrowing that bumps the revision makes it unspendable
 // and the member proposes a new effect for a fresh approval.
 //
-// Only the recorded assignee of a running/repair task may propose
-// or confirm, under the contract's context handle and current
-// plan revision. The monitor judges effects proposed through the
-// bridge only (ADR-0009 honesty limit).
+// Only the recorded assignee of a running/repair task may propose,
+// under the contract's context handle and current plan revision;
+// only the proposer may confirm their own effect, and only while
+// the task is in its execution phase (running/repair/stuck/
+// outcome_unknown — never once a result is in review, where a
+// fresh confirmation would bypass the gate). Phase 4 links the
+// verification gate to this log: a result's executed_effects
+// claim must match it in both directions
+// (verifyExecutedEffectsTx, judged in applyResultTx after
+// VerifyResult passes; an honest error result is exempt).
+// The monitor judges effects proposed through the bridge only
+// (ADR-0009 honesty limit).
 
 import (
 	"database/sql"
@@ -229,6 +237,140 @@ func (s *Store) Effects(taskID string) ([]EffectRecord, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// verifyExecutedEffectsTx is the gate-to-effects linkage
+// (ADR-0009 phase 4), judged inside the result-accept
+// transaction after VerifyResult passes: the result's
+// executed_effects claim must match this task's effect log in
+// both directions. Every claimed id must exist, belong to this
+// task, carry an effective allow decision (owner approval and
+// redecisions included, via scanEffect), and be confirmed by
+// receipt; every confirmed effect of this task must be claimed
+// — an executed effect the result does not declare returns it
+// just as a fabricated claim does. Absent/empty claims nothing
+// and passes exactly as before when nothing is confirmed
+// (legacy results and pre-phase-4 members do not break); with
+// confirmed effects on the log, absence is the undeclared case
+// above. A claimed-side mismatch names the first offending
+// effect; the undeclared side enumerates every undeclared
+// confirmed id (bounded, with a count when truncated) so a
+// successor assignee who cannot see a predecessor's log learns
+// the whole list from one return instead of one false commit
+// per effect. Claim length is bounded by max(MaxExecutedEffects,
+// confirmed count): a correct claim is always admissible however
+// large the log grew, while a fabricated mega-list is refused
+// before any per-id lookup. Honesty limit unchanged: an effect
+// executed off-bridge and never proposed is invisible here —
+// review and the log are the second line, not this check.
+func verifyExecutedEffectsTx(tx *sql.Tx, taskID string, claimed []int64) (detail string, ok bool, err error) {
+	confirmed, err := confirmedEffectIDsTx(tx, taskID)
+	if err != nil {
+		return "", false, err
+	}
+	if bound := max(task.MaxExecutedEffects, len(confirmed)); len(claimed) > bound {
+		return fmt.Sprintf(
+			"task: executed_effects has %d entries, cap is %d",
+			len(claimed), bound), false, nil
+	}
+	if err := task.ValidateExecutedEffects(claimed); err != nil {
+		return err.Error(), false, nil
+	}
+	claimedSet := make(map[int64]bool, len(claimed))
+	for _, id := range claimed {
+		claimedSet[id] = true
+		record, found, err := effectByIDTx(tx, id)
+		if err != nil {
+			return "", false, err
+		}
+		switch {
+		case !found:
+			return fmt.Sprintf(
+				"executed_effects claims effect %d, which is not in the effect log", id), false, nil
+		case record.TaskID != taskID:
+			// Name the effect and the reason, not the other
+			// task: the claim is the member's to fix either way.
+			return fmt.Sprintf(
+				"executed_effects claims effect %d, which belongs to a different task", id), false, nil
+		case record.Decision != task.EffectAllow:
+			reason := string(record.Decision)
+			if record.Code != "" {
+				reason += " (" + string(record.Code) + ")"
+			}
+			return fmt.Sprintf(
+				"executed_effects claims effect %d, whose decision is %s, not allow",
+				id, reason), false, nil
+		case !record.Confirmed:
+			return fmt.Sprintf(
+				"executed_effects claims effect %d, which was allowed but has no confirmation receipt",
+				id), false, nil
+		}
+	}
+	var undeclared []int64
+	for _, id := range confirmed {
+		if !claimedSet[id] {
+			undeclared = append(undeclared, id)
+		}
+	}
+	if len(undeclared) > 0 {
+		return undeclaredEffectsDetail(undeclared), false, nil
+	}
+	return "", true, nil
+}
+
+// confirmedEffectIDsTx lists a task's confirmed effect ids,
+// oldest first.
+func confirmedEffectIDsTx(tx *sql.Tx, taskID string) ([]int64, error) {
+	rows, err := tx.Query(
+		`SELECT e.seq FROM effects e
+		 JOIN effect_confirmations c ON c.effect_seq = e.seq
+		 WHERE e.task_id = ? ORDER BY e.seq`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// undeclaredEffectsDetail names every undeclared confirmed
+// effect so the member can declare them all in one resubmission,
+// bounded well inside MaxGateDetailBytes: ids are listed while
+// they fit, the rest collapse into a count.
+func undeclaredEffectsDetail(undeclared []int64) string {
+	var b strings.Builder
+	if len(undeclared) == 1 {
+		fmt.Fprintf(&b, "confirmed effect %d is not declared in executed_effects",
+			undeclared[0])
+		return b.String()
+	}
+	b.WriteString("confirmed effects ")
+	listed := 0
+	for _, id := range undeclared {
+		entry := fmt.Sprintf("%d", id)
+		if listed > 0 {
+			entry = ", " + entry
+		}
+		// Reserve room for the closing count/suffix.
+		if b.Len()+len(entry) > task.MaxGateDetailBytes-80 {
+			break
+		}
+		b.WriteString(entry)
+		listed++
+	}
+	if listed < len(undeclared) {
+		fmt.Fprintf(&b, ", and %d more (%d total)",
+			len(undeclared)-listed, len(undeclared))
+	}
+	b.WriteString(" are not declared in executed_effects")
+	return b.String()
 }
 
 // --- Freeze (ADR-0009 phase 3) ---
@@ -470,6 +612,28 @@ func effectTaskBlocked(t Task) bool {
 	return false
 }
 
+// effectExecutionPhase reports whether the task is still in the
+// executor's execution phase, with the result gate still ahead:
+// running/repair normally, and stuck/outcome_unknown, where a
+// confirmation can still be declared in the result that revives
+// or resolves the task. Every other state is past or before
+// execution — assigned (not accepted yet), awaiting_review /
+// awaiting_tiebreak / escalated_owner (a result already passed
+// the gate), awaiting assignment, pause/gate, terminal — and
+// neither confirmation nor a duplicate proposal re-issuing an
+// allow may land there: an effect confirmed after the result
+// entered review would be executed-and-confirmed yet undeclared
+// in the reviewed result, bypassing the phase-4 gate. A repair
+// verdict returns the task to repair and execution resumes;
+// refused confirmations consume nothing.
+func effectExecutionPhase(t Task) bool {
+	switch t.State {
+	case TaskRunning, TaskRepair, TaskStuck, TaskOutcomeUnknown:
+		return true
+	}
+	return false
+}
+
 // approvalPlanStale reports whether an approved effect approval
 // was granted under a different plan revision/handle than the
 // task now carries (a narrowing bumped the revision).
@@ -558,9 +722,12 @@ func proposeEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, p task.EffectPro
 		// no new effects row. After the owner approves, this is
 		// how the member receives the allow for the same effect.
 		// Stops override any stale allow for an unconfirmed
-		// effect: owner pause/gate, terminal task, active freeze
-		// (sensitive), or a plan changed since approval. A
-		// transient deny whose cause is gone is re-decided.
+		// effect: owner pause/gate, terminal task, a task past
+		// its execution phase (result already in review — a late
+		// owner approval must not re-issue an allow the reviewed
+		// result never declared), active freeze (sensitive), or
+		// a plan changed since approval. A transient deny whose
+		// cause is gone is re-decided.
 		record := existing
 		if !record.Confirmed {
 			switch {
@@ -568,6 +735,11 @@ func proposeEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, p task.EffectPro
 				record.Decision, record.Code = task.EffectDeny, task.ErrCodeEffectFrozen
 				record.Rule = "task paused, at the owner gate, or terminal (" +
 					string(t.State) + "); approval does not survive the stop"
+			case !effectExecutionPhase(t):
+				record.Decision, record.Code = task.EffectDeny, task.ErrCodeEffectFrozen
+				record.Rule = "task is not in its execution phase (" +
+					string(t.State) + "); effects are proposed, executed, " +
+					"and confirmed before the result is submitted"
 			default:
 				frozen, scope, err := effectFrozenTx(tx, env.From, t.ID)
 				if err != nil {
@@ -690,6 +862,15 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 	if !found || record.TaskID != t.ID || record.IdempotencyKey != c.IdempotencyKey {
 		return effectRefusal(tx, t, env, "effect.confirm_refused", "effect_not_found", now)
 	}
+	if record.From != env.From {
+		// Only the proposer confirms: a successor assignee must
+		// not execute-and-confirm a predecessor's effect or spend
+		// the one-effect-once approval bound to the predecessor.
+		// Legitimate takeover is a fresh proposal (and, for a
+		// sensitive effect, a fresh owner approval) in the new
+		// assignee's own name.
+		return effectRefusal(tx, t, env, "effect.confirm_refused", "not_proposer", now)
+	}
 	if record.Decision != task.EffectAllow {
 		return effectRefusal(tx, t, env, "effect.confirm_refused", "effect_not_allowed", now)
 	}
@@ -714,6 +895,20 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 			return EffectOutcome{}, err
 		}
 		return EffectOutcome{Record: record, Refusal: "effect_frozen"}, nil
+	}
+	if !effectExecutionPhase(t) {
+		// Past execution (awaiting_review/tiebreak/escalated, or
+		// not yet accepted): confirming now would create a
+		// confirmed effect the submitted result never declared,
+		// bypassing the gate. Refused and audited, approval not
+		// consumed; a repair verdict returns the task to repair,
+		// where confirmation is legitimate again.
+		if _, err := appendAuditTx(tx, env.From, "effect.confirm_refused", t.ID,
+			map[string]any{"refusal": "task_not_executing", "effect_id": record.ID,
+				"task_state": string(t.State), "envelope_id": env.ID}, now); err != nil {
+			return EffectOutcome{}, err
+		}
+		return EffectOutcome{Record: record, Refusal: "task_not_executing"}, nil
 	}
 	if record.EffectType.Sensitive() {
 		// Freeze beats an unconsumed approval at confirmation

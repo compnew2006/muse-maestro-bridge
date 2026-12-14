@@ -202,6 +202,17 @@ type Result struct {
 	ContextHandle string                 `json:"context_handle,omitempty"`
 	Verification  []VerificationEvidence `json:"verification,omitempty"`
 	Error         *StructuredError       `json:"error,omitempty"`
+	// ExecutedEffects names the effect-log records this result
+	// claims were executed (ADR-0009 phase 4): every effect the
+	// member confirmed for this task, by id. Optional and
+	// additive — absent claims nothing, which passes exactly as
+	// before when the task has no confirmed effects; the
+	// maestro gate compares the claim against the log in both
+	// directions (a claimed id must be this task's, allowed,
+	// and confirmed; a confirmed effect left unclaimed returns
+	// the result too). An honest Error result is not judged on
+	// it: reporting failure is not a completion claim.
+	ExecutedEffects []int64 `json:"executed_effects,omitempty"`
 }
 
 func decodeStrict(payload []byte, into any) error {
@@ -425,30 +436,37 @@ func ParseResult(payload []byte) (Result, error) {
 // ParseResultForGate decodes a task.result payload for the
 // maestro's envelope-accept path: strict everywhere except the
 // contract fields (context_handle, verification entries, error
-// code), whose validation is deferred to the verification gate
-// inside the accept transaction (VerifyResult). A result with a
-// malformed handle, unknown evidence kind, bad checksum, or
-// unknown error code therefore reaches the gate and returns as
+// code, executed_effects shape), whose validation is deferred
+// to the verification gate inside the accept transaction
+// (VerifyResult, then the effects-linkage check). A result
+// with a malformed handle, unknown evidence kind, bad
+// checksum, unknown error code, or malformed executed_effects
+// therefore reaches the gate and returns as
 // returned_unverified — member notified with the code, return
 // logged — instead of being parse-rejected pre-auth in
 // inspectLocalPayload with no disposition, notice, or log row.
-// Only the maestro receive path may use this; senders keep the
-// strict ParseResult.
+// The deferral covers values of the right JSON type with bad
+// content; a type-malformed field (executed_effects as strings,
+// fractions, or an object) fails strict decoding here exactly
+// as on the sender path and never reaches the gate. Only the
+// maestro receive path may use this; senders keep the strict
+// ParseResult.
 func ParseResultForGate(payload []byte) (Result, error) {
 	return parseResult(payload, true)
 }
 
 func parseResult(payload []byte, lenientContract bool) (Result, error) {
 	var raw struct {
-		Outcome       string                 `json:"outcome"`
-		Evidence      string                 `json:"evidence"`
-		Files         []string               `json:"files,omitempty"`
-		OpenRisks     *[]string              `json:"open_risks"`
-		CitedInsights []string               `json:"cited_insights,omitempty"`
-		PlanRevision  int                    `json:"plan_revision"`
-		ContextHandle string                 `json:"context_handle,omitempty"`
-		Verification  []VerificationEvidence `json:"verification,omitempty"`
-		Error         *StructuredError       `json:"error,omitempty"`
+		Outcome         string                 `json:"outcome"`
+		Evidence        string                 `json:"evidence"`
+		Files           []string               `json:"files,omitempty"`
+		OpenRisks       *[]string              `json:"open_risks"`
+		CitedInsights   []string               `json:"cited_insights,omitempty"`
+		PlanRevision    int                    `json:"plan_revision"`
+		ContextHandle   string                 `json:"context_handle,omitempty"`
+		Verification    []VerificationEvidence `json:"verification,omitempty"`
+		Error           *StructuredError       `json:"error,omitempty"`
+		ExecutedEffects []int64                `json:"executed_effects,omitempty"`
 	}
 	if err := decodeStrict(payload, &raw); err != nil {
 		return Result{}, err
@@ -500,12 +518,16 @@ func parseResult(payload []byte, lenientContract bool) (Result, error) {
 		if err := raw.Error.Validate(); err != nil {
 			return Result{}, err
 		}
+		if err := ValidateExecutedEffects(raw.ExecutedEffects); err != nil {
+			return Result{}, err
+		}
 	}
 	return Result{
 		Outcome: raw.Outcome, Evidence: raw.Evidence, Files: raw.Files,
 		OpenRisks: *raw.OpenRisks, CitedInsights: raw.CitedInsights,
 		PlanRevision: raw.PlanRevision, ContextHandle: raw.ContextHandle,
 		Verification: raw.Verification, Error: raw.Error,
+		ExecutedEffects: raw.ExecutedEffects,
 	}, nil
 }
 

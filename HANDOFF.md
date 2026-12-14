@@ -34,6 +34,60 @@
   bound to the new name also die at rename, and release warns
   at request and refuses while old-name mail is unacked.
   Rebased over effects phase 3 as schema v12 / skill 1.15.0.
+- **Effects monitor phase 4 implemented in this PR (phase 3
+  merged as PR #37, merge `ad348d3`, skill `wakilmesh/1.14.0`,
+  schema v11; phases 5–6 still need a later owner approval):**
+  gate-to-effects linkage. `task.result` gains optional additive
+  `executed_effects` (effect-log ids); after `VerifyResult`
+  passes, `applyResultTx` compares the claim with the task's
+  effect log in both directions (`verifyExecutedEffectsTx`):
+  every claimed id must exist, belong to this task, be
+  effectively allowed (owner decision/redecision included), and
+  be confirmed by receipt, and every confirmed effect of the
+  task must be declared. Any mismatch — fabricated id, another
+  task's effect, deny/needs-approval/owner-rejected claimed,
+  allowed-but-unconfirmed claimed, confirmed-but-undeclared
+  (including absent field with confirmed effects on the log),
+  malformed shape (duplicate/non-positive, deferred to the gate
+  by `ParseResultForGate` like the other contract fields; a
+  type-malformed claim — strings/fractions/object — fails strict
+  JSON decoding before the gate on both paths) — returns
+  `returned_unverified` with
+  `contract_violation`, a false-commit row, audit, and the usual
+  notice/alert; task stays running/repair, implicit accept and
+  `outcome_unknown` handling unchanged (a returned
+  outcome-unknown result does not resolve the fate). Backward
+  compatibility is real: absent field with no confirmed effects
+  passes exactly as before, and an honest structured error is
+  never judged on effects (stays honest, no false commit). No
+  schema change. Surfaces: MCP `submit_result` gains optional
+  `executed_effects`; the client has no dedicated result
+  command, so the generic `client send` raw `task.result` JSON
+  carries the field (documented in the skill). Skill
+  `wakilmesh/1.16.0` (floor stays 1.10.0; rebased over the
+  member-rename 1.15.0). Rollout: maestro
+  first, then member binaries/skill — a pre-1.16 member that
+  confirmed effects cannot declare them (its strict sender parse
+  rejects the field) and its result returns naming the
+  undeclared effect until it updates; ordinary work with no
+  confirmed effects is unaffected. Honesty limit unchanged: an
+  effect executed off-bridge and never declared is invisible to
+  the gate; discovery is at review against the log/evidence.
+  Review fixes on the same PR: confirmation and duplicate
+  re-issuing an allow stop outside the execution phase
+  (running/repair/stuck/outcome_unknown), so nothing can be
+  confirmed after the result entered review/tie-break/escalation
+  and escape declaration (audited refusal `task_not_executing` /
+  deny `effect_frozen`, nothing consumed, late owner approval
+  included; repair verdict resumes); only the proposer confirms
+  (`not_proposer`), so a successor cannot spend a predecessor's
+  approval — takeover is a fresh proposal/approval; the
+  undeclared detail enumerates every undeclared confirmed id
+  (bounded with count), so a successor learns the task-scoped
+  set in one return (no new member query surface; the assign
+  payload is unchanged); claim length is bounded by
+  max(1024, confirmed count), so a correct claim is always
+  admissible however large the log grew.
 
 - **Effects monitor phase 3 implemented; phases 3–4 approved
   (2026-12-14 14:33 Cairo):** owner approved phases 3 and 4;

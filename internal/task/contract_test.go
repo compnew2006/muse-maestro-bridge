@@ -353,6 +353,12 @@ func TestParseResultForGateDefersContractFields(t *testing.T) {
 		`{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1,"context_handle":"ctx-task-1","verification":[{"kind":"execution_receipt","detail":""}]}`,
 		`{"outcome":"failed","evidence":"e","open_risks":[],"plan_revision":1,"error":{"code":"whatever"}}`,
 		`{"outcome":"failed","evidence":"e","open_risks":[],"plan_revision":1,"error":{"code":"honest_error_reported"}}`,
+		// executed_effects shape (ADR-0009 phase 4) defers to the
+		// gate the same way: duplicates and non-positive ids are
+		// contract_violation there, not a silent parse rejection.
+		`{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1,"context_handle":"ctx-task-1","verification":[{"kind":"execution_receipt","detail":"ran"}],"executed_effects":[3,3]}`,
+		`{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1,"context_handle":"ctx-task-1","verification":[{"kind":"execution_receipt","detail":"ran"}],"executed_effects":[0]}`,
+		`{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1,"context_handle":"ctx-task-1","verification":[{"kind":"execution_receipt","detail":"ran"}],"executed_effects":[-2]}`,
 	}
 	for _, payload := range invalid {
 		if _, err := ParseResult([]byte(payload)); err == nil {
@@ -372,6 +378,32 @@ func TestParseResultForGateDefersContractFields(t *testing.T) {
 		if _, err := ParseResultForGate([]byte(payload)); err == nil {
 			t.Fatalf("ParseResultForGate accepted malformed %s", payload)
 		}
+	}
+}
+
+// executed_effects is additive: absent parses as no claim (legacy
+// results unchanged), present carries the claimed effect-log ids.
+func TestParseResultExecutedEffects(t *testing.T) {
+	legacy, err := ParseResult([]byte(
+		`{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1}`))
+	if err != nil || legacy.ExecutedEffects != nil {
+		t.Fatalf("legacy result = %+v err=%v", legacy, err)
+	}
+	claimed, err := ParseResult([]byte(
+		`{"outcome":"done","evidence":"e","open_risks":[],"plan_revision":1,"executed_effects":[3,7]}`))
+	if err != nil || len(claimed.ExecutedEffects) != 2 ||
+		claimed.ExecutedEffects[0] != 3 || claimed.ExecutedEffects[1] != 7 {
+		t.Fatalf("claimed result = %+v err=%v", claimed, err)
+	}
+	// Shape carries no length cap: the gate bounds claim length
+	// by max(MaxExecutedEffects, confirmed count), so a correct
+	// claim on a huge log stays submittable (store gate tests).
+	big := make([]int64, MaxExecutedEffects+1)
+	for i := range big {
+		big[i] = int64(i + 1)
+	}
+	if err := ValidateExecutedEffects(big); err != nil {
+		t.Fatalf("long well-formed claim refused at shape: %v", err)
 	}
 }
 

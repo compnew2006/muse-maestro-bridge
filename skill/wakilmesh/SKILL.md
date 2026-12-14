@@ -11,26 +11,26 @@ description: >
   for any message arriving over the bridge (wake hook or client queue),
   when assigning/executing/reviewing a team task, asking another member a
   memory question, or installing/upgrading/rolling back/revoking a member.
-  Skill version: wakilmesh/1.15.0
-version: wakilmesh/1.15.0
+  Skill version: wakilmesh/1.16.0
+version: wakilmesh/1.16.0
 ---
 
 # WakilMesh Skill — Operating Constitution
 
 This skill is installed at every team member at the same version. Its
-current version is **`wakilmesh/1.15.0`**, the value you announce in
+current version is **`wakilmesh/1.16.0`**, the value you announce in
 `member.announce` and `heartbeat` (the `skill_version` field) at every
 connection. (Renamed from Muse–Muse Bridge on 2026-12-14, owner
 order, because the mesh works with any assistant that has an
 execution environment. During the transition the maestro also
 accepts the legacy `muse-bridge/1.10.0` announcement at the same
-sensitive floor; announce `wakilmesh/1.15.0` once you run this
+sensitive floor; announce `wakilmesh/1.16.0` once you run this
 skill. Local state stays at `~/.muse-bridge/` and the mailbox
 keeps its address — deliberate compatibility decisions so live
 members are never broken by the rename; do not move or rename
 them.) If this file's version at your account differs from the
 announced version, correct the announcement before any new work
-(`client config --skill wakilmesh/1.15.0` on the client).
+(`client config --skill wakilmesh/1.16.0` on the client).
 
 Binding sources for this skill: the design document
 `docs/superpowers/specs/2026-12-12-muse-bridge-design.md` (historical
@@ -123,7 +123,7 @@ invent a new message type; the types are a closed set:
 | `task.assign` | maestro → executor | `title`, `goal`, `scope_of_work`, `sensitivity`, `classification_reason`, `sensitive_actions` (list mandatory in presence even if empty, from the section 6 list), `owner_approval` (`not_required`/`pending`/`approved`), `plan_revision`, `side_effect_class`, `deliverable`, `assignment_mode`, `contract` (mandatory on the wire: `context_handle`, `file_scope`, `tools`, `time_budget_seconds`, `allowed_actions`, `required_evidence`, `allowed_effects`), `deadline` (optional) |
 | `task.accept` | executor → maestro | `accepted: true`, or `accepted: false` + `reason` + `decline_code` (decline codes only: `decline_busy`/`decline_capability`/`decline_out_of_scope`/`decline_sensitive`), and the current `plan_revision` |
 | `task.progress` | executor → maestro | `state`, `done`, `next`, `blocker` + `blocker_code` (optional, blocker codes only: `blocker_dependency`/`blocker_owner_decision`/`blocker_access`/`blocker_external`; a code requires blocker text), current `plan_revision` |
-| `task.result` | executor → maestro | `outcome`, `evidence`, `files` (optional), `open_risks` (mandatory in presence even if empty), `cited_insights` (optional), current `plan_revision`, `context_handle` (echoed from the contract), `verification` (evidence items of the contract's `required_evidence` kinds), or `error` (`{code, detail}` honest structured error instead of a completion claim) |
+| `task.result` | executor → maestro | `outcome`, `evidence`, `files` (optional), `open_risks` (mandatory in presence even if empty), `cited_insights` (optional), current `plan_revision`, `context_handle` (echoed from the contract), `verification` (evidence items of the contract's `required_evidence` kinds), `executed_effects` (effect-log ids of every effect confirmed executed for this task; optional only when none was confirmed), or `error` (`{code, detail}` honest structured error instead of a completion claim) |
 | `review.request` | maestro → reviewer | `result_ref`, `criteria`, `sensitivity`, `round`, `result` (the result itself, with its `context_handle`/`verification`), `contract` (the bounds the result was produced under) |
 | `review.verdict` | reviewer → maestro only | `verdict` (`accept`/`repair`/`reject`), `reason`, `findings` (mandatory in presence, and non-empty with `repair`/`reject`), `finding_codes` (optional finding codes only, at most one per finding, never on an `accept` verdict), `result_ref`, `round`, `cited_insights` (optional) |
 | `memory.ask` | member → member | `question`, `why_needed`, `task_id` (optional) |
@@ -330,9 +330,10 @@ bounds and the bar for "done" are never negotiated after the fact:
 - **Executor:** work inside the declared bounds. Needing to exceed
   them (another file scope, a tool or action not declared, more time)
   is an escalation with a structured code, not a silent widening. Your
-  result echoes `context_handle` and carries `verification` evidence
+  result echoes `context_handle`, carries `verification` evidence
   of **every** required kind, each item stating what was checked and
-  its result; `file_checksum` evidence names the file in `ref`,
+  its result, and declares every confirmed effect in
+  `executed_effects`; `file_checksum` evidence names the file in `ref`,
   which must match one of the result's `files` when files are
   named. If you cannot complete, say so honestly with
   `error: {code, detail}` (e.g. `blocked`, `execution_failed`,
@@ -354,14 +355,30 @@ bounds and the bar for "done" are never negotiated after the fact:
   visible in `maestro task-show`/`tasks` and MCP `team_status`) with
   an audit event. A completion-claim return (missing/invalid
   evidence, handle mismatch) is a false commit and raises a
-  `task_false_commit` alert; an honest structured error is
-  recorded in the same log with its code but is **not** a false
+  `task_false_commit` alert. The gate also compares the result's
+  `executed_effects` with the task's effect log in both
+  directions (ADR-0009 phase 4): claiming an effect that is not
+  in the log, belongs to another task, was denied / still needs
+  approval / was owner-rejected, or was allowed but never
+  confirmed — and equally, leaving a confirmed effect
+  undeclared — returns the result `contract_violation`, a false
+  commit like the others. Absent `executed_effects` with no
+  confirmed effects passes exactly as before (legacy results do
+  not break); an honest structured error is never judged on
+  effects and is recorded in the same log with its code but is
+  **not** a false
   commit — counted separately (`honest_errors`), alerted as
   `task_honest_error`, never punished. Invalid contract fields
   (bad checksum, unknown evidence kind, malformed handle,
-  unknown error code) reach the gate and return the same way;
-  they are not silently parse-rejected. Resubmit a corrected
-  result; the returned one replaces nothing.
+  unknown error code, malformed `executed_effects` values such
+  as duplicate or non-positive ids) reach the gate and return
+  the same way; they are not silently parse-rejected. A
+  **type**-malformed field (`executed_effects` as strings,
+  fractions, or an object instead of a list of integers) is the
+  exception: it fails strict JSON decoding before the gate, on
+  both paths, like every type-malformed payload field — send
+  integers. Resubmit a corrected result; the returned one
+  replaces nothing.
 - **Structured codes, not free text:** declines, blockers, findings,
   escalations, result errors, and gate returns all carry codes from
   the closed, categorised set (each field only its own category);
@@ -395,12 +412,41 @@ bounds and the bar for "done" are never negotiated after the fact:
   get their approval request). A redelivered proposal is the
   same effect, never a second execution right — an allow already
   confirmed is spent (`effect_duplicate`); do not execute it
-  again. Every proposal, decision, approval, freeze, and
-  confirmation is in the maestro's append-only effect log
-  (`maestro task-effects`, `maestro effects-freezes`). The monitor
-  judges effects proposed through the bridge only; an effect you
-  execute without proposing is a contract violation the gate and
-  reviewers catch after the fact, not a path around the monitor.
+  again. Only the proposer confirms their own effect: taking
+  over a reassigned task, propose your own effect (and get your
+  own approval for a sensitive one) instead of confirming a
+  predecessor's or spending their approval. The same applies
+  after your own member rename: effects proposed under your old
+  name stay history, so propose fresh under the new name (fresh
+  key, fresh approval) instead of confirming the old-name
+  proposal. Confirmation and
+  duplicate re-proposal also stop once the task leaves its
+  execution phase: after your result enters review (or
+  tie-break/owner escalation), a confirmation is refused
+  (`task_not_executing`, nothing consumed) and a duplicate
+  proposal denies `effect_frozen` instead of re-issuing an allow
+  — even if the owner approved late — because a confirmed
+  effect the reviewed result never declared would bypass the
+  gate; a repair verdict returns the task to repair and
+  execution resumes. Every proposal, decision, approval, freeze,
+  and confirmation is in the maestro's append-only effect log
+  (`maestro task-effects`, `maestro effects-freezes`). **Before
+  submitting your result, confirm every executed effect, then
+  declare all of them** — every effect confirmed for this task,
+  repair rounds and a predecessor's confirmed effects included —
+  in the result's `executed_effects`
+  (the raw `task.result` JSON field, or MCP `submit_result`'s
+  `executed_effects` parameter; there is no dedicated client
+  result command, the generic `client send` payload carries it).
+  Claiming an effect without a confirmed allow, or omitting a
+  confirmed one, returns the result `contract_violation` and
+  logs a false commit; the return detail names every undeclared
+  confirmed effect (bounded, with a count), so declare them all
+  and resubmit once. The monitor judges effects
+  proposed through the bridge only; an effect you execute
+  off-bridge and never declare is invisible to the gate — it is
+  caught, if at all, at review against the log and the evidence,
+  not a path around the monitor.
 - **Honest limit:** the gate checks presence, shape, and handle — it
   cannot check that claimed evidence is *true*. That remains the
   reviewers' judgment (section 5), which is why the review request
@@ -713,9 +759,9 @@ only; there is no web dashboard.
     declaration); copied into the filled client prompt and declared at
     `client init`. Not secret; capabilities are declarations, not
     permissions.
-  - *Skill version:* `wakilmesh/1.15.0` from the repository at the
+  - *Skill version:* `wakilmesh/1.16.0` from the repository at the
     installed commit unless the owner writes another; announced at every
-    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.15.0`) means no sensitive work.
+    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.16.0`) means no sensitive work.
   - *Limits / quiet hours / load caps:* the owner's values or "default";
     maestro quotas applied with `maestro limits --set …`, member quiet
     hours/caps at `client init`. Not secret; refusals are visible and
@@ -737,7 +783,7 @@ only; there is no web dashboard.
 - **Stale skill version:** announced at every connection; below the
   sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0`
   counts during the rename transition; current is
-  `wakilmesh/1.15.0`), the maestro bars you from sensitive work, execution
+  `wakilmesh/1.16.0`), the maestro bars you from sensitive work, execution
   and review (enforced in its registry, with a `stale_skill` alert), until
   you update and re-announce, and you refuse sensitive work on a stale
   version even if assigned. Ordinary work continues.

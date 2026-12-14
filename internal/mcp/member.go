@@ -81,6 +81,7 @@ func (b *MemberBridge) SubmitResult(ctx context.Context, in SubmitResultInput) (
 		OpenRisks: in.OpenRisks, CitedInsights: in.CitedInsights,
 		PlanRevision: in.PlanRevision, ContextHandle: in.ContextHandle,
 		Verification: verification, Error: structuredError,
+		ExecutedEffects: in.ExecutedEffects,
 	})
 	if err != nil {
 		return EnvelopeOutput{}, err

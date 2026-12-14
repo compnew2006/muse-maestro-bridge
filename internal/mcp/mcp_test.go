@@ -400,14 +400,17 @@ func TestMemberToolsProduceNativeEnvelopes(t *testing.T) {
 	out := structured(t, callTool(t, session, "submit_result", map[string]any{
 		"task_id": "task-1", "outcome": "summary done", "evidence": "e",
 		"open_risks": []string{}, "plan_revision": 1, "idempotency_key": "result-1",
+		"executed_effects": []int64{3, 7},
 	}))
 	if out["type"] != "task.result" || out["from"] != "worker-a" || out["to"] != "maestro" {
 		t.Fatalf("submit_result output: %+v", out)
 	}
 	// Same envelope as the native path: a native client.Send with
-	// the same key and payload dedups onto the MCP envelope.
+	// the same key and payload (executed_effects included, ADR-0009
+	// phase 4) dedups onto the MCP envelope.
 	payload, _ := json.Marshal(task.Result{
 		Outcome: "summary done", Evidence: "e", OpenRisks: []string{}, PlanRevision: 1,
+		ExecutedEffects: []int64{3, 7},
 	})
 	native, err := worker.Send(context.Background(), client.SendParams{
 		To: "maestro", Type: protocol.MessageTaskResult, TaskID: "task-1",
