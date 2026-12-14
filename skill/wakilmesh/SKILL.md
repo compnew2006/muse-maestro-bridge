@@ -359,7 +359,8 @@ bounds and the bar for "done" are never negotiated after the fact:
   (`effect_needs_owner_approval`) both mean **stop** — a sensitive
   effect proceeds only on recorded owner approval for that effect,
   never on a relayed claim. A redelivered proposal is the same
-  effect (`effect_duplicate`), never a second execution right.
+  effect (`effect_duplicate`), never a second execution right —
+  an allow already confirmed is spent; do not execute it again.
   Every proposal, decision, and confirmation is in the maestro's
   append-only effect log (`maestro task-effects`).
 - **Honest limit:** the gate checks presence, shape, and handle — it

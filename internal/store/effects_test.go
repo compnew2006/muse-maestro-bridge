@@ -103,18 +103,12 @@ func TestEffectsMonitorDecisions(t *testing.T) {
 		t.Fatalf("effects after duplicate = %v err=%v", effects, err)
 	}
 
-	// Same key, different content: conflict.
+	// Same key, different content: audited refusal, no new row.
 	p2 := p
 	p2.Target = "workspace/other.md"
-	var conflictErr error
-	_ = st.withTxAudited(func(tx *sql.Tx) error {
-		_, conflictErr = applyEffectEventTx(tx,
-			protocol.Envelope{ID: "env-e1-conflict", From: "worker-a", TaskID: "task-eff"},
-			EffectEvent{Proposal: &p2}, t0.Add(11*time.Minute))
-		return conflictErr
-	})
-	if conflictErr == nil {
-		t.Fatal("idempotency key reuse with different content accepted")
+	out = propose(t, st, "task-eff", "env-e1-conflict", p2)
+	if out.Refusal != "idempotency_conflict" {
+		t.Fatalf("key-reuse outcome = %+v, want audited refusal", out)
 	}
 
 	// Deny: outside the contract.
@@ -175,6 +169,16 @@ func TestEffectsMonitorDecisions(t *testing.T) {
 	effects, err = st.Effects("task-eff")
 	if err != nil || len(effects) != 3 {
 		t.Fatalf("effects = %v err=%v, want 3 rows", effects, err)
+	}
+	// Re-proposing the confirmed allow: duplicate with the
+	// duplicate code — a spent allow is not a fresh right.
+	p = base
+	p.EffectType, p.IdempotencyKey = task.EffectInternalWrite, "eff-write-1"
+	out = propose(t, st, "task-eff", "env-e1-again", p)
+	payload := out.DecisionPayload()
+	if !out.Duplicate || !payload.Confirmed ||
+		payload.Code != task.ErrCodeEffectDuplicate {
+		t.Fatalf("confirmed duplicate payload = %+v", payload)
 	}
 	if err := st.VerifyAudit(); err != nil {
 		t.Fatal(err)

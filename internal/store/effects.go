@@ -27,7 +27,6 @@ package store
 import (
 	"database/sql"
 	"errors"
-	"fmt"
 	"time"
 
 	"wakilmesh/internal/protocol"
@@ -75,7 +74,10 @@ type EffectOutcome struct {
 
 func (o EffectOutcome) DecisionPayload() task.EffectDecision {
 	code := o.Record.Code
-	if o.Duplicate && o.Record.Decision != task.EffectAllow {
+	if o.Duplicate && (o.Record.Decision != task.EffectAllow || o.Record.Confirmed) {
+		// A confirmed allow is spent: the duplicate must not read
+		// as a fresh execution right (phase 3 inherits this path
+		// for sensitive one-effect-once approvals).
 		code = task.ErrCodeEffectDuplicate
 	}
 	return task.EffectDecision{
@@ -161,6 +163,10 @@ func applyEffectEventTx(tx *sql.Tx, env protocol.Envelope, event EffectEvent, no
 		return EffectOutcome{}, err
 	}
 	if !found {
+		if _, err := appendAuditTx(tx, env.From, "effect.refused", env.TaskID,
+			map[string]any{"refusal": "task_not_found", "envelope_id": env.ID}, now); err != nil {
+			return EffectOutcome{}, err
+		}
 		return EffectOutcome{Refusal: "task_not_found"}, nil
 	}
 	if event.Proposal != nil {
@@ -195,9 +201,9 @@ func proposeEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, p task.EffectPro
 			existing.Description != p.Description ||
 			existing.Target != p.Target ||
 			existing.From != env.From {
-			return EffectOutcome{}, fmt.Errorf(
-				"%w: effect idempotency key %q reused with different content",
-				protocol.ErrIdempotencyConflict, p.IdempotencyKey)
+			// Audited refusal, never silent: key reuse with
+			// different content is exactly what the log is for.
+			return effectRefusal(tx, t, env, "effect.refused", "idempotency_conflict", now)
 		}
 		// Redelivery: the original decision stands, no new row,
 		// no second execution right.
@@ -281,6 +287,11 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 	}
 	if record.Confirmed {
 		// Idempotent re-confirmation: the first receipt stands.
+		if _, err := appendAuditTx(tx, env.From, "effect.duplicate", t.ID,
+			map[string]any{"effect_id": record.ID, "decision": string(record.Decision),
+				"confirmation": true}, now); err != nil {
+			return EffectOutcome{}, err
+		}
 		return EffectOutcome{Record: record, Duplicate: true}, nil
 	}
 	if _, err := tx.Exec(
