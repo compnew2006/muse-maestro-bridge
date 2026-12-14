@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"wakilmesh/internal/evidence"
 	"wakilmesh/internal/protocol"
 )
 
@@ -255,6 +256,11 @@ type AcceptOptions struct {
 	// and recorded in this transaction for the same exactly-once
 	// reason (ADR-0009).
 	EffectEvent *EffectEvent
+	// EvidenceDeleted is the parsed evidence.deleted
+	// acknowledgement addressed to the maestro, recorded in
+	// this transaction for the same exactly-once reason
+	// (ADR-0013).
+	EvidenceDeleted *evidence.Deleted
 }
 
 // AcceptEnvelope is AcceptEnvelopeWithOptions with no side effects.
@@ -466,6 +472,11 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 				return err
 			}
 			result.EffectOutcome = &outcome
+		}
+		if opts.EvidenceDeleted != nil {
+			if err := recordEvidenceDeletedTx(tx, normalized.From, *opts.EvidenceDeleted, now); err != nil {
+				return err
+			}
 		}
 		if queue {
 			status := QueueLocal

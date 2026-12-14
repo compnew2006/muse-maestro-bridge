@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"wakilmesh/internal/files"
 	"wakilmesh/internal/protocol"
@@ -89,13 +90,16 @@ func (s *Service) renotifyAllocation(ctx context.Context, env protocol.Envelope)
 // envelopes are idempotency-keyed by the request ID so a duplicate
 // request re-offers without queueing second copies.
 //
-// Access is checked before any bytes move (ADR-0012): only the
-// version's submitter, the artifact's creator, or a participant
-// of the task it was submitted under (assignee, past assignee,
-// seated reviewer) may fetch it. Wider distribution is an
-// explicit maestro act (file-send), never a member's unilateral
-// fetch of another task's evidence. A refusal is audited and
-// noticed to the requester; nothing is queued for them.
+// Access is checked before any bytes move (ADR-0012/0013): only
+// the version's submitter, the artifact's creator, or a
+// participant of the task it was submitted under (assignee, past
+// assignee, seated reviewer) may fetch it, and only until
+// participant access expires after the task closes. Wider
+// distribution is an explicit maestro act (file-send; owner and
+// maestro access does not expire), never a member's unilateral
+// fetch of another task's evidence. A refusal is audited (with
+// reason participant_access_expired when expiry is the cause)
+// and noticed to the requester; nothing is queued for them.
 func (s *Service) handleFileRequest(ctx context.Context, env protocol.Envelope) {
 	payload, err := env.OpenPayload(s.identity)
 	if err != nil {
@@ -106,16 +110,33 @@ func (s *Service) handleFileRequest(ctx context.Context, env protocol.Envelope) 
 		return
 	}
 	requester := s.canonical(env.From)
-	allowed, record, accessErr := s.store.CanAccessArtifact(requester, req.ArtifactID, req.Version)
-	if accessErr == nil && !allowed {
-		accessErr = fmt.Errorf(
-			"maestro: %s may not fetch artifact %s v%d (submitted by %s under task %q); evidence access is limited to its submitter, creator, and task participants",
-			requester, req.ArtifactID, record.Version, record.SubmittedBy, record.TaskID)
+	access, accessErr := s.store.CanAccessArtifact(requester, req.ArtifactID, req.Version, s.now())
+	record := access.Record
+	if accessErr == nil && !access.Allowed {
+		reason := "not_participant"
+		detail := map[string]any{
+			"version": record.Version, "submitted_by": record.SubmittedBy,
+			"task_id": record.TaskID, "envelope_id": env.ID,
+		}
+		if access.Expired {
+			reason = "participant_access_expired"
+			if access.ClosedAt != nil {
+				detail["closed_at"] = access.ClosedAt.Format(time.RFC3339)
+			}
+			if access.AccessExpiresAt != nil {
+				detail["access_expired_at"] = access.AccessExpiresAt.Format(time.RFC3339)
+			}
+			accessErr = fmt.Errorf(
+				"maestro: %s may not fetch artifact %s v%d: participant access to task %q evidence expired (ADR-0013); only the owner/maestro can distribute it now",
+				requester, req.ArtifactID, record.Version, record.TaskID)
+		} else {
+			accessErr = fmt.Errorf(
+				"maestro: %s may not fetch artifact %s v%d (submitted by %s under task %q); evidence access is limited to its submitter, creator, and task participants",
+				requester, req.ArtifactID, record.Version, record.SubmittedBy, record.TaskID)
+		}
+		detail["reason"] = reason
 		if _, auditErr := s.store.AppendAudit(requester, "artifact.request_refused",
-			req.ArtifactID, map[string]any{
-				"version": record.Version, "submitted_by": record.SubmittedBy,
-				"task_id": record.TaskID, "envelope_id": env.ID,
-			}, s.now()); auditErr != nil {
+			req.ArtifactID, detail, s.now()); auditErr != nil {
 			s.cfg.Logger.Warn("audit artifact request refusal", "error", auditErr)
 		}
 	}

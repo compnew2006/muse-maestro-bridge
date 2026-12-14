@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"wakilmesh/internal/chat"
+	"wakilmesh/internal/evidence"
 	"wakilmesh/internal/files"
 	"wakilmesh/internal/memory"
 	"wakilmesh/internal/protocol"
@@ -47,9 +48,11 @@ func (f AlertSinkFunc) Notify(ctx context.Context, alert store.Alert) error {
 	return f(ctx, alert)
 }
 
-// Config tunes the service. Zero values get the defaults noted;
-// retention durations stay zero (keep forever) until the owner sets
-// them (ADR-0006).
+// Config tunes the service. Zero values get the defaults noted.
+// Operational retention durations stay zero (keep forever for
+// those classes) until the owner sets them; task evidence has
+// its own finite default policy with warning (ADR-0013), read
+// from the store, not from here.
 type Config struct {
 	Name                string // maestro member name, default "maestro"
 	PollInterval        time.Duration
@@ -320,6 +323,23 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			return SubmitResult{}, fmt.Errorf("%w: %s from %q to %q; files go through the maestro canonical home",
 				files.ErrInvalidPayload, env.Type, env.From, env.To)
 		}
+		// Evidence deletion direction (ADR-0013): orders are
+		// maestro → member only, acknowledgements member →
+		// maestro only. Anything else is refused and never
+		// routed, so no member can order another member (or the
+		// maestro) to delete evidence.
+		if env.Type == protocol.MessageEvidenceDelete &&
+			(env.From != s.cfg.Name || env.To == s.cfg.Name) {
+			_ = s.store.RejectUndecodable(env.From, "evidence_delete_not_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: evidence.delete from %q to %q; deletion orders come from the maestro only",
+				evidence.ErrInvalidPayload, env.From, env.To)
+		}
+		if env.Type == protocol.MessageEvidenceDeleted &&
+			(env.To != s.cfg.Name || env.From == s.cfg.Name) {
+			_ = s.store.RejectUndecodable(env.From, "evidence_deleted_not_to_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: evidence.deleted from %q to %q; deletion acknowledgements go to the maestro only",
+				evidence.ErrInvalidPayload, env.From, env.To)
+		}
 		// Relayed owner override is maestro-originated and
 		// recorded before sending (RelayOwnerOverride): an
 		// override from a member, or one the record does not
@@ -468,6 +488,11 @@ func (s *Service) submitAnnounce(ctx context.Context, env protocol.Envelope, now
 		if _, err := s.DispatchAvailable(ctx); err != nil {
 			s.cfg.Logger.Warn("dispatch on announce", "member", canonical, "error", err)
 		}
+		// A re-announce may carry the skill update that unblocks
+		// a deletion order (ADR-0013).
+		if _, err := s.SendEvidenceDeletionOrders(ctx); err != nil {
+			s.cfg.Logger.Warn("deletion orders on announce", "member", canonical, "error", err)
+		}
 	}
 	result := SubmitResult{Duplicate: accepted.Duplicate}
 	if s.mailbox != nil && env.From != s.cfg.Name {
@@ -511,6 +536,9 @@ func (s *Service) submitHeartbeat(ctx context.Context, env protocol.Envelope, no
 	_, _ = s.store.ClearAlerts("member_absent", canonical, now)
 	if _, err := s.DispatchAvailable(ctx); err != nil {
 		s.cfg.Logger.Warn("dispatch on heartbeat", "member", canonical, "error", err)
+	}
+	if _, err := s.SendEvidenceDeletionOrders(ctx); err != nil {
+		s.cfg.Logger.Warn("deletion orders on heartbeat", "member", canonical, "error", err)
 	}
 	return SubmitResult{Duplicate: accepted.Duplicate}, nil
 }
@@ -704,6 +732,23 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 			event.Confirmation = &confirmation
 		}
 		opts.EffectEvent = &event
+	case protocol.MessageEvidenceDeleted:
+		payload, err := env.OpenPayload(s.identity)
+		if err != nil {
+			_ = s.store.RejectUndecodable(env.From, "evidence_deleted_undecryptable", now)
+			return opts, fmt.Errorf("%w: evidence.deleted payload from %q does not open", evidence.ErrInvalidPayload, env.From)
+		}
+		ack, err := evidence.ParseDeleted(payload)
+		if err != nil {
+			_ = s.store.RejectUndecodable(env.From, "invalid_evidence_deleted_payload", now)
+			return opts, err
+		}
+		if ack.TaskID != env.TaskID {
+			_ = s.store.RejectUndecodable(env.From, "evidence_deleted_task_mismatch", now)
+			return opts, fmt.Errorf("%w: evidence.deleted envelope task %q != payload task %q",
+				evidence.ErrInvalidPayload, env.TaskID, ack.TaskID)
+		}
+		opts.EvidenceDeleted = &ack
 	case protocol.MessageEscalate:
 		// Owner-gate escalations carry strict shapes and apply
 		// in the accept transaction; other escalate notices
@@ -792,6 +837,10 @@ func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 		return protocol.Envelope{}, false, fmt.Errorf(
 			"maestro: %s goes through chat-open (maestro request) or comes from the member, not generic send", typ)
 	}
+	if evidence.IsEvidenceType(typ) {
+		return protocol.Envelope{}, false, fmt.Errorf(
+			"maestro: %s goes through the recorded evidence lifecycle (retention/owner purge creates the order; the member acknowledges), not generic send", typ)
+	}
 	return s.sendAsMaestro(ctx, to, typ, taskID, scope, idempotencyKey, payload, false)
 }
 
@@ -819,6 +868,18 @@ func (s *Service) sendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 	}
 	if err := chat.ValidatePayload(typ, payload); err != nil {
 		return protocol.Envelope{}, false, err
+	}
+	if err := evidence.ValidatePayload(typ, payload); err != nil {
+		return protocol.Envelope{}, false, err
+	}
+	if typ == protocol.MessageEvidenceDeleted {
+		return protocol.Envelope{}, false, fmt.Errorf(
+			"maestro: evidence.deleted is a member acknowledgement, never maestro-originated")
+	}
+	if typ == protocol.MessageEvidenceDelete && evidence.TaskIDOf(typ, payload) != taskID {
+		return protocol.Envelope{}, false, fmt.Errorf(
+			"%w: evidence.delete envelope task %q != payload task %q",
+			evidence.ErrInvalidPayload, taskID, evidence.TaskIDOf(typ, payload))
 	}
 	if typ == protocol.MessageChatOpened || typ == protocol.MessageChatUnavailable {
 		return protocol.Envelope{}, false, fmt.Errorf(
@@ -1344,10 +1405,24 @@ func (s *Service) pruneBackups() error {
 func (s *Service) Run(ctx context.Context) error {
 	s.cfg.Logger.Info("maestro service starting", "member", s.cfg.Name,
 		"mailbox", s.mailbox != nil)
-	// A scheduled retention policy is standing owner approval to
-	// delete (ADR-0012); record it in the audit log at startup so
-	// it is never a silent operator flag. The default policy is
-	// keep-forever and records nothing.
+	// A scheduled operational retention policy is standing owner
+	// approval to delete (ADR-0012); record it in the audit log
+	// at startup so it is never a silent operator flag.
+	// Evidence retention is finite by default (ADR-0013): its
+	// effective policy is always audited at startup, default or
+	// owner-set, so automatic evidence deletion is never silent.
+	if policy, ownerSet, err := s.store.EvidencePolicy(); err == nil {
+		if _, err := s.store.AppendAudit("maestro", "evidence.policy_active", "evidence_policy",
+			map[string]any{
+				"retention_days": policy.RetentionDays, "warning_days": policy.WarningDays,
+				"participant_access_days": policy.ParticipantAccessDays,
+				"owner_set":               ownerSet,
+			}, s.now()); err != nil {
+			s.cfg.Logger.Warn("audit evidence policy", "error", err)
+		}
+	} else {
+		s.cfg.Logger.Warn("read evidence policy", "error", err)
+	}
 	if !s.cfg.Retention.IsZero() {
 		if _, err := s.store.AppendAudit("maestro", "retention.policy_active", "store",
 			map[string]any{
@@ -1392,6 +1467,12 @@ func (s *Service) Run(ctx context.Context) error {
 	// Resume after restart before the first cycle: re-offer
 	// stranded assigns/reviews, activate what acceptance freed.
 	s.projectResumeOnStart(ctx)
+	// Evidence retention on startup: warn what entered its
+	// warning window while the maestro was down, purge what is
+	// due, dispatch deletion orders.
+	if _, _, err := s.RunEvidenceRetention(ctx); err != nil && ctx.Err() == nil {
+		s.cfg.Logger.Warn("evidence retention", "error", err)
+	}
 	cycle()
 	if _, err := s.CheckAlerts(ctx); err != nil {
 		s.cfg.Logger.Warn("check alerts", "error", err)
@@ -1414,6 +1495,9 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-retentionC:
 			if _, err := s.store.ApplyRetention(s.cfg.Retention, "maestro", s.now()); err != nil {
 				s.cfg.Logger.Warn("retention", "error", err)
+			}
+			if _, _, err := s.RunEvidenceRetention(ctx); err != nil && ctx.Err() == nil {
+				s.cfg.Logger.Warn("evidence retention", "error", err)
 			}
 		}
 	}

@@ -5,6 +5,14 @@
   from the second-account (Instinct) evaluation verdict.
   Implemented in `feat/evidence-access-retention`; schema v13,
   skill `wakilmesh/1.17.0` (floor stays 1.10.0).
+- **Superseded in part by ADR-0013** (2026-12-14): the
+  keep-forever evidence default, non-expiring participant access,
+  and skill-only member-copy deletion below are replaced by
+  finite retention with warning, participant access expiry, and
+  signed deletion orders/acknowledgements. The access matrix,
+  participant-only fetch, owner purge, owner export, and
+  operational retention guards stand. Historical text below is
+  kept as written.
 
 ## Context — where evidence actually lives
 

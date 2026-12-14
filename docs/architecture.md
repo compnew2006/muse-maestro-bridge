@@ -122,7 +122,7 @@
   invite, end-to-end owner intervention).
 
 The unified team skill, `skill/wakilmesh/SKILL.md`
-(`wakilmesh/1.17.0`), is the full operating constitution every member
+(`wakilmesh/1.18.0`), is the full operating constitution every member
 installs: roles, message shapes, task lifecycle and contracts, review,
 sensitivity,
 memory, owner intervention, secret ban, escalation, install/upgrade/
@@ -299,13 +299,24 @@ mailbox on 2026-12-13 afternoon (see HANDOFF.md).
   the repo, never travels over the bridge). Compromise of that account
   compromises the root; recovery is a fresh owner install prompt at every
   member. No external root is claimed.
-- **Retention duration is undecided; the rules are not (ADR-0012):**
-  default is keep forever for every class, deletion is owner-approved
-  (manual one-shot, or owner-configured scheduled policy audited at
-  service start), unacknowledged mail is never deleted, retention never
-  deletes non-terminal task mail or the accepted result envelope, and
-  one terminal task's evidence content leaves only through
-  owner-approved purge (hashes/metadata/audit remain).
+- **Evidence retention is finite (ADR-0013, superseding ADR-0012's
+  keep-forever default):** a closed task's evidence content, task mail,
+  and result envelopes are deleted 90 days after closure by default,
+  with a persisted owner warning 14 days before (export or hold);
+  participant artifact access expires 30 days after closure
+  (owner/maestro access does not). The owner reconfigures within
+  bounds (audited, reason required), holds a task out of retention,
+  or purges one terminal task earlier under one-shot approval.
+  Purges create signed `evidence.delete` orders to participants; the
+  member client deletes its client-store copies and returns a signed,
+  counted `evidence.deleted` ack (memory/chat/external copies remain
+  a skill obligation — see ADR-0013 for what cannot be guaranteed).
+  Relay copies of acked mail expire 7 days after the ack; unacked
+  relay mail is never age-deleted. Operational classes (acked
+  non-task queue, dedup, invites, audit prefix, traces) keep the
+  ADR-0012 rules: keep-forever unless owner-configured/approved, and
+  retention never deletes non-terminal task mail or the accepted
+  result envelope outside the evidence policy.
 - **Peer pinning is manual:** members pin each other by fingerprint
   through the owner channel; there is no roster sync from the maestro yet,
   and mail from an unpinned peer is refused visibly until pinned and

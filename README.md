@@ -8,7 +8,7 @@
 stops being the manual relay between chats.**
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
-[![Skill](https://img.shields.io/badge/skill-wakilmesh%2F1.17.0-6E56CF?style=flat-square)](skill/wakilmesh/SKILL.md)
+[![Skill](https://img.shields.io/badge/skill-wakilmesh%2F1.18.0-6E56CF?style=flat-square)](skill/wakilmesh/SKILL.md)
 [![Stars](https://img.shields.io/github/stars/compnew2006/wakilmesh?style=flat-square&logo=github&label=Stars)](https://github.com/compnew2006/wakilmesh/stargazers)
 [![Last commit](https://img.shields.io/github/last-commit/compnew2006/wakilmesh?style=flat-square&logo=github)](https://github.com/compnew2006/wakilmesh/commits/main)
 
@@ -57,7 +57,7 @@ service.
 | 👑 **Owner override** | Intervene directly with any member at any time; it is recorded and the maestro is notified at once. Relayed overrides can only stop or narrow, never authorize |
 | 👀 **Presence before distribution** | The maestro checks announce/heartbeat freshness before distributing from the available queue, so work goes to members who are actually there (named assignment still queues durably for an absent member); it can also ask a member to open a topic side chat |
 | 📁 **Files and long projects** | Versioned file transfer with explicit acceptance, multi-step projects with dependencies and checkpoints that resume after a crash |
-| 🗂️ **Evidence rules** | Participant-only artifact fetch, keep-forever default retention with evidence guards, owner-approved per-task evidence purge (hashes and audit remain), and an audited owner export bundle (ADR-0012) |
+| 🗂️ **Evidence rules** | Participant-only artifact fetch expiring 30 days after task closure, finite retention (90 days, warned 14 days before, owner-configurable within bounds), signed member deletion orders with counted acknowledgements, owner-approved per-task purge (hashes and audit remain), and an audited owner export bundle (ADR-0012/0013) |
 | 🔌 **MCP interface** | Five tools for an already-awake agent, in its own module. MCP wakes nobody; the client and hook do |
 | 📈 **DSPy learning sidecar (experiment)** | Offline, maestro-only template optimization from real assignment traces. Candidates return only via human review and the signed update path |
 | 🪶 **One static binary per role** | Go 1.26, standard-library-first. No web framework, no ORM, no external broker |

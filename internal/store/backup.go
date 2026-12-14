@@ -301,10 +301,12 @@ func RestoreBackup(backupPath, destDir string) (BackupManifest, error) {
 	return manifest, nil
 }
 
-// RetentionPolicy bounds how long records live. Zero for a class
-// means keep forever: retention duration is an owner decision
-// (ADR-0006) and until it is set nothing is deleted automatically.
-// Pending (unacknowledged) queue mail is never deleted at any age.
+// RetentionPolicy bounds how long operational records live. Zero
+// for a class means keep forever for that class. Task evidence
+// content/mail/results are governed separately by EvidencePolicy
+// (ADR-0013: finite by default, warned, owner-configurable);
+// pending (unacknowledged) non-evidence queue mail is never
+// deleted by this policy at any age.
 type RetentionPolicy struct {
 	AckedQueue time.Duration
 	Dedup      time.Duration
@@ -313,14 +315,15 @@ type RetentionPolicy struct {
 	Traces     time.Duration
 }
 
-// DefaultRetentionPolicy is the documented default (ADR-0012):
-// keep forever, every class. The owner has set no duration, so
-// nothing is deleted automatically; a manual run needs a one-shot
-// owner approval and a scheduled policy is owner-configured
-// standing approval, audited at service start. Tasks, results,
-// review rounds, approvals, overrides, effects, false-commits,
-// and artifact version records are never retention-deleted at
-// any policy.
+// DefaultRetentionPolicy is the default for the operational
+// classes below (acked non-task queue mail, dedup, invites,
+// audit prefix, traces): keep forever unless the owner configures
+// a scheduled policy or approves a manual run. Task evidence is
+// NOT in this policy: it has its own finite default with warning
+// (EvidencePolicy, ADR-0013), which supersedes ADR-0012's
+// keep-forever evidence default. Task/result/review/approval/
+// override/effect/false-commit/artifact records (metadata and
+// hashes) are never retention-deleted at any policy.
 func DefaultRetentionPolicy() RetentionPolicy { return RetentionPolicy{} }
 
 // IsZero reports whether the policy deletes nothing.
@@ -343,9 +346,10 @@ type RetentionResult struct {
 // the CLI uses that path. Tasks, owner approvals, and override
 // events are never retention-deleted.
 //
-// It deletes only expired records: acked queue mail (never mail
-// tied to a non-terminal task, never the accepted result
-// envelope — ADR-0012), dedup keys, dead invites, and the audit
+// It deletes only expired records: acked non-task queue mail
+// (task mail is evidence, owned entirely by EvidencePolicy —
+// ADR-0013 — and is never deleted here at any age or task
+// state), dedup keys, dead invites, and the audit
 // prefix older than the
 // audit cutoff. Audit deletion removes a contiguous prefix only,
 // records a checkpoint (seq+hash of the last deleted entry) so the
@@ -378,19 +382,16 @@ func applyRetentionTx(tx *sql.Tx, policy RetentionPolicy, actor string, now time
 		}
 		var err error
 		if policy.AckedQueue > 0 {
-			// Evidence guard (ADR-0012): acked mail tied to a task
-			// that is not purgeable-terminal is the working record
-			// (the result under review lives only in its envelope),
-			// and the accepted result envelope is the evidence of
-			// record — retention never deletes either. The accepted
-			// envelope leaves only through owner-approved evidence
-			// purge.
+			// Task mail is evidence and belongs entirely to
+			// EvidencePolicy (ADR-0013: finite retention with
+			// warning, owner purge, deletion orders). Operational
+			// retention must not delete it — not for terminal
+			// tasks, not the accepted result, not any of it — or
+			// it would bypass the warning and the orders. Only
+			// acked mail with no task is operational.
 			result.QueueDeleted, err = deleteCount(
 				`DELETE FROM queue WHERE acked_at IS NOT NULL AND acked_at < ?
-				 AND NOT EXISTS (
-				   SELECT 1 FROM tasks t WHERE t.task_id = queue.task_id
-				     AND (t.state NOT IN ('accepted', 'cancelled', 'outcome_resolved')
-				          OR queue.envelope_id = t.accepted_result_envelope_id))`,
+				 AND task_id = ''`,
 				nanos(now.Add(-policy.AckedQueue)))
 			if err != nil {
 				return err

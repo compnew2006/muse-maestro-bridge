@@ -2,6 +2,54 @@
 
 ## Current status (English summary, 2026-12-14)
 
+- **Finite evidence retention + participant expiry + signed
+  deletion + Instinct path implemented, PR open, not merged/live
+  (2026-12-14, owner approval 22:56 Cairo):** ADR-0013 supersedes
+  ADR-0012's keep-forever evidence default. Defaults: evidence/
+  mail/results deleted **90 days** after task closure, owner
+  warned **14 days** before (persisted alert + audit; export or
+  per-task hold), **participant access expires 30 days** after
+  closure (visible audited refusal; owner/maestro unaffected).
+  Owner-configurable within bounds (`maestro evidence-policy`,
+  reason + audit; retention 7–730d, warning 1–30d, access
+  0–90d; keep-forever no longer a setting). Warned tasks keep
+  their promised deletion date; legacy overdue tasks warn first
+  with full grace — no surprise deletion on upgrade. Policy
+  purge deletes acked+unacked task mail (owner purge still
+  keeps unacked); hashes/metadata/decisions/traces/audit remain.
+  Every purge records signed `evidence.delete` orders for
+  participants (blocked visibly below skill 1.18.0 / revoked /
+  unknown, auto-sent after update+announce, re-sent after 7d
+  unacked); the client deletes its client-store copies and
+  returns a signed counted `evidence.deleted` ack
+  (`maestro evidence-orders` tracks state). Memory/chat/external
+  copies, screenshots/exports/backups, and an uncooperative
+  member are stated non-guarantees (skill obligation).
+  Relay: acked copies deleted 7d after ack (env-clamped 1–90),
+  auth log/dead invites 90d, unacked never age-deleted;
+  `scheduled()` cron + hourly opportunistic cleanup. Schema
+  v14, skill `wakilmesh/1.18.0` (floor 1.10.0). Supported
+  Instinct connection path documented from the joined account's
+  observed environment in `docs/instinct-connection.md` (Ubuntu,
+  no daemon, 5-minute scheduled wake, no side-chat/MCP,
+  stop/resume, update, rename to `instinct781`, pre-link
+  checklist + acceptance criteria; not official Instinct
+  support). **No invite sent, nothing messaged to any Instinct
+  account, Worker not deployed.** Rollout after merge/release:
+  maestro binary first (v14 migration, policy audited at
+  start), members to skill/client 1.18.0, then owner/operator
+  Worker deploy + `mailbox/retention-indexes.sql` + daily cron.
+  Independent-review repairs on the same branch: a pre-emptive
+  or mismatched `evidence.deleted` ack closes/creates nothing
+  (audited + alerted; only a sent order named by the ack
+  closes); purged tasks with remaining/late content stay on
+  the retention clock and repeat purges reopen acked orders;
+  rename moves deletion orders + lifecycle holds; queue/order
+  counts are exact (no double count, created vs reopened
+  split); operational retention never deletes task mail;
+  mailbox opportunistic cleanup runs only after auth; MCP
+  version 1.18.0.
+
 - **Evaluation conditions status (2026-12-14, owner order
   20:26 Cairo):** (1) Fixed release: **done** —
   [v1.17.0](https://github.com/compnew2006/wakilmesh/releases/tag/v1.17.0)

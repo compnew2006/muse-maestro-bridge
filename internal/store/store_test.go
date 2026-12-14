@@ -497,14 +497,15 @@ func TestRetentionDeletesOnlyExpired(t *testing.T) {
 	st, _ := openTemp(t)
 	old := t0.Add(-30 * 24 * time.Hour)
 	maestro, worker, _ := seedTeamAt(t, st, old)
-	// Old acked mail (deletable), old pending mail (never deleted),
-	// recent acked mail (kept).
-	accept(t, st, sealed(t, maestro, worker.Public(), "old-acked", "task-1", old), true, true, old)
-	accept(t, st, sealed(t, maestro, worker.Public(), "old-pending", "task-1", old), true, true, old)
+	// Old acked non-task mail (deletable), old pending mail
+	// (never deleted), recent acked mail (kept). Task mail is
+	// evidence and exempt (TestRetentionNeverDeletesTaskEvidence).
+	accept(t, st, sealedTyped(t, maestro, worker.Public(), "old-acked", protocol.MessageHeartbeat, "", protocol.ScopePairwise, `{}`, old), true, true, old)
+	accept(t, st, sealedTyped(t, maestro, worker.Public(), "old-pending", protocol.MessageHeartbeat, "", protocol.ScopePairwise, `{}`, old), true, true, old)
 	if _, err := st.AckQueue("worker-a", []string{"old-acked"}, old); err != nil {
 		t.Fatal(err)
 	}
-	accept(t, st, sealed(t, maestro, worker.Public(), "new-acked", "task-1", t0), true, true, t0)
+	accept(t, st, sealedTyped(t, maestro, worker.Public(), "new-acked", protocol.MessageHeartbeat, "", protocol.ScopePairwise, `{}`, t0), true, true, t0)
 	if _, err := st.AckQueue("worker-a", []string{"new-acked"}, t0); err != nil {
 		t.Fatal(err)
 	}

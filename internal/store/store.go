@@ -59,14 +59,20 @@ import (
 // effect-freeze no-update triggers
 // retention-guard-gated, like audit/traces deletion already was,
 // so an owner-approved evidence purge can redact free-text detail
-// inside its transaction and nowhere else.
+// inside its transaction and nowhere else. v14 (finite evidence
+// retention, ADR-0013) adds tasks.closed_at (when a task entered
+// a purgeable terminal state; backfilled from updated_at for
+// already-terminal tasks, with the warning grace protecting them
+// from surprise deletion), the evidence lifecycle record
+// (warning/hold/purge stamps per task), and the member deletion
+// order/ack record.
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
 // version stamp advances; no older data is touched, except that a
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 13
+const schemaVersion = 14
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -100,6 +106,10 @@ func Open(path string) (*Store, error) {
 		`PRAGMA synchronous=FULL`,
 		`PRAGMA busy_timeout=5000`,
 		`PRAGMA foreign_keys=ON`,
+		// Deleted evidence content is overwritten in place, not
+		// left readable in freelist pages (ADR-0013). Backups,
+		// snapshots, and storage media remain outside this.
+		`PRAGMA secure_delete=ON`,
 	} {
 		if _, err := db.Exec(pragma); err != nil {
 			db.Close()
@@ -305,7 +315,8 @@ func (s *Store) migrate() error {
 			pause_source TEXT NOT NULL DEFAULT '',
 			pause_reason TEXT NOT NULL DEFAULT '',
 			narrowed_scope TEXT NOT NULL DEFAULT '',
-			plan_revision INTEGER NOT NULL DEFAULT 1)`,
+			plan_revision INTEGER NOT NULL DEFAULT 1,
+			closed_at INTEGER)`,
 		`CREATE INDEX IF NOT EXISTS tasks_state
 			ON tasks (state, created_at)`,
 		`CREATE INDEX IF NOT EXISTS tasks_assignee
@@ -651,6 +662,46 @@ func (s *Store) migrate() error {
 		`CREATE TRIGGER IF NOT EXISTS project_checkpoints_no_delete
 			BEFORE DELETE ON project_checkpoints
 			BEGIN SELECT RAISE(ABORT, 'project checkpoints are append-only'); END`,
+		// Evidence lifecycle (ADR-0013): one row per task that has
+		// entered the retention path — when the owner was warned,
+		// the earliest deletion date that warning promised, an
+		// optional owner hold, and the purge stamp/digest/reason.
+		// Metadata only; rows are never deleted (the record that
+		// deletion happened under policy/approval).
+		`CREATE TABLE IF NOT EXISTS evidence_lifecycle (
+			task_id TEXT PRIMARY KEY,
+			warned_at INTEGER,
+			warned_delete_after INTEGER,
+			held_at INTEGER,
+			held_by TEXT NOT NULL DEFAULT '',
+			hold_reason TEXT NOT NULL DEFAULT '',
+			purged_at INTEGER,
+			purge_reason TEXT NOT NULL DEFAULT '',
+			purge_digest TEXT NOT NULL DEFAULT '',
+			purge_approval_id TEXT NOT NULL DEFAULT '')`,
+		// Member deletion orders (ADR-0013): one row per
+		// (task, member) the maestro ordered to delete local
+		// evidence copies, with the signed ack's counts when it
+		// lands. Blocked states (stale skill, revoked) stay
+		// visible until they resolve; nothing here is content.
+		`CREATE TABLE IF NOT EXISTS evidence_deletion_orders (
+			task_id TEXT NOT NULL,
+			member TEXT NOT NULL,
+			state TEXT NOT NULL,
+			reason TEXT NOT NULL DEFAULT '',
+			order_envelope_id TEXT NOT NULL DEFAULT '',
+			attempts INTEGER NOT NULL DEFAULT 0,
+			requested_at INTEGER NOT NULL,
+			sent_at INTEGER,
+			acked_at INTEGER,
+			inbound_deleted INTEGER NOT NULL DEFAULT 0,
+			outbound_deleted INTEGER NOT NULL DEFAULT 0,
+			artifact_files_deleted INTEGER NOT NULL DEFAULT 0,
+			artifact_records_deleted INTEGER NOT NULL DEFAULT 0,
+			detail TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (task_id, member))`,
+		`CREATE INDEX IF NOT EXISTS evidence_deletion_orders_state
+			ON evidence_deletion_orders (state, requested_at)`,
 	}
 	for _, stmt := range statements {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -736,10 +787,22 @@ func (s *Store) migrate() error {
 		{"pause_reason", `ALTER TABLE tasks ADD COLUMN pause_reason TEXT NOT NULL DEFAULT ''`},
 		{"narrowed_scope", `ALTER TABLE tasks ADD COLUMN narrowed_scope TEXT NOT NULL DEFAULT ''`},
 		{"plan_revision", `ALTER TABLE tasks ADD COLUMN plan_revision INTEGER NOT NULL DEFAULT 1`},
+		{"closed_at", `ALTER TABLE tasks ADD COLUMN closed_at INTEGER`},
 	} {
 		if err := s.addColumnIfMissing("tasks", col.name, col.ddl); err != nil {
 			return err
 		}
+	}
+	// v14 backfill: a task already in a purgeable terminal state
+	// closed no later than its last update. updated_at is the
+	// best surviving stamp; the ADR-0013 warning grace (warn
+	// first, delete no earlier than the warned date) means a
+	// backfilled old task is never deleted without warning.
+	if _, err := s.db.Exec(
+		`UPDATE tasks SET closed_at = updated_at
+		 WHERE closed_at IS NULL
+		   AND state IN ('accepted', 'cancelled', 'outcome_resolved')`); err != nil {
+		return fmt.Errorf("store: migrate closed_at: %w", err)
 	}
 	if err := s.migrateOwnerGates(); err != nil {
 		return err

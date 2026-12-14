@@ -96,6 +96,13 @@ const usage = `usage: maestro <command> [flags]
   evidence-export  owner bundle for one task (0600 JSON, audited; --task --out)
   evidence-purge   request owner approval to purge one terminal task's evidence
                 content (hashes/metadata remain); with --approval, execute
+  evidence-policy  show finite evidence retention policy; --set persists
+                owner values within bounds (--reason required, audited)
+  evidence-retention preview the retention clock; --apply warns, purges
+                due tasks, and sends signed deletion orders
+  evidence-hold    hold one task's evidence out of retention (--reason)
+  evidence-release release an evidence hold (--reason)
+  evidence-orders  member deletion orders + acknowledgement state
   public-identity  print the maestro public identity JSON + fingerprint
                 (for the client install prompt; public material only)
   join-mailbox  redeem a mailbox invite, token to a 0600 file
@@ -160,7 +167,10 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"audit-verify": c.cmdAuditVerify, "backup": c.cmdBackup,
 		"restore": c.cmdRestore, "retention": c.cmdRetention,
 		"evidence-export": c.cmdEvidenceExport, "evidence-purge": c.cmdEvidencePurge,
-		"join-mailbox": c.cmdJoinMailbox, "health": c.cmdHealth,
+		"evidence-policy": c.cmdEvidencePolicy, "evidence-retention": c.cmdEvidenceRetention,
+		"evidence-hold": c.cmdEvidenceHold(true), "evidence-release": c.cmdEvidenceHold(false),
+		"evidence-orders": c.cmdEvidenceOrders,
+		"join-mailbox":    c.cmdJoinMailbox, "health": c.cmdHealth,
 		"public-identity": c.cmdPublicIdentity,
 		"poll":            c.cmdPoll, "serve": c.cmdServe,
 		"file-list": c.cmdFileList, "file-show": c.cmdFileShow,
@@ -775,7 +785,7 @@ func (c *cliEnv) cmdMemoryStats(args []string) error {
 func (c *cliEnv) cmdRetention(args []string) error {
 	fs := c.flags("retention")
 	dbPath := c.dbFlag(fs)
-	ackedDays := fs.Int("acked-queue-days", 0, "delete acked queue mail older than N days (0=keep)")
+	ackedDays := fs.Int("acked-queue-days", 0, "operational: delete acked non-task queue mail older than N days (0=keep; task evidence is evidence-policy)")
 	dedupDays := fs.Int("dedup-days", 0, "delete dedup keys older than N days (0=keep)")
 	invitesDays := fs.Int("invites-days", 0, "delete dead invites older than N days (0=keep)")
 	auditDays := fs.Int("audit-days", 0, "delete audit prefix older than N days (0=keep)")
@@ -947,9 +957,9 @@ func (c *cliEnv) cmdServe(args []string) error {
 	backupInterval := fs.Duration("backup-interval", 24*time.Hour, "scheduled backup interval")
 	backupKeep := fs.Int("backup-keep", 7, "backups to keep")
 	anchorInterval := fs.Duration("anchor-interval", 24*time.Hour, "audit anchor export cadence")
-	auditRetentionDays := fs.Int("audit-retention-days", 0, "audit retention days (0=keep forever, owner decision)")
-	ackedRetentionDays := fs.Int("acked-retention-days", 0, "acked queue retention days (0=keep)")
-	tracesRetentionDays := fs.Int("traces-retention-days", 0, "trace retention days (0=keep forever, owner decision)")
+	auditRetentionDays := fs.Int("audit-retention-days", 0, "operational audit retention days (0=keep; evidence content is evidence-policy, finite by default)")
+	ackedRetentionDays := fs.Int("acked-retention-days", 0, "operational acked non-task queue retention days (0=keep; task evidence is evidence-policy)")
+	tracesRetentionDays := fs.Int("traces-retention-days", 0, "operational trace retention days (0=keep; evidence content is evidence-policy)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

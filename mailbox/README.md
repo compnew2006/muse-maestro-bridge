@@ -54,6 +54,8 @@ backlog drained through the new code. Redeploy/rollback procedure:
    from the Cloudflare dashboard or the read API.
 2. Deploy `mailbox/worker.js` with exactly the same bindings (the same D1
    `DB`; no schema migration — `schema.sql` as-is, no new columns).
+   For ADR-0013 relay retention also run `retention-indexes.sql` once
+   against the existing D1 and add a daily cron trigger (below).
 3. Verify: `GET /healthz` = 200, join with a test invite,
    send/pull/acknowledge, then repeated failed join attempts reaching 429.
 4. Roll back on any breakage: redeploy `prototype/mailbox/worker.js` with
@@ -88,3 +90,32 @@ old name to the new roster row — and the step is simply retried.
 Never seed a mailbox invite for the old name until the maestro
 side releases it (`maestro rename-release`): a join under the
 old name would overwrite the renamed member's token row.
+
+## Relay retention (ADR-0013)
+
+Acked message bodies are deleted **7 days after the ack** by
+default (env var `ACKED_MESSAGE_RETENTION_DAYS`, clamped to
+1–90; unparsable values fall back to 7 rather than disabling
+deletion). Auth-log rows and dead (used/expired) invites are
+deleted after 90 days. **Unacked mail is never age-deleted** —
+delivery must not silently break; durable copies and ack state
+live in the maestro/member stores, the relay copy is transport
+only and sees ciphertext + metadata.
+
+Cleanup runs two ways, so deletion does not depend on one
+configuration step being remembered:
+
+1. `scheduled()` — add a **daily cron trigger** to the Worker
+   (Cloudflare dashboard → Worker → Settings → Triggers → Cron
+   Triggers, e.g. `17 3 * * *`).
+2. Opportunistically, throttled to once per hour, on
+   authenticated `/send`/`/inbox`/`/ack` traffic — covers a
+   missing cron trigger; a cleanup failure never breaks mail
+   flow and retries on the next pass.
+
+Deploy steps for this change (owner/operator; not done by the
+PR itself): run `retention-indexes.sql` once against the
+existing D1 (indexes only, no data change), deploy the Worker
+with the same bindings, add the cron trigger, then verify
+`healthz` 200 and send/pull/ack as above. Rollback is the
+previous Worker; the extra indexes are harmless to it.

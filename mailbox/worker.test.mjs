@@ -1,7 +1,7 @@
 // node --test mailbox/worker.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker, { LIMITS } from "./worker.js";
+import worker, { LIMITS, cleanup, retentionDays } from "./worker.js";
 
 // Minimal in-memory D1 fake matching the Worker's SQL shapes.
 class FakeDB {
@@ -80,6 +80,31 @@ class FakeDB {
           return { meta: { changes: 0 } };
         }
         if (sql.includes("UPDATE messages SET delivered_at")) return { meta: { changes: 1 } };
+        if (sql.startsWith("DELETE FROM messages")) {
+          const [cutoff] = this.args;
+          let changes = 0;
+          for (const [id, m] of db.messages) {
+            if (m.acked_at && m.acked_at < cutoff) { db.messages.delete(id); changes++; }
+          }
+          return { meta: { changes } };
+        }
+        if (sql.startsWith("DELETE FROM auth_log")) {
+          const [cutoff] = this.args;
+          const before = db.authLog.length;
+          db.authLog = db.authLog.filter((r) => r.ts >= cutoff);
+          return { meta: { changes: before - db.authLog.length } };
+        }
+        if (sql.startsWith("DELETE FROM invites")) {
+          const [cutoff] = this.args;
+          let changes = 0;
+          for (const [hash, inv] of db.invites) {
+            if ((inv.used_at && inv.used_at < cutoff) ||
+                (!inv.used_at && inv.expires_at < cutoff)) {
+              db.invites.delete(hash); changes++;
+            }
+          }
+          return { meta: { changes } };
+        }
         throw new Error("fake run: " + sql);
       },
     };
@@ -99,6 +124,27 @@ function req(path, { method = "POST", body, token, ip } = {}) {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
+
+// Review repair P2-6 (PR #44): opportunistic retention cleanup
+// runs only after authentication — an unauthenticated request
+// must not trigger deletion work. (First test in the file: the
+// hourly cleanup throttle is module state.)
+test("unauthenticated request does not trigger cleanup", async () => {
+  const db = new FakeDB();
+  const env = { DB: db };
+  db.members.set("worker-a", { token_hash: await sha256hex("tok-a"), revoked_at: null });
+  const old = new Date(Date.now() - 30 * 86400e3).toISOString();
+  db.messages.set("old-acked", {
+    id: "old-acked", sender: "maestro", recipient: "worker-a",
+    body: "x", created_at: old, acked_at: old,
+  });
+  const unauth = await worker.fetch(req("/inbox", { method: "GET", token: "bad" }), env);
+  assert.equal(unauth.status, 401);
+  assert.ok(db.messages.has("old-acked"), "unauthenticated request triggered cleanup");
+  const auth = await worker.fetch(req("/inbox", { method: "GET", token: "tok-a" }), env);
+  assert.equal(auth.status, 200);
+  assert.ok(!db.messages.has("old-acked"), "authenticated traffic did not run cleanup");
+});
 
 test("join rate limit pauses guesses without burning the invite", async () => {
   const db = new FakeDB();
@@ -298,4 +344,41 @@ test("hot auth/rate-limit queries use indexes, not table scans", () => {
   assert.match(
     plan("SELECT COUNT(*) AS n FROM messages WHERE sender = ? AND created_at > ?", "worker-a", "2026-12-14T00:00:00.000Z"),
     /USING (COVERING )?INDEX idx_messages_sender_created/);
+});
+
+test("relay retention deletes acked copies after 7 days, never unacked", async () => {
+  const db = new FakeDB();
+  const env = { DB: db };
+  const base = new Date("2026-12-14T00:00:00Z");
+  const daysAgo = (n) => new Date(base.getTime() - n * 86400e3).toISOString();
+  db.messages.set("old-acked", { id: "old-acked", sender: "maestro", recipient: "worker-a", body: "x", created_at: daysAgo(30), acked_at: daysAgo(8) });
+  db.messages.set("recent-acked", { id: "recent-acked", sender: "maestro", recipient: "worker-a", body: "x", created_at: daysAgo(30), acked_at: daysAgo(6) });
+  db.messages.set("old-unacked", { id: "old-unacked", sender: "maestro", recipient: "worker-a", body: "x", created_at: daysAgo(365), acked_at: null });
+  db.authLog.push({ ts: daysAgo(91), path: "/join", claimed_member: "worker-a", reason: "x" });
+  db.authLog.push({ ts: daysAgo(1), path: "/join", claimed_member: "worker-a", reason: "x" });
+  db.invites.set("used-old", { member_id: "worker-a", expires_at: daysAgo(100), used_at: daysAgo(95) });
+  db.invites.set("expired-old", { member_id: "worker-b", expires_at: daysAgo(95), used_at: null });
+  db.invites.set("live", { member_id: "worker-c", expires_at: daysAgo(-1), used_at: null });
+  const result = await cleanup(env, base);
+  assert.equal(result.ackedMessagesDeleted, 1);
+  assert.equal(result.authLogDeleted, 1);
+  assert.equal(result.deadInvitesDeleted, 2);
+  assert.equal(result.ackedMessageDays, 7);
+  assert.deepEqual([...db.messages.keys()].sort(), ["old-unacked", "recent-acked"]);
+  assert.deepEqual([...db.invites.keys()], ["live"]);
+  assert.equal(db.authLog.length, 1);
+});
+
+test("relay retention days clamp to bounds and scheduled() cleans up", async () => {
+  assert.equal(retentionDays({}, "X", 7, 1, 90), 7);
+  assert.equal(retentionDays({ X: "0" }, "X", 7, 1, 90), 1);
+  assert.equal(retentionDays({ X: "9999" }, "X", 7, 1, 90), 90);
+  assert.equal(retentionDays({ X: "junk" }, "X", 7, 1, 90), 7);
+  const db = new FakeDB();
+  const old = new Date(Date.now() - 30 * 86400e3).toISOString();
+  db.messages.set("m1", { id: "m1", sender: "maestro", recipient: "worker-a", body: "x", created_at: old, acked_at: old });
+  let waited = null;
+  await worker.scheduled({}, { DB: db }, { waitUntil: (p) => { waited = p; } });
+  await waited;
+  assert.equal(db.messages.size, 0);
 });
