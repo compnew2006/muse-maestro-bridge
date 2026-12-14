@@ -59,6 +59,14 @@ backlog drained through the new code. Redeploy/rollback procedure:
 4. Roll back on any breakage: redeploy `prototype/mailbox/worker.js` with
    the same bindings; D1 data is untouched in either direction.
 
+`schema.sql` also carries indexes for the per-request lookups
+(`idx_auth_log_claimed_ts`, `idx_members_token`,
+`idx_messages_sender_created`); creating them on the live database is
+part of deploying a Worker that relies on them. They exist because on
+2026-12-14 the unindexed rate-limit/auth scans burned the account's
+D1 daily row-read quota (3.7M rows from this mailbox alone) and took
+every app sharing the account down until the midnight-UTC reset.
+
 ## Renaming a member (ADR-0011)
 
 No Worker change and no new token: auth resolves the token hash

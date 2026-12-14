@@ -272,3 +272,30 @@ test("rename-member.sql guard refuses when the old row is missing", () => {
   assert.deepEqual(members.map((r) => r.member_id), ["worker-a"]);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM invites").get().n, 3);
 });
+
+// 2026-12-14 quota incident: the per-request rate-limit and auth
+// lookups ran as full table scans (no indexes, datetime() around
+// the timestamp column) and burned the Cloudflare account's D1
+// daily row-read quota, taking every app on the account down.
+// Pin the indexes and the query plans so the scans cannot return.
+test("hot auth/rate-limit queries use indexes, not table scans", () => {
+  const db = renameDB();
+  const indexes = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+    .all()
+    .map((r) => r.name);
+  for (const name of ["idx_auth_log_claimed_ts", "idx_members_token", "idx_messages_sender_created"]) {
+    assert.ok(indexes.includes(name), `missing index ${name}`);
+  }
+  const plan = (sql, ...args) =>
+    db.prepare("EXPLAIN QUERY PLAN " + sql).all(...args).map((r) => r.detail).join(" | ");
+  assert.match(
+    plan("SELECT COUNT(*) AS n FROM auth_log WHERE claimed_member = ? AND ts > ?", "ip:x", "2026-12-14T00:00:00.000Z"),
+    /USING (COVERING )?INDEX idx_auth_log_claimed_ts/);
+  assert.match(
+    plan("SELECT member_id FROM members WHERE token_hash = ? AND revoked_at IS NULL", "hash"),
+    /USING (COVERING )?INDEX idx_members_token/);
+  assert.match(
+    plan("SELECT COUNT(*) AS n FROM messages WHERE sender = ? AND created_at > ?", "worker-a", "2026-12-14T00:00:00.000Z"),
+    /USING (COVERING )?INDEX idx_messages_sender_created/);
+});

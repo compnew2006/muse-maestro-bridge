@@ -14,6 +14,10 @@ CREATE TABLE IF NOT EXISTS members (
   joined_at  TEXT NOT NULL,
   revoked_at TEXT
 );
+-- Auth resolves every request by token hash; without this index
+-- each poll scanned the whole members table.
+CREATE INDEX IF NOT EXISTS idx_members_token
+  ON members (token_hash);
 CREATE TABLE IF NOT EXISTS messages (
   id           TEXT PRIMARY KEY,
   sender       TEXT NOT NULL,
@@ -25,6 +29,9 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_inbox
   ON messages (recipient, acked_at, created_at);
+-- Send rate limit counts one sender's last minute on every send.
+CREATE INDEX IF NOT EXISTS idx_messages_sender_created
+  ON messages (sender, created_at);
 CREATE TABLE IF NOT EXISTS auth_log (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   ts             TEXT NOT NULL,
@@ -32,3 +39,10 @@ CREATE TABLE IF NOT EXISTS auth_log (
   claimed_member TEXT,
   reason         TEXT NOT NULL
 );
+-- Every authenticated request counts recent failures for its IP
+-- marker before doing anything else; auth_log only grows, so an
+-- unindexed count made each poll scan the whole log (2026-12-14:
+-- the scans burned the account's D1 daily row-read quota and
+-- took every app on the account down with it).
+CREATE INDEX IF NOT EXISTS idx_auth_log_claimed_ts
+  ON auth_log (claimed_member, ts);
