@@ -85,6 +85,7 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 	timeBudget := fs.Int("time-budget-seconds", 0, "contract time budget in seconds (default: 14400)")
 	allowedActions := fs.String("allowed-actions", "", "contract allowed actions, comma-separated (default: read,test,write)")
 	requiredEvidence := fs.String("required-evidence", "", "contract required evidence kinds, comma-separated: tests_passed,file_checksum,source_confirmed,qualified_review,execution_receipt (default: execution_receipt)")
+	allowedEffects := fs.String("allowed-effects", "", "contract effect types the task may propose, comma-separated: external_send,external_publish,spend,delete_overwrite,settings_change,disclose,internal_write,read_only (default: read_only,internal_write; a sensitive effect parks the task at the owner gate)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -120,12 +121,17 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 	for _, kind := range split(*requiredEvidence) {
 		evidence = append(evidence, task.EvidenceKind(kind))
 	}
+	var effects []task.EffectType
+	for _, effect := range split(*allowedEffects) {
+		effects = append(effects, task.EffectType(effect))
+	}
 	// Declared contract fields win; the maestro fills the rest
 	// from the default, so the assignment always carries one.
 	contract := &task.Contract{
 		ContextHandle: *contextHandle, FileScope: split(*fileScope),
 		Tools: split(*tools), TimeBudgetSeconds: *timeBudget,
 		AllowedActions: split(*allowedActions), RequiredEvidence: evidence,
+		AllowedEffects: effects,
 	}
 	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
 	if err != nil {

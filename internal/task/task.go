@@ -296,6 +296,21 @@ func ParseAssign(payload []byte) (Assign, error) {
 		// classification cannot talk them down.
 		assign.Sensitivity = SensitivitySensitive
 	}
+	if assign.Contract != nil {
+		normalized, err := assign.Contract.Normalize()
+		if err != nil {
+			return Assign{}, err
+		}
+		assign.Contract = &normalized
+		if normalized.HasSensitiveEffect() {
+			// A contract declaring a sensitive effect is
+			// sensitive work by itself (ADR-0009): the owner
+			// gate and the skill floor apply exactly as for a
+			// listed sensitive action, whatever sensitivity
+			// was declared.
+			assign.Sensitivity = SensitivitySensitive
+		}
+	}
 	if !assign.OwnerApproval.Valid() {
 		return Assign{}, fmt.Errorf("task: unknown owner_approval %q", assign.OwnerApproval)
 	}
@@ -319,13 +334,6 @@ func ParseAssign(payload []byte) (Assign, error) {
 		if _, err := time.Parse(time.RFC3339, assign.Deadline); err != nil {
 			return Assign{}, fmt.Errorf("task: deadline %q is not RFC3339", assign.Deadline)
 		}
-	}
-	if assign.Contract != nil {
-		normalized, err := assign.Contract.Normalize()
-		if err != nil {
-			return Assign{}, err
-		}
-		assign.Contract = &normalized
 	}
 	return assign, nil
 }

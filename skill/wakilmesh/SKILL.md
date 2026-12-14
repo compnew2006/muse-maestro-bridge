@@ -120,7 +120,7 @@ invent a new message type; the types are a closed set:
 
 | Type | From → to | Mandatory payload fields |
 | --- | --- | --- |
-| `task.assign` | maestro → executor | `title`, `goal`, `scope_of_work`, `sensitivity`, `classification_reason`, `sensitive_actions` (list mandatory in presence even if empty, from the section 6 list), `owner_approval` (`not_required`/`pending`/`approved`), `plan_revision`, `side_effect_class`, `deliverable`, `assignment_mode`, `contract` (mandatory on the wire: `context_handle`, `file_scope`, `tools`, `time_budget_seconds`, `allowed_actions`, `required_evidence`), `deadline` (optional) |
+| `task.assign` | maestro → executor | `title`, `goal`, `scope_of_work`, `sensitivity`, `classification_reason`, `sensitive_actions` (list mandatory in presence even if empty, from the section 6 list), `owner_approval` (`not_required`/`pending`/`approved`), `plan_revision`, `side_effect_class`, `deliverable`, `assignment_mode`, `contract` (mandatory on the wire: `context_handle`, `file_scope`, `tools`, `time_budget_seconds`, `allowed_actions`, `required_evidence`, `allowed_effects`), `deadline` (optional) |
 | `task.accept` | executor → maestro | `accepted: true`, or `accepted: false` + `reason` + `decline_code` (decline codes only: `decline_busy`/`decline_capability`/`decline_out_of_scope`/`decline_sensitive`), and the current `plan_revision` |
 | `task.progress` | executor → maestro | `state`, `done`, `next`, `blocker` + `blocker_code` (optional, blocker codes only: `blocker_dependency`/`blocker_owner_decision`/`blocker_access`/`blocker_external`; a code requires blocker text), current `plan_revision` |
 | `task.result` | executor → maestro | `outcome`, `evidence`, `files` (optional), `open_risks` (mandatory in presence even if empty), `cited_insights` (optional), current `plan_revision`, `context_handle` (echoed from the contract), `verification` (evidence items of the contract's `required_evidence` kinds), or `error` (`{code, detail}` honest structured error instead of a completion claim) |
@@ -285,9 +285,16 @@ bounds and the bar for "done" are never negotiated after the fact:
 - **Contract:** `context_handle` (stable for the task's life, across
   reassignment and repair; `plan_revision` versions the plan, the
   handle binds the context), `file_scope`, `tools`,
-  `time_budget_seconds`, `allowed_actions`, and `required_evidence`
+  `time_budget_seconds`, `allowed_actions`, `required_evidence`
   (kinds: `tests_passed`, `file_checksum` — with the file's SHA-256 —
-  `source_confirmed`, `qualified_review`, `execution_receipt`). The
+  `source_confirmed`, `qualified_review`, `execution_receipt`), and
+  `allowed_effects` (ADR-0009: the closed effect vocabulary
+  `external_send`, `external_publish`, `spend`, `delete_overwrite`,
+  `settings_change`, `disclose`, `internal_write`, `read_only`;
+  default `read_only` + `internal_write` only, so any external effect
+  must be declared explicitly, and declaring a sensitive effect makes
+  the task sensitive — owner gate and skill floor — like a listed
+  sensitive action). The
   maestro declares it at assignment (`maestro task-assign
   --context-handle/--file-scope/--tools/--time-budget-seconds/
   --allowed-actions/--required-evidence`, or the MCP `send_task`

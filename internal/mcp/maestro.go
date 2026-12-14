@@ -36,6 +36,10 @@ func (b *MaestroBridge) SendTask(ctx context.Context, in SendTaskInput) (SendTas
 	for _, kind := range in.RequiredEvidence {
 		evidence = append(evidence, task.EvidenceKind(kind))
 	}
+	var effects []task.EffectType
+	for _, effect := range in.AllowedEffects {
+		effects = append(effects, task.EffectType(effect))
+	}
 	created, err := b.svc.AssignTask(ctx, maestro.AssignTaskParams{
 		TaskID:     in.TaskID,
 		Member:     in.Member,
@@ -54,6 +58,7 @@ func (b *MaestroBridge) SendTask(ctx context.Context, in SendTaskInput) (SendTas
 				ContextHandle: in.ContextHandle, FileScope: in.FileScope,
 				Tools: in.Tools, TimeBudgetSeconds: in.TimeBudgetSeconds,
 				AllowedActions: in.AllowedActions, RequiredEvidence: evidence,
+				AllowedEffects: effects,
 			},
 			// OwnerApproval and PlanRevision are deliberately not
 			// caller-settable: AssignTask records the gate state
