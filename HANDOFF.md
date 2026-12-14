@@ -27,7 +27,21 @@
   (dated specs/plans, ADRs, this log's older entries, the
   external-review prompt) keep the old name as history. The
   legacy skill prefix is dropped only after every live member
-  announces the wakilmesh series.
+  announces the wakilmesh series. Rollout state 2026-12-14
+  ~11:35 Cairo: PR #30 (compat) and PR #31 (sweep) merged, main
+  only on GitHub, live maestro rebuilt from main and restarted
+  (presence verified: instinct + member-b present, heartbeats
+  flowing). Transitional signed skill manifest
+  `muse-bridge/1.11.0` signed at the maestro (skill sha256
+  656d309a…8aee). Update tasks assigned through the mesh:
+  `wakilmesh-update-instinct-20261214` and
+  `wakilmesh-update-member-b-20261214` (the latter combines
+  member-b's pending 1.8.0 -> 1.11.0 update and wake-hook check).
+  Members update on their wake cadence; until both announce
+  `wakilmesh/1.11.0`, the legacy prefix stays. `instinct781`
+  invites (expiring 2026-12-15 10:07 Cairo) carry the old repo
+  URL, which redirects, and the old skill version string, which
+  the compat floor accepts — its join is unaffected.
 
 - **Instinct joined as first non-Muse member (2026-12-13 evening):**
   the owner's Instinct assistant (Telegram) joined the bridge as a
