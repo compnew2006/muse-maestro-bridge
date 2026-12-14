@@ -2,6 +2,18 @@
 
 ## Current status (English summary, 2026-12-14)
 
+- **Effects monitor phases 0–2 approved (2026-12-14 14:00 Cairo):**
+  owner approved implementing phases 0–2 of the effects-monitor +
+  attack-suite plan (ADR-0009 design; `allowed_effects` in the
+  contract; the deterministic monitor with append-only effect log),
+  inspired by arXiv:2612.18321 as a prototype design reference, not
+  evidence. Owner decision: effect approval covers that one effect,
+  once, consumed by execution; wider scope only by his explicit
+  choice at approval time. Phases 3–6 (per-effect approval/freeze,
+  gate linkage, attack suite, README results) are **not** approved
+  yet and need a later order. Honesty limit stands: the monitor
+  judges effects proposed through the bridge only.
+
 - **Renamed to WakilMesh (2026-12-14, owner order 11:18 Cairo):**
   the project works with any assistant that has an execution
   environment, not only Muse (Instinct proved it live), so
