@@ -415,7 +415,11 @@ bounds and the bar for "done" are never negotiated after the fact:
   again. Only the proposer confirms their own effect: taking
   over a reassigned task, propose your own effect (and get your
   own approval for a sensitive one) instead of confirming a
-  predecessor's or spending their approval. Confirmation and
+  predecessor's or spending their approval. The same applies
+  after your own member rename: effects proposed under your old
+  name stay history, so propose fresh under the new name (fresh
+  key, fresh approval) instead of confirming the old-name
+  proposal. Confirmation and
   duplicate re-proposal also stop once the task leaves its
   execution phase: after your result enters review (or
   tie-break/owner escalation), a confirmation is refused
