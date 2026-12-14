@@ -1,0 +1,46 @@
+# WakilMesh relay vhost example (ADR-0014).
+# Replace relay.example.com and the certificate paths. The relay
+# itself binds 127.0.0.1:8787 and must not be exposed directly:
+# bearer tokens travel in headers and require TLS.
+#
+# -trust-proxy-headers in the systemd unit trusts X-Real-IP, so
+# this proxy MUST overwrite it (proxy_set_header below does);
+# never pass through a client-supplied value.
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name relay.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/relay.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/relay.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # Message bodies cap at 65536 bytes; JSON escaping headroom.
+    client_max_body_size 1m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # WebSocket push (/ws): upgrade + long-lived connection.
+        # The relay pings every 30s, so 300s read timeout is ample.
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    # Do not log Authorization headers or request bodies.
+    access_log /var/log/nginx/wakilmesh-relay.access.log combined;
+    error_log  /var/log/nginx/wakilmesh-relay.error.log warn;
+}
+
+server {
+    listen 80;
+    server_name relay.example.com;
+    return 301 https://$host$request_uri;
+}

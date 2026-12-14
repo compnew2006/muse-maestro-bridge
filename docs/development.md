@@ -7,24 +7,27 @@
 ```text
 cmd/maestro/          maestro CLI (init, invite, members, confirm, serve, ...)
 cmd/client/           member client CLI (init, join, serve, hook, send, ...)
+cmd/relay/            self-hosted mailbox relay (serve, seed-invite, revoke, rename)
 internal/protocol/    signed, payload-encrypted envelope; identity; invites
 internal/store/       maestro SQLite store: roster, queue, audit, traces,
                       tasks, reviews, gates, files, projects, limits
 internal/maestro/     maestro service: mailbox routing, lifecycle, drills
 internal/client/      member client: durable queue, wake claim, load caps,
                       quiet hours, announce/heartbeat, peer pinning
-internal/mailbox/     shared mailbox transport client (both roles)
+internal/mailbox/     shared mailbox transport client (both roles) + push Watch
+internal/relay/       relay server: Worker contract + WebSocket push (ADR-0014)
+deploy/               relay systemd unit, nginx example, migration guide
 internal/memory/      RoMem-lite payload shapes and scope rules
 internal/task/        task/review payload shapes and lifecycle rules
 internal/files/       file manifest/chunk shapes, chunking, hash assembly
 internal/update/      signed update manifests, verify, downgrade/rollback
 internal/mcp/         MCP interface for an awake agent (separate module;
                       official Go MCP SDK confined here) + bridge-mcp cmd
-mailbox/              hardened Cloudflare Worker mailbox + node tests +
-                      deploy/rollback guide (deployed over live 2026-12-13)
+mailbox/              hardened Cloudflare Worker mailbox (legacy/rollback) +
+                      node tests + deploy/rollback guide
 prompts/              the two fixed install prompts (canonical copies)
-skill/wakilmesh/    the unified team skill (wakilmesh/1.18.0)
-docs/adr/             architecture decision records 0001-0008
+skill/wakilmesh/    the unified team skill (wakilmesh/1.19.0)
+docs/adr/             architecture decision records 0001-0014
 docs/examples/        ready-to-use example task prompts (software, video,
                       YouTube channels, e-commerce) with sensitivity gates
 sidecar/              DSPy learning sidecar (maestro-only, offline

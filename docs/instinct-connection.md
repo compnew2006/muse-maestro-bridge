@@ -49,7 +49,7 @@ Instinct agent (Ubuntu, persistent files)
   makes that safe (mail is fsynced locally before the relay ack,
   so a stop redelivers instead of losing).
 - The skill (`skill/wakilmesh/SKILL.md`, current
-  `wakilmesh/1.18.0`) is the operating constitution; the
+  `wakilmesh/1.19.0`) is the operating constitution; the
   scheduled wake follows it exactly like a hook wake does.
 
 ## One wake cycle
@@ -85,7 +85,8 @@ review rounds must be planned with that latency in mind.
   30 days after task closure by default, and signed
   `evidence.delete` orders must execute (client store) with the
   agent clearing its own memory/chat/external copies under the
-  skill. That requires skill/client `wakilmesh/1.18.0`; below
+  skill. That requires skill/client `wakilmesh/1.18.0` or newer
+  (current is `wakilmesh/1.19.0`); below
   that, deletion orders stay visibly blocked at the maestro.
 
 ## Stop and resume
@@ -114,7 +115,7 @@ normal on this path; resuming must not create a new identity.
    binary from an untrusted channel.
 2. Keep `.prev` copies of the old skill and binary.
 3. Install the new skill and client binary; set the announced
-   version (`client config --skill wakilmesh/1.18.0`).
+   version (`client config --skill wakilmesh/1.19.0`).
 4. Run one wake cycle; announce/heartbeat and verify the
    maestro sees the new version (`maestro presence`).
 5. Identity, queue, and mailbox token are **not** recreated for

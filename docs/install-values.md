@@ -10,25 +10,28 @@ delivered safely, and how secret it is. The same table is embedded in both
 install prompts and summarized in the skill (section 11).
 
 1. **Mailbox URL `{{MAILBOX_URL}}`** — *Source/generator:* the owner
-   deploys `mailbox/` (the hardened Cloudflare Worker plus its D1
-   database) into the owner's own Cloudflare account; the resulting
-   `https://…workers.dev` (or custom-domain) URL is the value. Verify
-   before any join: `GET {{MAILBOX_URL}}/healthz` must return 200.
+   deploys the relay (`cmd/relay` on the owner's server behind a TLS
+   proxy, ADR-0014 + `deploy/README.md`; the legacy Cloudflare Worker
+   in `mailbox/` speaks the same contract as rollback). The relay's
+   `https://…` URL is the value. Verify before any join:
+   `GET {{MAILBOX_URL}}/healthz` must return 200.
    *Delivery:* owner → maestro prompt → every filled client prompt.
    *Secrecy:* not secret — an address, not a credential; the mailbox still
    requires a per-member token for everything except `healthz`.
 2. **Mailbox invite (one per member, maestro included)** —
    *Source/generator:* the owner generates a fresh random one-time secret
-   per member and seeds **only its SHA-256 hash** in the mailbox D1
+   per member and seeds **only its SHA-256 hash** in the relay
    `invites` table, bound to that member's name with an expiry
-   (`mailbox/schema.sql`: `invite_hash`, `member_id`, `expires_at`,
-   `used_at`). The maestro never generates mailbox invites — this is the
+   (`relay seed-invite -member <name>` prints the secret once and
+   stores only the hash; schema in `mailbox/schema.sql`:
+   `invite_hash`, `member_id`, `expires_at`, `used_at`). The maestro
+   never generates mailbox invites — this is the
    one placeholder the maestro leaves for the owner in each filled client
    prompt. *Delivery:* owner → that member's chat only, inside the filled
    install prompt; redeemed once via a session-only environment variable
    (`MAESTRO_MAILBOX_INVITE` / `CLIENT_MAILBOX_INVITE`); the mailbox
-   consumes it atomically and issues a member token stored hash-only in D1
-   and in a 0600 file on the member account. *Secrecy:* **secret,
+   consumes it atomically and issues a member token stored hash-only in
+   the relay database and in a 0600 file on the member account. *Secrecy:* **secret,
    one-time** — never in the repository, memory, files, or logs; reuse is
    rejected; a suspect/expired invite is replaced by seeding a fresh hash.
 3. **Maestro public identity + fingerprint** — *Source/generator:*
@@ -82,11 +85,11 @@ install prompts and summarized in the skill (section 11).
    maestro prompt → filled client prompts. *Secrecy:* not secret;
    capabilities are declarations, not permissions, and a later role change
    is a sensitive action requiring owner approval before execution.
-8. **Skill version** — *Source/generator:* `wakilmesh/1.18.0` from
+8. **Skill version** — *Source/generator:* `wakilmesh/1.19.0` from
    `skill/wakilmesh/SKILL.md` in the repository at the installed commit,
    unless the owner writes another version. *Delivery:* repository →
    installed skill file on each account; announced by every member at
-   connect. *Secrecy:* not secret; a member below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.18.0`) is
+   connect. *Secrecy:* not secret; a member below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.19.0`) is
    blocked from sensitive work (execution and review) until updated.
 9. **Operating limits / quiet hours / load caps** — *Source/generator:*
    the owner's values, or "default". Maestro quotas are applied with

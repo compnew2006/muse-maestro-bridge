@@ -22,9 +22,11 @@
                  |   relayed through the mailbox
                  v
  +---------------------------------------------------------------+
- | Owner-owned Cloudflare Worker mailbox (transport relay only)  |
+ | Owner-owned mailbox relay (transport only, ADR-0014):        |
+ | self-hosted cmd/relay on the owner's server (SQLite queue,   |
+ | WebSocket push), Cloudflare Worker as legacy/rollback.       |
  | Sees ciphertext + metadata. No inbound address is assumed     |
- | on any member; both sides poll the mailbox.            |
+ | on any member; both sides subscribe for push, poll rarely.   |
  +---------------------------------------------------------------+
 ```
 
@@ -32,14 +34,20 @@
   roster and roles, task lifecycle, review rounds, owner-approval gates,
   file versions, long projects, operating limits, and an append-only,
   hash-chained audit log with an external anchor the owner keeps in chat.
-- **Members as clients.** Each member runs a persistent client that polls
-  the mailbox, writes incoming envelopes to a durable local queue *before*
+- **Members as clients.** Each member runs a persistent client that
+  subscribes to relay push (ADR-0014; rare fallback poll, and the
+  configured poll interval against a legacy relay without push),
+  writes incoming envelopes to a durable local queue *before*
   acknowledging them, deduplicates redelivery, re-announces on reconnect
   so missed mail is re-offered, and refuses new work visibly (never
   silently) when over its load cap or inside quiet hours.
 - **Owner-owned mailbox relay.** Member environments have no documented stable
-  inbound address, so transport goes through a Cloudflare Worker mailbox
-  in the owner's own Cloudflare account (ADR-0005). It is a relay, not a
+  inbound address, so transport goes through an owner-owned mailbox
+  relay (ADR-0005): since ADR-0014 the self-hosted `cmd/relay` on the
+  owner's server (durable SQLite queue, identical HTTP contract,
+  WebSocket push on `GET /ws`), with the Cloudflare Worker mailbox as
+  the legacy/rollback deployment speaking the same contract and
+  tokens. It is a relay, not a
   trust root: envelopes are Ed25519-signed and payload-encrypted to the
   recipient (X25519 + HKDF-SHA256 + AES-256-GCM), so the mailbox sees
   ciphertext and metadata only. Joining the mailbox uses a one-time
@@ -122,7 +130,7 @@
   invite, end-to-end owner intervention).
 
 The unified team skill, `skill/wakilmesh/SKILL.md`
-(`wakilmesh/1.18.0`), is the full operating constitution every member
+(`wakilmesh/1.19.0`), is the full operating constitution every member
 installs: roles, message shapes, task lifecycle and contracts, review,
 sensitivity,
 memory, owner intervention, secret ban, escalation, install/upgrade/

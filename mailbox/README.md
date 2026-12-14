@@ -1,5 +1,11 @@
 # Bridge mailbox — hardened Worker (Task 13)
 
+> **ADR-0014:** the self-hosted relay (`cmd/relay`, deploy guide in
+> `deploy/README.md`) is the primary deployment going forward, with
+> the identical contract plus WebSocket push. This Worker remains
+> the live deployment until the owner migrates, and the rollback
+> path afterwards.
+
 `worker.js` here is the hardened production version of the gate prototype
 (`prototype/mailbox/worker.js` remains the gate reference and rollback
 copy). Exactly the same endpoints and semantics (`GET /healthz`,
