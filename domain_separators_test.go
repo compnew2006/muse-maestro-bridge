@@ -22,8 +22,8 @@ func TestDomainSeparatorsPinned(t *testing.T) {
 	want := []string{
 		"muse-maestro-bridge/audit/v1",
 		"muse-maestro-bridge/envelope/v1",
-		"muse-maestro-bridge/identity-fingerprint/v1",
 		"muse-maestro-bridge/idempotency-envelope-id/v1",
+		"muse-maestro-bridge/identity-fingerprint/v1",
 		"muse-maestro-bridge/invite/v1",
 		"muse-maestro-bridge/mailbox-client/v1",
 		"muse-maestro-bridge/mailbox-forward/v1",
