@@ -313,6 +313,19 @@ type RetentionPolicy struct {
 	Traces     time.Duration
 }
 
+// DefaultRetentionPolicy is the documented default (ADR-0012):
+// keep forever, every class. The owner has set no duration, so
+// nothing is deleted automatically; a manual run needs a one-shot
+// owner approval and a scheduled policy is owner-configured
+// standing approval, audited at service start. Tasks, results,
+// review rounds, approvals, overrides, effects, false-commits,
+// and artifact version records are never retention-deleted at
+// any policy.
+func DefaultRetentionPolicy() RetentionPolicy { return RetentionPolicy{} }
+
+// IsZero reports whether the policy deletes nothing.
+func (p RetentionPolicy) IsZero() bool { return p == RetentionPolicy{} }
+
 // RetentionResult reports what one retention pass removed.
 type RetentionResult struct {
 	QueueDeleted   int
@@ -330,8 +343,10 @@ type RetentionResult struct {
 // the CLI uses that path. Tasks, owner approvals, and override
 // events are never retention-deleted.
 //
-// It deletes only expired records: acked queue mail,
-// dedup keys, dead invites, and the audit prefix older than the
+// It deletes only expired records: acked queue mail (never mail
+// tied to a non-terminal task, never the accepted result
+// envelope — ADR-0012), dedup keys, dead invites, and the audit
+// prefix older than the
 // audit cutoff. Audit deletion removes a contiguous prefix only,
 // records a checkpoint (seq+hash of the last deleted entry) so the
 // surviving chain still verifies and an external anchor at the
@@ -363,8 +378,19 @@ func applyRetentionTx(tx *sql.Tx, policy RetentionPolicy, actor string, now time
 		}
 		var err error
 		if policy.AckedQueue > 0 {
+			// Evidence guard (ADR-0012): acked mail tied to a task
+			// that is not purgeable-terminal is the working record
+			// (the result under review lives only in its envelope),
+			// and the accepted result envelope is the evidence of
+			// record — retention never deletes either. The accepted
+			// envelope leaves only through owner-approved evidence
+			// purge.
 			result.QueueDeleted, err = deleteCount(
-				`DELETE FROM queue WHERE acked_at IS NOT NULL AND acked_at < ?`,
+				`DELETE FROM queue WHERE acked_at IS NOT NULL AND acked_at < ?
+				 AND NOT EXISTS (
+				   SELECT 1 FROM tasks t WHERE t.task_id = queue.task_id
+				     AND (t.state NOT IN ('accepted', 'cancelled', 'outcome_resolved')
+				          OR queue.envelope_id = t.accepted_result_envelope_id))`,
 				nanos(now.Add(-policy.AckedQueue)))
 			if err != nil {
 				return err

@@ -831,7 +831,7 @@ func proposeEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, p task.EffectPro
 		map[string]any{
 			"effect_id": id, "effect_type": string(p.EffectType),
 			"decision": string(decision), "code": string(code),
-			"rule": rule, "target": p.Target, "approval_id": approvalID,
+			"rule": rule, "approval_id": approvalID,
 		}, now); err != nil {
 		return EffectOutcome{}, err
 	}

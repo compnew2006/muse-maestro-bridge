@@ -1344,6 +1344,22 @@ func (s *Service) pruneBackups() error {
 func (s *Service) Run(ctx context.Context) error {
 	s.cfg.Logger.Info("maestro service starting", "member", s.cfg.Name,
 		"mailbox", s.mailbox != nil)
+	// A scheduled retention policy is standing owner approval to
+	// delete (ADR-0012); record it in the audit log at startup so
+	// it is never a silent operator flag. The default policy is
+	// keep-forever and records nothing.
+	if !s.cfg.Retention.IsZero() {
+		if _, err := s.store.AppendAudit("maestro", "retention.policy_active", "store",
+			map[string]any{
+				"acked_queue_seconds": int64(s.cfg.Retention.AckedQueue / time.Second),
+				"dedup_seconds":       int64(s.cfg.Retention.Dedup / time.Second),
+				"invites_seconds":     int64(s.cfg.Retention.Invites / time.Second),
+				"audit_seconds":       int64(s.cfg.Retention.Audit / time.Second),
+				"traces_seconds":      int64(s.cfg.Retention.Traces / time.Second),
+			}, s.now()); err != nil {
+			s.cfg.Logger.Warn("audit retention policy", "error", err)
+		}
+	}
 	poll := time.NewTicker(s.cfg.PollInterval)
 	defer poll.Stop()
 	alerts := time.NewTicker(s.cfg.AlertInterval)

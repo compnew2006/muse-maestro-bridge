@@ -37,6 +37,24 @@
   secrets), with an external anchor (chain head) the owner keeps in chat
   so a full-chain rewrite is detectable. Backups are restore-tested;
   restore verifies hash, integrity, chain, anchor, and counts.
+- **Evidence access, retention, purge, export (ADR-0012):** the owner
+  and maestro see the whole record; the executor its own brief, result,
+  and repair findings; a seated reviewer that round's result, contract,
+  and criteria sealed to them alone; other members none of it (MCP
+  `team_status` is identity-scoped metadata with no evidence content,
+  and there is no MCP evidence tool). Artifact fetch (`file.request`)
+  is access-checked to the submitter, creator, and task participants;
+  wider distribution is an explicit, recorded `maestro file-send`.
+  Default retention is keep-forever for every class; deletion is a
+  manual run under one-shot owner approval or an owner-configured
+  scheduled policy (audited at service start), unacknowledged mail is
+  never deleted, and retention never deletes mail tied to a
+  non-terminal task or the accepted result envelope. One terminal
+  task's evidence content is removed only by owner-approved
+  `evidence-purge` (hashes, metadata, decisions, and the audit chain
+  remain); `evidence-export` is the owner's audited 0600 bundle.
+  Member-side copies are outside the maestro's reach: deleting them on
+  an owner order is a skill obligation, not a technical guarantee.
 - **Contract verification gate (ADR-0008):** a result enters review
   only if it echoes its contract's context handle and carries
   well-formed evidence of every required kind (a `file_checksum`

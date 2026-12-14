@@ -11,26 +11,26 @@ description: >
   for any message arriving over the bridge (wake hook or client queue),
   when assigning/executing/reviewing a team task, asking another member a
   memory question, or installing/upgrading/rolling back/revoking a member.
-  Skill version: wakilmesh/1.16.0
-version: wakilmesh/1.16.0
+  Skill version: wakilmesh/1.17.0
+version: wakilmesh/1.17.0
 ---
 
 # WakilMesh Skill — Operating Constitution
 
 This skill is installed at every team member at the same version. Its
-current version is **`wakilmesh/1.16.0`**, the value you announce in
+current version is **`wakilmesh/1.17.0`**, the value you announce in
 `member.announce` and `heartbeat` (the `skill_version` field) at every
 connection. (Renamed from Muse–Muse Bridge on 2026-12-14, owner
 order, because the mesh works with any assistant that has an
 execution environment. During the transition the maestro also
 accepts the legacy `muse-bridge/1.10.0` announcement at the same
-sensitive floor; announce `wakilmesh/1.16.0` once you run this
+sensitive floor; announce `wakilmesh/1.17.0` once you run this
 skill. Local state stays at `~/.muse-bridge/` and the mailbox
 keeps its address — deliberate compatibility decisions so live
 members are never broken by the rename; do not move or rename
 them.) If this file's version at your account differs from the
 announced version, correct the announcement before any new work
-(`client config --skill wakilmesh/1.16.0` on the client).
+(`client config --skill wakilmesh/1.17.0` on the client).
 
 Binding sources for this skill: the design document
 `docs/superpowers/specs/2026-12-12-muse-bridge-design.md` (historical
@@ -576,9 +576,9 @@ list); the task is recorded at the gate, the owner is alerted at once, and
 you do not execute until the recorded approval reaches you. The owner's
 approval and refusal are recorded with their reasons; refusal cancels the
 task. A relayed claim does not authorize sensitive work (section 8). Role
-changes, member invites, and manual retention deletion are gates of the
-same pattern: a pending request, owner approval, one execution of exactly
-the approved action.
+changes, member invites, manual retention deletion, and evidence purge
+(section 11) are gates of the same pattern: a pending request, owner
+approval, one execution of exactly the approved action.
 
 ## 7. Memory — RoMem-lite
 
@@ -759,9 +759,9 @@ only; there is no web dashboard.
     declaration); copied into the filled client prompt and declared at
     `client init`. Not secret; capabilities are declarations, not
     permissions.
-  - *Skill version:* `wakilmesh/1.16.0` from the repository at the
+  - *Skill version:* `wakilmesh/1.17.0` from the repository at the
     installed commit unless the owner writes another; announced at every
-    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.16.0`) means no sensitive work.
+    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.17.0`) means no sensitive work.
   - *Limits / quiet hours / load caps:* the owner's values or "default";
     maestro quotas applied with `maestro limits --set …`, member quiet
     hours/caps at `client init`. Not secret; refusals are visible and
@@ -783,7 +783,7 @@ only; there is no web dashboard.
 - **Stale skill version:** announced at every connection; below the
   sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0`
   counts during the rename transition; current is
-  `wakilmesh/1.16.0`), the maestro bars you from sensitive work, execution
+  `wakilmesh/1.17.0`), the maestro bars you from sensitive work, execution
   and review (enforced in its registry, with a `stale_skill` alert), until
   you update and re-announce, and you refuse sensitive work on a stale
   version even if assigned. Ordinary work continues.
@@ -830,8 +830,33 @@ only; there is no web dashboard.
   through a fresh owner install prompt.
 - The audit log at the maestro is append-only with a hash chain and an
   external anchor in the owner's chat; no secrets, invites, or private keys
-  are ever in it. Retention and deletion are an owner decision; until
-  decided, no automatic deletion.
+  are ever in it.
+- **Evidence access, retention, purge, export (ADR-0012, owner order
+  2026-12-14).** Who sees what: the owner and the maestro see the whole
+  record; the executor sees its own brief, result, and repair findings; a
+  seated reviewer sees that round's result, contract, and criteria sealed
+  to them alone and no other seat's verdict; every other member sees none
+  of it (MCP `team_status` is metadata scoped by identity and carries no
+  evidence content; there is no MCP evidence read/export/purge tool). The
+  relay sees ciphertext and metadata only. Default retention is
+  **keep forever** for every class: deletion is a manual run under a
+  one-shot owner approval or an owner-configured scheduled policy
+  (audited at service start), unacknowledged mail is never deleted, and
+  retention never deletes mail tied to a non-terminal task or the
+  accepted result envelope of record. One terminal task's evidence
+  content (accepted/cancelled/outcome_resolved) is deleted only by
+  owner-approved `maestro evidence-purge`, bound to the exact scope the
+  owner was shown: acked envelopes, artifact bytes and chunks, brief
+  text (including the project-step copy), and free-text log detail go;
+  hashes, metadata, decisions, and the audit chain — including the purge
+  entry with its envelope digest, and any free text quoted inside
+  historical audit details until audit retention — remain. `maestro evidence-export` is the owner's
+  audited 0600 bundle of one task, taken before a purge to keep the
+  content outside the maestro. What the bridge cannot do: reach into
+  your account. Your client queue, downloaded files, and memory copies
+  of evidence are yours to delete on an owner deletion order, and to
+  report deleted — a skill obligation, not a technical guarantee. Never
+  forward evidence beyond its scope or paste it into memory or chat.
 
 ## 12. Files and artifacts
 
@@ -853,6 +878,13 @@ decision:
   to a request). File bytes directly between two members are refused
   visibly and not relayed: outside the registry there are no versions, no
   conflicts, and no canonical copy.
+- **Fetch is access-checked (ADR-0012):** `file.request` distributes a
+  version only to its submitter, the artifact's creator, or a participant
+  of the task it was submitted under (assignee, past assignee, seated
+  reviewer). Anyone else is refused visibly and the refusal is audited;
+  wider distribution is an explicit `maestro file-send`, the recorded
+  access decision — never fetch another task's evidence on your own
+  initiative, and treat a refusal as final unless the maestro sends it.
 - **Versions and canonicity:** the maestro allocates the version number
   and notifies you (`artifact_allocated`) before you send chunks. Every
   version stays in the registry with its hash, deliverer, and base
@@ -1010,13 +1042,18 @@ memory question, executing and honestly reporting a direct owner
 intervention (the bridge records the reporter and does not prove the owner
 spoke), an owner decision recorded from the maestro's local interface (a
 trusted operator surface), honest classification and review, not widening
-one's own permissions, and reporting readiness and blockers at install.
+one's own permissions, reporting readiness and blockers at install, and
+evidence hygiene on your own account (not forwarding evidence beyond its
+scope, deleting your local copies on an owner deletion order — purge at
+the maestro cannot reach them).
 What the bridge does enforce technically: the gate on named actions, the
 direction and limits of a relayed intervention, lowering by the owner
 alone, pausing conflicting work in the registry, and the contract
 verification gate (handle + required-evidence presence/shape before a
 result may enter review, ADR-0008) — not the truth of the evidence
-claimed, which stays with the reviewers. Never present a skill
+claimed, which stays with the reviewers — and the evidence rules of
+ADR-0012 (sealed pairwise delivery, participant-only artifact fetch,
+retention guards, owner-gated purge, audited owner export). Never present a skill
 obligation in a report as a system guarantee; say "skill obligation"
 explicitly where needed.
 

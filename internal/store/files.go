@@ -29,6 +29,11 @@ const (
 // version yet: complete is not canonical.
 var ErrNoCanonicalVersion = errors.New("store: artifact has no canonical (accepted) version")
 
+// ErrArtifactContentPurged reports a version whose content was
+// removed by an owner-approved evidence purge (ADR-0012). The
+// version record, size, and SHA-256 remain; the bytes do not.
+var ErrArtifactContentPurged = errors.New("store: artifact content was purged by owner-approved evidence purge; hash and metadata remain")
+
 func boolInt(b bool) int {
 	if b {
 		return 1
@@ -466,7 +471,7 @@ func (s *Store) ListArtifacts() ([]Artifact, error) {
 func (s *Store) ArtifactVersionContent(artifactID string, version int) (ArtifactVersion, []byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	row := s.db.QueryRow(`SELECT `+artifactVersionColumns+`, content
+	row := s.db.QueryRow(`SELECT `+artifactVersionColumns+`, content, content IS NULL
 		FROM artifact_versions WHERE artifact_id = ? AND version = ?`, artifactID, version)
 	var v ArtifactVersion
 	var mode string
@@ -474,9 +479,10 @@ func (s *Store) ArtifactVersionContent(artifactID string, version int) (Artifact
 	var created int64
 	var completed sql.NullInt64
 	var content []byte
+	var contentNull int
 	err := row.Scan(&v.ArtifactID, &v.Version, &v.BaseVersion, &mode, &v.Size, &v.SHA256,
 		&v.ChunkCount, &v.State, &conflict, &v.SubmittedBy, &v.TaskID, &v.Reference,
-		&created, &completed, &v.DecidedBy, &v.DecisionReason, &content)
+		&created, &completed, &v.DecidedBy, &v.DecisionReason, &content, &contentNull)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ArtifactVersion{}, nil, fmt.Errorf("store: unknown artifact version %s v%d", artifactID, version)
 	}
@@ -491,6 +497,9 @@ func (s *Store) ArtifactVersionContent(artifactID string, version int) (Artifact
 		return v, nil, fmt.Errorf("store: artifact %s v%d is %s, not fetchable", artifactID, version, v.State)
 	}
 	if v.Mode == files.ModeTransfer {
+		if contentNull != 0 {
+			return v, nil, fmt.Errorf("%w: %s v%d", ErrArtifactContentPurged, artifactID, version)
+		}
 		if files.HashBytes(content) != v.SHA256 || int64(len(content)) != v.Size {
 			return v, nil, fmt.Errorf("store: artifact %s v%d content fails its recorded hash", artifactID, version)
 		}
