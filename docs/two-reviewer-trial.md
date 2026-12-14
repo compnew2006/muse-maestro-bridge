@@ -35,7 +35,10 @@ Run it:
 go test ./internal/maestro/ -run TestTrialTwoReviewersRepairInterruptRecover -v -count=1
 ```
 
-Honest limit: this is a local protocol proof with local
+The interruption is a clean store close inside one process;
+the mailbox server, tokens, and clock keep running. It is not a
+process kill or a mailbox outage — the live rerun below covers
+those. Honest limit: this is a local protocol proof with local
 identities. It does not prove two real accounts on separate
 platforms, their wake cadence, or a supported connection inside
 any third-party assistant. That live proof is still owed.
@@ -62,7 +65,9 @@ change):
 5. Both accept; task closes accepted exactly once; owner summary
    arrives; `maestro audit-verify` passes.
 6. Repeat the reject path on a throwaway task: both reject, task
-   closes rejected, findings visible to the executor only.
+   closes rejected, findings visible to the executor only
+   (verify by asking each party what it received and comparing
+   against the maestro record).
 
 Success criteria: every step above observed with timestamps, no
 manual message relaying by the owner, and the audit chain intact.

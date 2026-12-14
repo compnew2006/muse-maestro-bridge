@@ -88,10 +88,11 @@ func TestTrialTwoReviewersRepairInterruptRecover(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if created.State == store.TaskAwaitingOwnerApproval {
-			if _, _, err := svc.DecideOwnerApproval(ctx, created.OwnerApprovalID, true, "trial"); err != nil {
-				t.Fatal(err)
-			}
+		if created.State != store.TaskAwaitingOwnerApproval {
+			t.Fatalf("sensitive task bypassed owner gate: %+v", created)
+		}
+		if _, _, err := svc.DecideOwnerApproval(ctx, created.OwnerApprovalID, true, "trial"); err != nil {
+			t.Fatal(err)
 		}
 		now = now.Add(time.Minute)
 		submit(svc, "worker-a", "env-acc-"+id, protocol.MessageTaskAccept, id,
@@ -108,6 +109,31 @@ func TestTrialTwoReviewersRepairInterruptRecover(t *testing.T) {
 	for _, member := range []string{"reviewer-a", "reviewer-b"} {
 		if got := mailbox.inboxCount(member); got != 1 {
 			t.Fatalf("%s inbox=%d want 1 review request", member, got)
+		}
+		// Content-level independence: open the sealed request as its
+		// reviewer; it must not name the other reviewer or any verdict.
+		mailbox.mu.Lock()
+		var body string
+		for _, mid := range mailbox.order {
+			if m := mailbox.messages[mid]; m.Recipient == member && !m.Acked {
+				body = m.Body
+			}
+		}
+		mailbox.mu.Unlock()
+		env, err := protocol.Decode([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := env.OpenPayload(ids[member])
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := "reviewer-b"
+		if member == "reviewer-b" {
+			other = "reviewer-a"
+		}
+		if strings.Contains(string(payload), other) || strings.Contains(string(payload), "verdict") {
+			t.Fatalf("request to %s leaks the other reviewer: %s", member, payload)
 		}
 	}
 	now = now.Add(time.Hour)
@@ -128,6 +154,9 @@ func TestTrialTwoReviewersRepairInterruptRecover(t *testing.T) {
 	got, _, _ = st.GetTask("trial-accept")
 	if got.State != store.TaskRepair || got.RepairRounds != 1 {
 		t.Fatalf("after round 1 = %+v, want repair round 1", got)
+	}
+	if mailbox.inboxCount("worker-a") == 0 {
+		t.Fatal("executor was not told to repair")
 	}
 
 	// Round 2 resubmission, then the maestro dies mid-review after
@@ -151,6 +180,27 @@ func TestTrialTwoReviewersRepairInterruptRecover(t *testing.T) {
 	if got.State != store.TaskAwaitingReview {
 		t.Fatalf("after restart = %+v, want awaiting_review (verdict kept)", got)
 	}
+	// The recorded verdict itself must survive, not just the state:
+	// reviewer-a's round-2 seat carries env-v2a before any redelivery.
+	rounds, err := st2.ReviewRounds("trial-accept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := false
+	for _, rd := range rounds {
+		if rd.Round.Round != 2 {
+			continue
+		}
+		for _, seat := range rd.Assignments {
+			if seat.Reviewer == "reviewer-a" && seat.Verdict == task.VerdictAccept &&
+				seat.VerdictEnvelopeID == "env-v2a" {
+				kept = true
+			}
+		}
+	}
+	if !kept {
+		t.Fatalf("reviewer-a round-2 verdict lost across restart: %+v", rounds)
+	}
 	// Byte-identical redelivery of the same sealed verdict.
 	if _, err := svc2.Submit(ctx, verdictA); err != nil {
 		t.Fatal(err)
@@ -160,11 +210,23 @@ func TestTrialTwoReviewersRepairInterruptRecover(t *testing.T) {
 		t.Fatalf("duplicate verdict closed the task: %+v", got)
 	}
 	now = now.Add(time.Hour)
-	submit(svc2, "reviewer-b", "env-v2b", protocol.MessageReviewVerdict, "trial-accept",
-		`{"verdict":"accept","reason":"independent ok","findings":[],"result_ref":"env-result-2","round":2}`)
+	verdictB := sealedEnv(t, ids["reviewer-b"], ids["maestro"].Public(), "env-v2b",
+		protocol.MessageReviewVerdict, "trial-accept",
+		[]byte(`{"verdict":"accept","reason":"independent ok","findings":[],"result_ref":"env-result-2","round":2}`), now)
+	if _, err := svc2.Submit(ctx, verdictB); err != nil {
+		t.Fatal(err)
+	}
 	got, _, _ = st2.GetTask("trial-accept")
 	if got.State != store.TaskAccepted || got.AcceptedResultEnvelopeID != "env-result-2" {
 		t.Fatalf("final = %+v, want accepted env-result-2", got)
+	}
+	// Exactly once: redelivering the closing verdict changes nothing.
+	if _, err := svc2.Submit(ctx, verdictB); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ = st2.GetTask("trial-accept")
+	if got.State != store.TaskAccepted || got.AcceptedResultEnvelopeID != "env-result-2" {
+		t.Fatalf("after duplicate close = %+v", got)
 	}
 
 	// Reject-and-close: both reviewers reject a second task.
@@ -178,10 +240,17 @@ func TestTrialTwoReviewersRepairInterruptRecover(t *testing.T) {
 	if got.State != store.TaskRejected {
 		t.Fatalf("reject task = %+v, want rejected", got)
 	}
+	// Terminal: a late accept does not reopen a rejected task.
+	now = now.Add(time.Hour)
+	late := sealedEnv(t, ids["reviewer-a"], ids["maestro"].Public(), "env-late",
+		protocol.MessageReviewVerdict, "trial-reject",
+		[]byte(`{"verdict":"accept","reason":"changed my mind","findings":[],"result_ref":"env-result-trial-reject","round":1}`), now)
+	_, _ = svc2.Submit(ctx, late)
+	got, _, _ = st2.GetTask("trial-reject")
+	if got.State != store.TaskRejected {
+		t.Fatalf("late verdict reopened rejected task: %+v", got)
+	}
 	if err := st2.VerifyAudit(); err != nil {
 		t.Fatalf("audit chain broken across trial: %v", err)
-	}
-	if !strings.Contains(string(got.State), "reject") {
-		t.Fatalf("unexpected final state %s", got.State)
 	}
 }
