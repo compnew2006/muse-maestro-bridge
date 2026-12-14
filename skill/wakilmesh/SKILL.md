@@ -671,8 +671,10 @@ only; there is no web dashboard.
   installed, and every update is announced to the owner before or at
   applying it. The maestro signs with `maestro update-sign`, with a 0600
   key outside the repository that never travels over the bridge.
-- **Stale skill version:** announced at every connection; below
-  `wakilmesh/1.11.0`, the maestro bars you from sensitive work, execution
+- **Stale skill version:** announced at every connection; below the
+  sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0`
+  counts during the rename transition; current is
+  `wakilmesh/1.11.0`), the maestro bars you from sensitive work, execution
   and review (enforced in its registry, with a `stale_skill` alert), until
   you update and re-announce, and you refuse sensitive work on a stale
   version even if assigned. Ordinary work continues.
