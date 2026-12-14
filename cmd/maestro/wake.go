@@ -74,15 +74,12 @@ func (c *cliEnv) cmdInbox(args []string) error {
 	if err != nil {
 		return err
 	}
-	items, err := st.PendingFor(identity.Member(), *limit)
+	items, err := st.LocalPendingFor(identity.Member(), *limit)
 	if err != nil {
 		return err
 	}
 	shown := 0
 	for _, item := range items {
-		if item.Status != "local" {
-			continue
-		}
 		payload, err := item.Envelope.OpenPayload(identity)
 		entry := map[string]any{
 			"seq": item.Seq, "envelope_id": item.Envelope.ID,
@@ -124,6 +121,9 @@ func (c *cliEnv) cmdInboxAck(args []string) error {
 	if *seq == 0 && !*all {
 		return fmt.Errorf("--seq or --all is required")
 	}
+	if *seq != 0 && *all {
+		return fmt.Errorf("--seq and --all are mutually exclusive")
+	}
 	st, err := c.openStore(*dbPath)
 	if err != nil {
 		return err
@@ -133,26 +133,33 @@ func (c *cliEnv) cmdInboxAck(args []string) error {
 	if err != nil {
 		return err
 	}
-	items, err := st.PendingFor(identity.Member(), 1000)
-	if err != nil {
-		return err
-	}
-	var ids []string
-	for _, item := range items {
-		if item.Status != "local" {
-			continue
+	total := 0
+	for {
+		items, err := st.LocalPendingFor(identity.Member(), 1000)
+		if err != nil {
+			return err
 		}
-		if *all || item.Seq == *seq {
-			ids = append(ids, item.Envelope.ID)
+		var ids []string
+		for _, item := range items {
+			if *all || item.Seq == *seq {
+				ids = append(ids, item.Envelope.ID)
+			}
+		}
+		if len(ids) == 0 {
+			break
+		}
+		n, err := st.AckQueue(identity.Member(), ids, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		total += n
+		if !*all {
+			break
 		}
 	}
-	if len(ids) == 0 {
+	if total == 0 {
 		return fmt.Errorf("no unread local mail matching seq %d", *seq)
 	}
-	n, err := st.AckQueue(identity.Member(), ids, time.Now().UTC())
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(c.stdout, "acked %d\n", n)
+	fmt.Fprintf(c.stdout, "acked %d\n", total)
 	return nil
 }

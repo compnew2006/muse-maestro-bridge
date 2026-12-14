@@ -41,15 +41,16 @@ func (s *Store) ClaimWakeItems(now time.Time, renotify time.Duration) ([]WakeIte
 	}
 	var items []WakeItem
 	err := s.withTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS wake_claims (
-			key TEXT PRIMARY KEY, claimed_at INTEGER NOT NULL)`); err != nil {
+		// Prune stale claims so the table cannot grow forever.
+		if _, err := tx.Exec(`DELETE FROM wake_claims WHERE claimed_at < ?`,
+			nanos(now.Add(-7*24*time.Hour))); err != nil {
 			return err
 		}
 		var candidates []WakeItem
 		rows, err := tx.Query(
 			`SELECT seq, from_member, type, task_id, enqueued_at FROM queue
 			 WHERE to_member = 'maestro' AND status = ? AND acked_at IS NULL
-			 ORDER BY seq`, QueueLocal)
+			 ORDER BY seq LIMIT 50`, QueueLocal)
 		if err != nil {
 			return err
 		}
@@ -65,18 +66,23 @@ func (s *Store) ClaimWakeItems(now time.Time, renotify time.Duration) ([]WakeIte
 				From: from, Type: typ, TaskID: taskID, At: fromNanos(at),
 			})
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		if err := rows.Close(); err != nil {
 			return err
 		}
 		rows, err = tx.Query(
 			`SELECT id, kind, member, detail, created_at FROM alerts
-			 WHERE acknowledged_at IS NULL ORDER BY id`)
+			 WHERE acknowledged_at IS NULL ORDER BY id LIMIT 50`)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var id, at int64
 			var kind, member, detail string
+			_ = detail
 			if err := rows.Scan(&id, &kind, &member, &detail, &at); err != nil {
 				rows.Close()
 				return err
@@ -86,15 +92,19 @@ func (s *Store) ClaimWakeItems(now time.Time, renotify time.Duration) ([]WakeIte
 			}
 			candidates = append(candidates, WakeItem{
 				Key: fmt.Sprintf("alert:%d", id), Kind: "alert",
-				From: member, Type: kind, Detail: detail, At: fromNanos(at),
+				From: member, Type: kind, At: fromNanos(at), // detail stays in alerts, not wake JSON
 			})
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
 		}
 		if err := rows.Close(); err != nil {
 			return err
 		}
 		rows, err = tx.Query(
 			`SELECT task_id, state, assignee, updated_at FROM tasks
-			 WHERE state IN (?, ?) ORDER BY updated_at`,
+			 WHERE state IN (?, ?) ORDER BY updated_at LIMIT 50`,
 			TaskStuck, TaskAwaitingReview)
 		if err != nil {
 			return err
@@ -112,8 +122,15 @@ func (s *Store) ClaimWakeItems(now time.Time, renotify time.Duration) ([]WakeIte
 				TaskID: taskID, At: fromNanos(at),
 			})
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		if err := rows.Close(); err != nil {
 			return err
+		}
+		if len(candidates) > 50 {
+			candidates = candidates[:50]
 		}
 		cutoff := nanos(now.Add(-renotify))
 		for _, item := range candidates {

@@ -581,6 +581,19 @@ func (s *Store) PendingFor(member string, limit int) ([]QueueItem, error) {
 		member, limit)
 }
 
+// LocalPendingFor returns the member's unacknowledged local mail
+// only, filtered in SQL so other statuses never consume the window.
+func (s *Store) LocalPendingFor(member string, limit int) ([]QueueItem, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	return s.queueQuery(
+		`SELECT `+queueColumns+` FROM queue
+		 WHERE to_member = ? AND status = ? AND acked_at IS NULL
+		 ORDER BY seq LIMIT ?`,
+		member, QueueLocal, limit)
+}
+
 // RedeliverableFor returns the member's unacknowledged mail that
 // reconnect redelivery must offer again: queued or already
 // forwarded items only. Local mail never relays and failed mail is

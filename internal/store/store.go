@@ -200,6 +200,8 @@ func (s *Store) migrate() error {
 		`CREATE TRIGGER IF NOT EXISTS checkpoint_no_delete
 			BEFORE DELETE ON audit_checkpoints
 			BEGIN SELECT RAISE(ABORT, 'audit checkpoints are append-only'); END`,
+		`CREATE TABLE IF NOT EXISTS wake_claims (
+			key TEXT PRIMARY KEY, claimed_at INTEGER NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS alerts (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			kind TEXT NOT NULL,

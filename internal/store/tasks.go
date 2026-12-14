@@ -820,6 +820,18 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 	implicitAccept := found && env.From == t.Assignee &&
 		(t.State == TaskAssigned ||
 			(t.State == TaskStuck && t.StuckFrom == TaskAssigned))
+	implicitApplied := false
+	if implicitAccept && refusalCode == "" {
+		// One occupying task per member is a record invariant, not
+		// waived by implicit accept: a member already running other
+		// work gets a recorded member_busy refusal, exactly as an
+		// explicit accept would.
+		if _, busy, err := occupyingTaskForTx(tx, env.From, t.ID); err != nil {
+			return outcome, err
+		} else if busy {
+			refusalCode = "member_busy"
+		}
+	}
 	if found && refusalCode == "" && env.From == t.Assignee &&
 		(t.State == TaskRunning || t.State == TaskRepair ||
 			t.State == TaskOutcomeUnknown || implicitAccept ||
@@ -855,7 +867,9 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 					if t.AcceptedAt == nil {
 						acceptedAt := now.UTC()
 						t.AcceptedAt = &acceptedAt
+						t.LastProgressAt = &acceptedAt
 					}
+					implicitApplied = true
 				} else if t.State == TaskStuck {
 					t.State = t.StuckFrom
 					t.StuckAt = nil
@@ -882,9 +896,13 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 			t.StuckAt = nil
 			t.StuckReason = ""
 			t.StuckFrom = ""
+			if implicitAccept {
+				implicitApplied = true
+			}
 			if t.AcceptedAt == nil {
 				acceptedAt := now.UTC()
 				t.AcceptedAt = &acceptedAt
+				t.LastProgressAt = &acceptedAt
 			}
 		case env.From == t.Assignee && t.State == TaskOutcomeUnknown:
 			// The result itself is evidence the attempt happened:
@@ -957,7 +975,7 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 			"reason": refusalCode, "code": string(outcome.ErrorCode),
 			"detail": outcome.ErrorDetail, "false_commit": returned && !honest,
 			"honest_error":   honest,
-			"context_handle": outcome.ContextHandle, "implicit_accept": implicitAccept,
+			"context_handle": outcome.ContextHandle, "implicit_accept": implicitApplied,
 			"state": string(t.State), "assignee": t.Assignee}, now)
 	return outcome, err
 }

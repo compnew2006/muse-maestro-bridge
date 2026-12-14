@@ -40,7 +40,9 @@ Two capture defects, both proven live:
   passes the same contract gate (insufficient evidence returns it
   unverified and the task is `running`, not stuck), and still
   needs review. Owner/sensitivity gates precede it unchanged; a
-  non-assignee's result is still rejected. Explicit `task.accept`
+  non-assignee's result is still rejected. One-occupying-task is not waived: a member already running
+  other work gets a recorded `member_busy` refusal, exactly as an
+  explicit accept would. Explicit `task.accept`
   remains the preferred path — it confirms the member may start —
   but a missing accept no longer destroys finished work.
 

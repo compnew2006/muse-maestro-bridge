@@ -540,3 +540,20 @@ func TestTaskResultBeforeAcceptImplicitAccept(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Implicit accept does not waive one-occupying-task: a member
+// already running other work gets a recorded member_busy refusal.
+func TestTaskImplicitAcceptMemberBusyRefused(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	createNamed(t, st, "task-1", "worker-a", task.SideEffectRepeatable)
+	if _, err := st.RecordAccept("task-1", "worker-a", true, "", "env-a1", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	createNamed(t, st, "task-2", "worker-a", task.SideEffectRepeatable)
+	res, err := st.RecordResult("task-2", "worker-a", "env-r0", t0.Add(2*time.Minute))
+	if err != nil || res.Disposition != ResultRejected || res.Refusal != "member_busy" ||
+		res.Task.State != TaskAssigned {
+		t.Fatalf("busy implicit = %+v err=%v", res, err)
+	}
+}
