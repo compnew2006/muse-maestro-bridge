@@ -87,6 +87,13 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 		return store.Task{}, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
 	}
 	params.Assign.Contract = &contract
+	if contract.HasSensitiveEffect() {
+		// A contract declaring a sensitive effect parks at the
+		// owner gate like a listed sensitive action (ADR-0009),
+		// whatever sensitivity the caller declared.
+		params.Assign.Sensitivity = task.SensitivitySensitive
+		params.Assign.OwnerApproval = task.OwnerApprovalPending
+	}
 	payload, err := json.Marshal(params.Assign)
 	if err != nil {
 		return store.Task{}, err
@@ -175,18 +182,24 @@ func (s *Service) AssignTask(ctx context.Context, params AssignTaskParams) (stor
 // sameAssignPayload reports whether a stored assign payload and a
 // retry's payload are the same brief. A legacy stored payload
 // without a contract matches the retry that only adds the
-// deterministic default contract (ADR-0008): upgrading the
-// maestro must not turn an idempotent retry into a conflict.
+// deterministic default contract (ADR-0008), and a stored
+// contract from before allowed_effects existed matches the retry
+// that only fills in the default effects (ADR-0009): upgrading
+// the maestro must not turn an idempotent retry into a conflict.
+// ParseAssign already normalizes the stored contract (filling
+// default effects), so re-marshalling it is the comparison form.
 func sameAssignPayload(stored, retry []byte, taskID string) bool {
 	if bytes.Equal(stored, retry) {
 		return true
 	}
 	assign, err := task.ParseAssign(stored)
-	if err != nil || assign.Contract != nil {
+	if err != nil {
 		return false
 	}
-	contract := task.DefaultContract(taskID)
-	assign.Contract = &contract
+	if assign.Contract == nil {
+		contract := task.DefaultContract(taskID)
+		assign.Contract = &contract
+	}
 	filled, err := json.Marshal(assign)
 	return err == nil && bytes.Equal(filled, retry)
 }

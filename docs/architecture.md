@@ -122,7 +122,7 @@
   invite, end-to-end owner intervention).
 
 The unified team skill, `skill/wakilmesh/SKILL.md`
-(`wakilmesh/1.11.0`), is the full operating constitution every member
+(`wakilmesh/1.12.0`), is the full operating constitution every member
 installs: roles, message shapes, task lifecycle and contracts, review,
 sensitivity,
 memory, owner intervention, secret ban, escalation, install/upgrade/

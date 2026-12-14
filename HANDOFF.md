@@ -12,7 +12,23 @@
   choice at approval time. Phases 3–6 (per-effect approval/freeze,
   gate linkage, attack suite, README results) are **not** approved
   yet and need a later order. Honesty limit stands: the monitor
-  judges effects proposed through the bridge only.
+  judges effects proposed through the bridge only. Phase 0 merged
+  as PR #33 (ADR-0009). Phase 1: contract `allowed_effects` with
+  the closed vocabulary, `read_only`+`internal_write` default,
+  legacy contracts filling the default at normalization, and a
+  declared sensitive effect forcing sensitive classification
+  (owner gate + skill floor, like a listed sensitive action);
+  MCP `send_task` and CLI `--allowed-effects` accept it. Rollout
+  note: assign payloads now carry `allowed_effects`, and strict
+  parsing means pre-phase-1 member binaries reject the field —
+  maestro first, then member binaries, as with ADR-0008. Skill
+  bumped to `wakilmesh/1.12.0` so updated members are
+  distinguishable; the sensitive floor stays `wakilmesh/1.10.0`
+  (raising it would bar ordinary sensitive work for 1.10/1.11
+  members), so declaring sensitive effects waits until member
+  binaries are upgraded — an older binary fails closed at parse,
+  never silently trusted. Lowering sensitivity is refused for
+  sensitive-effect tasks, like listed actions.
 
 - **Renamed to WakilMesh (2026-12-14, owner order 11:18 Cairo):**
   the project works with any assistant that has an execution

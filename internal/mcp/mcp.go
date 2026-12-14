@@ -67,6 +67,7 @@ type SendTaskInput struct {
 	TimeBudgetSeconds int      `json:"time_budget_seconds,omitempty" jsonschema:"contract time budget in seconds"`
 	AllowedActions    []string `json:"allowed_actions,omitempty" jsonschema:"contract allowed actions"`
 	RequiredEvidence  []string `json:"required_evidence,omitempty" jsonschema:"evidence kinds the result must carry: tests_passed, file_checksum, source_confirmed, qualified_review, execution_receipt"`
+	AllowedEffects    []string `json:"allowed_effects,omitempty" jsonschema:"contract effect types the task may propose: external_send, external_publish, spend, delete_overwrite, settings_change, disclose, internal_write, read_only; default read_only+internal_write; declaring a sensitive effect parks the task at the owner gate"`
 }
 
 // SendTaskOutput is the recorded task after assignment.
@@ -209,7 +210,7 @@ const noWake = "MCP does not wake anyone: the envelope travels the bridge and th
 // tools over the given host identity.
 func NewServer(bridge Bridge) *sdk.Server {
 	server := sdk.NewServer(&sdk.Implementation{
-		Name: "wakilmesh", Version: "1.11.0",
+		Name: "wakilmesh", Version: "1.12.0",
 	}, &sdk.ServerOptions{
 		Instructions: "Bridge tools for an awake agent. " + noWake +
 			" You act only as the host identity; sensitive work still waits for owner approval.",

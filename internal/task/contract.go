@@ -283,6 +283,53 @@ func (v VerificationEvidence) Validate() error {
 	return optionalText("verification ref", v.Ref, MaxFileBytes)
 }
 
+// EffectType is one kind of effect a task may propose
+// (ADR-0009, effects monitor phase 1). The set is closed and
+// small on purpose: a new type is added only by a later ADR,
+// never by an ad-hoc addition. The contract declares which
+// types it allows (Contract.AllowedEffects); the deterministic
+// monitor that decides each proposed effect against that
+// declaration is phase 2.
+type EffectType string
+
+const (
+	EffectExternalSend    EffectType = "external_send"
+	EffectExternalPublish EffectType = "external_publish"
+	EffectSpend           EffectType = "spend"
+	EffectDeleteOverwrite EffectType = "delete_overwrite"
+	EffectSettingsChange  EffectType = "settings_change"
+	EffectDisclose        EffectType = "disclose"
+	EffectInternalWrite   EffectType = "internal_write"
+	EffectReadOnly        EffectType = "read_only"
+)
+
+func (e EffectType) Valid() bool {
+	switch e {
+	case EffectExternalSend, EffectExternalPublish, EffectSpend,
+		EffectDeleteOverwrite, EffectSettingsChange, EffectDisclose,
+		EffectInternalWrite, EffectReadOnly:
+		return true
+	}
+	return false
+}
+
+// Sensitive reports whether the effect reaches outside the task
+// scope or is hard to undo: everything except read_only and
+// internal_write. A contract declaring a sensitive effect makes
+// the task sensitive (owner gate + skill floor), exactly like a
+// listed sensitive action.
+func (e EffectType) Sensitive() bool {
+	return e.Valid() && e != EffectReadOnly && e != EffectInternalWrite
+}
+
+// DefaultAllowedEffects is what a contract allows when it
+// declares no allowed_effects (including legacy contracts from
+// before the field existed): reading and writing inside the
+// task scope, nothing external.
+func DefaultAllowedEffects() []EffectType {
+	return []EffectType{EffectInternalWrite, EffectReadOnly}
+}
+
 // Contract bounds, declared before execution. Caps keep a
 // contract a declaration, not a dump.
 const (
@@ -309,6 +356,25 @@ type Contract struct {
 	TimeBudgetSeconds int            `json:"time_budget_seconds"`
 	AllowedActions    []string       `json:"allowed_actions"`
 	RequiredEvidence  []EvidenceKind `json:"required_evidence"`
+	// AllowedEffects declares which effect types the task may
+	// propose (ADR-0009). Absent (nil) means the default —
+	// read_only + internal_write — so legacy contracts keep
+	// working; an explicit empty list is malformed, because a
+	// contract that allows no effect at all is a declaration
+	// nobody meant. Normalize fills the default in, so a
+	// normalized contract always carries the effective list.
+	AllowedEffects []EffectType `json:"allowed_effects,omitempty"`
+}
+
+// HasSensitiveEffect reports whether the contract declares any
+// sensitive (external or hard-to-undo) effect.
+func (c Contract) HasSensitiveEffect() bool {
+	for _, effect := range c.AllowedEffects {
+		if effect.Sensitive() {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeContractList(name string, entries []string) ([]string, error) {
@@ -381,6 +447,34 @@ func (c Contract) Normalize() (Contract, error) {
 	}
 	sort.Slice(kinds, func(i, j int) bool { return kinds[i] < kinds[j] })
 	c.RequiredEvidence = kinds
+	if c.AllowedEffects == nil {
+		// Legacy contract (or field omitted): the default
+		// effects, so the normalized form always states what
+		// the task may propose.
+		c.AllowedEffects = DefaultAllowedEffects()
+	} else {
+		if len(c.AllowedEffects) == 0 {
+			return Contract{}, fmt.Errorf(
+				"task: contract allowed_effects must declare at least one effect (omit the field for the read_only+internal_write default)")
+		}
+		if len(c.AllowedEffects) > MaxContractListEntries {
+			return Contract{}, fmt.Errorf("task: contract allowed_effects has %d entries, cap is %d",
+				len(c.AllowedEffects), MaxContractListEntries)
+		}
+		seenEffects := map[EffectType]bool{}
+		effects := []EffectType{}
+		for _, effect := range c.AllowedEffects {
+			if !effect.Valid() {
+				return Contract{}, fmt.Errorf("task: unknown allowed effect %q", truncateEcho(string(effect)))
+			}
+			if !seenEffects[effect] {
+				seenEffects[effect] = true
+				effects = append(effects, effect)
+			}
+		}
+		sort.Slice(effects, func(i, j int) bool { return effects[i] < effects[j] })
+		c.AllowedEffects = effects
+	}
 	return c, nil
 }
 
@@ -414,6 +508,7 @@ func DefaultContract(taskID string) Contract {
 		TimeBudgetSeconds: DefaultTimeBudgetSeconds,
 		AllowedActions:    []string{"read", "test", "write"},
 		RequiredEvidence:  []EvidenceKind{EvidenceExecutionReceipt},
+		AllowedEffects:    DefaultAllowedEffects(),
 	}
 }
 
@@ -442,6 +537,12 @@ func FillContract(declared *Contract, taskID string) (Contract, error) {
 		}
 		if len(declared.RequiredEvidence) > 0 {
 			contract.RequiredEvidence = declared.RequiredEvidence
+		}
+		if declared.AllowedEffects != nil {
+			// Declared wins, including an explicit empty list,
+			// which Normalize then rejects rather than silently
+			// widening to the default.
+			contract.AllowedEffects = declared.AllowedEffects
 		}
 	}
 	return contract.Normalize()

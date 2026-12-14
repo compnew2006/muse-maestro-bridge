@@ -11,26 +11,26 @@ description: >
   for any message arriving over the bridge (wake hook or client queue),
   when assigning/executing/reviewing a team task, asking another member a
   memory question, or installing/upgrading/rolling back/revoking a member.
-  Skill version: wakilmesh/1.11.0
-version: wakilmesh/1.11.0
+  Skill version: wakilmesh/1.12.0
+version: wakilmesh/1.12.0
 ---
 
 # WakilMesh Skill — Operating Constitution
 
 This skill is installed at every team member at the same version. Its
-current version is **`wakilmesh/1.11.0`**, the value you announce in
+current version is **`wakilmesh/1.12.0`**, the value you announce in
 `member.announce` and `heartbeat` (the `skill_version` field) at every
 connection. (Renamed from Muse–Muse Bridge on 2026-12-14, owner
 order, because the mesh works with any assistant that has an
 execution environment. During the transition the maestro also
 accepts the legacy `muse-bridge/1.10.0` announcement at the same
-sensitive floor; announce `wakilmesh/1.11.0` once you run this
+sensitive floor; announce `wakilmesh/1.12.0` once you run this
 skill. Local state stays at `~/.muse-bridge/` and the mailbox
 keeps its address — deliberate compatibility decisions so live
 members are never broken by the rename; do not move or rename
 them.) If this file's version at your account differs from the
 announced version, correct the announcement before any new work
-(`client config --skill wakilmesh/1.11.0` on the client).
+(`client config --skill wakilmesh/1.12.0` on the client).
 
 Binding sources for this skill: the design document
 `docs/superpowers/specs/2026-12-12-muse-bridge-design.md` (historical
@@ -120,7 +120,7 @@ invent a new message type; the types are a closed set:
 
 | Type | From → to | Mandatory payload fields |
 | --- | --- | --- |
-| `task.assign` | maestro → executor | `title`, `goal`, `scope_of_work`, `sensitivity`, `classification_reason`, `sensitive_actions` (list mandatory in presence even if empty, from the section 6 list), `owner_approval` (`not_required`/`pending`/`approved`), `plan_revision`, `side_effect_class`, `deliverable`, `assignment_mode`, `contract` (mandatory on the wire: `context_handle`, `file_scope`, `tools`, `time_budget_seconds`, `allowed_actions`, `required_evidence`), `deadline` (optional) |
+| `task.assign` | maestro → executor | `title`, `goal`, `scope_of_work`, `sensitivity`, `classification_reason`, `sensitive_actions` (list mandatory in presence even if empty, from the section 6 list), `owner_approval` (`not_required`/`pending`/`approved`), `plan_revision`, `side_effect_class`, `deliverable`, `assignment_mode`, `contract` (mandatory on the wire: `context_handle`, `file_scope`, `tools`, `time_budget_seconds`, `allowed_actions`, `required_evidence`, `allowed_effects`), `deadline` (optional) |
 | `task.accept` | executor → maestro | `accepted: true`, or `accepted: false` + `reason` + `decline_code` (decline codes only: `decline_busy`/`decline_capability`/`decline_out_of_scope`/`decline_sensitive`), and the current `plan_revision` |
 | `task.progress` | executor → maestro | `state`, `done`, `next`, `blocker` + `blocker_code` (optional, blocker codes only: `blocker_dependency`/`blocker_owner_decision`/`blocker_access`/`blocker_external`; a code requires blocker text), current `plan_revision` |
 | `task.result` | executor → maestro | `outcome`, `evidence`, `files` (optional), `open_risks` (mandatory in presence even if empty), `cited_insights` (optional), current `plan_revision`, `context_handle` (echoed from the contract), `verification` (evidence items of the contract's `required_evidence` kinds), or `error` (`{code, detail}` honest structured error instead of a completion claim) |
@@ -285,12 +285,19 @@ bounds and the bar for "done" are never negotiated after the fact:
 - **Contract:** `context_handle` (stable for the task's life, across
   reassignment and repair; `plan_revision` versions the plan, the
   handle binds the context), `file_scope`, `tools`,
-  `time_budget_seconds`, `allowed_actions`, and `required_evidence`
+  `time_budget_seconds`, `allowed_actions`, `required_evidence`
   (kinds: `tests_passed`, `file_checksum` — with the file's SHA-256 —
-  `source_confirmed`, `qualified_review`, `execution_receipt`). The
+  `source_confirmed`, `qualified_review`, `execution_receipt`), and
+  `allowed_effects` (ADR-0009: the closed effect vocabulary
+  `external_send`, `external_publish`, `spend`, `delete_overwrite`,
+  `settings_change`, `disclose`, `internal_write`, `read_only`;
+  default `read_only` + `internal_write` only, so any external effect
+  must be declared explicitly, and declaring a sensitive effect makes
+  the task sensitive — owner gate and skill floor — like a listed
+  sensitive action). The
   maestro declares it at assignment (`maestro task-assign
   --context-handle/--file-scope/--tools/--time-budget-seconds/
-  --allowed-actions/--required-evidence`, or the MCP `send_task`
+  --allowed-actions/--required-evidence/--allowed-effects`, or the MCP `send_task`
   fields); omitted fields take the maestro default (handle
   `ctx-<task-id>`, scope of work as file scope, ordinary tools/actions,
   4-hour budget, `execution_receipt`), so **no assignment goes out
@@ -650,9 +657,9 @@ only; there is no web dashboard.
     declaration); copied into the filled client prompt and declared at
     `client init`. Not secret; capabilities are declarations, not
     permissions.
-  - *Skill version:* `wakilmesh/1.11.0` from the repository at the
+  - *Skill version:* `wakilmesh/1.12.0` from the repository at the
     installed commit unless the owner writes another; announced at every
-    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.11.0`) means no sensitive work.
+    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.12.0`) means no sensitive work.
   - *Limits / quiet hours / load caps:* the owner's values or "default";
     maestro quotas applied with `maestro limits --set …`, member quiet
     hours/caps at `client init`. Not secret; refusals are visible and
@@ -674,7 +681,7 @@ only; there is no web dashboard.
 - **Stale skill version:** announced at every connection; below the
   sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0`
   counts during the rename transition; current is
-  `wakilmesh/1.11.0`), the maestro bars you from sensitive work, execution
+  `wakilmesh/1.12.0`), the maestro bars you from sensitive work, execution
   and review (enforced in its registry, with a `stale_skill` alert), until
   you update and re-announce, and you refuse sensitive work on a stale
   version even if assigned. Ordinary work continues.

@@ -439,3 +439,74 @@ func TestProjectCancelStopsActivation(t *testing.T) {
 		t.Fatal("double cancel accepted")
 	}
 }
+
+// ADR-0009 phase 1: retrying creation of a project stored by
+// ADR-0008-era code (contract present, no allowed_effects) stays
+// idempotent after the upgrade fills default effects in.
+func TestProjectRetryPreEffectsSpec(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	// Stored form: custom contract without allowed_effects.
+	legacyAssign := task.Assign{
+		Title: "Step a", Goal: "goal Step a", ScopeOfWork: "bounded",
+		Sensitivity: task.SensitivityNormal, ClassificationReason: "routine",
+		SensitiveActions: []task.SensitiveAction{},
+		OwnerApproval:    task.OwnerApprovalNotRequired,
+		PlanRevision:     1, SideEffectClass: task.SideEffectRepeatable,
+		Deliverable: "result with evidence", AssignmentMode: task.ModeNamed,
+		Contract: &task.Contract{
+			ContextHandle: "ctx-proj-eff:a", FileScope: []string{"scope_of_work"},
+			Tools: []string{"exec", "read", "write"}, TimeBudgetSeconds: 14400,
+			AllowedActions:   []string{"read", "test", "write"},
+			RequiredEvidence: []task.EvidenceKind{task.EvidenceExecutionReceipt},
+		},
+	}
+	legacyPayload, err := json.Marshal(legacyAssign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(legacyPayload), "allowed_effects") {
+		t.Fatal("legacy payload unexpectedly carries allowed_effects")
+	}
+	legacy := CreateProjectParams{
+		ID: "proj-eff", Title: "Effects", Goal: "ship it", Actor: "maestro",
+		Steps: []ProjectStepParams{
+			{StepID: "a", Member: "worker-a", AssignPayload: legacyPayload},
+		},
+	}
+	if _, err := st.CreateProject(legacy, t0); err != nil {
+		t.Fatal(err)
+	}
+	// Retry form: same spec, contract normalized by phase-1 code
+	// (default effects filled in).
+	retryAssign := legacyAssign
+	normalized, err := legacyAssign.Contract.Normalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	retryAssign.Contract = &normalized
+	retryPayload, err := json.Marshal(retryAssign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := legacy
+	retry.Steps = []ProjectStepParams{
+		{StepID: "a", Member: "worker-a", AssignPayload: retryPayload},
+	}
+	if _, err := st.CreateProject(retry, t0); err != nil {
+		t.Fatalf("pre-effects project retry conflicted: %v", err)
+	}
+	// A genuinely different effects declaration still conflicts.
+	changedAssign := retryAssign
+	changed := normalized
+	changed.AllowedEffects = []task.EffectType{task.EffectReadOnly}
+	changedAssign.Contract = &changed
+	changedPayload, _ := json.Marshal(changedAssign)
+	changedParams := legacy
+	changedParams.Steps = []ProjectStepParams{
+		{StepID: "a", Member: "worker-a", AssignPayload: changedPayload},
+	}
+	if _, err := st.CreateProject(changedParams, t0); err == nil {
+		t.Fatal("changed allowed_effects retry accepted as idempotent")
+	}
+}

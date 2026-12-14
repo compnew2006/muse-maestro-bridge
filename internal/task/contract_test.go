@@ -431,3 +431,107 @@ func TestVerifyResultVerificationCap(t *testing.T) {
 		t.Fatalf("over-cap verification: code=%s ok=%v", code, ok)
 	}
 }
+
+// ADR-0009 phase 1: allowed_effects closed vocabulary, default,
+// legacy compatibility, and sensitive-effect classification.
+func TestAllowedEffects(t *testing.T) {
+	for _, effect := range []EffectType{
+		EffectExternalSend, EffectExternalPublish, EffectSpend,
+		EffectDeleteOverwrite, EffectSettingsChange, EffectDisclose,
+		EffectInternalWrite, EffectReadOnly,
+	} {
+		if !effect.Valid() {
+			t.Fatalf("%q should be valid", effect)
+		}
+	}
+	if EffectType("teleport").Valid() || EffectType("").Valid() {
+		t.Fatal("unknown effect accepted as valid")
+	}
+	if EffectReadOnly.Sensitive() || EffectInternalWrite.Sensitive() {
+		t.Fatal("read_only/internal_write must not be sensitive")
+	}
+	for _, effect := range []EffectType{
+		EffectExternalSend, EffectExternalPublish, EffectSpend,
+		EffectDeleteOverwrite, EffectSettingsChange, EffectDisclose,
+	} {
+		if !effect.Sensitive() {
+			t.Fatalf("%q should be sensitive", effect)
+		}
+	}
+	// Default contract: read_only + internal_write only.
+	def, err := FillContract(nil, "task-eff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(def.AllowedEffects) != 2 || def.HasSensitiveEffect() {
+		t.Fatalf("default effects = %v", def.AllowedEffects)
+	}
+	// Declared effects win, deduplicated and sorted.
+	declared, err := FillContract(&Contract{
+		AllowedEffects: []EffectType{EffectSpend, EffectReadOnly, EffectSpend},
+	}, "task-eff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(declared.AllowedEffects) != 2 ||
+		declared.AllowedEffects[0] != EffectReadOnly ||
+		declared.AllowedEffects[1] != EffectSpend ||
+		!declared.HasSensitiveEffect() {
+		t.Fatalf("declared effects = %v", declared.AllowedEffects)
+	}
+	// Unknown and explicit-empty declarations are refused.
+	if _, err := FillContract(&Contract{
+		AllowedEffects: []EffectType{"teleport"},
+	}, "task-eff"); err == nil {
+		t.Fatal("unknown allowed effect accepted")
+	}
+	if _, err := FillContract(&Contract{
+		AllowedEffects: []EffectType{},
+	}, "task-eff"); err == nil {
+		t.Fatal("explicit empty allowed_effects accepted")
+	}
+	// Legacy contract JSON without the field parses and
+	// normalizes to the default effects.
+	var legacy Contract
+	if err := json.Unmarshal([]byte(`{"context_handle":"ctx-legacy-1","file_scope":["scope_of_work"],"tools":["read"],"time_budget_seconds":3600,"allowed_actions":["read"],"required_evidence":["execution_receipt"]}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	normalized, err := legacy.Normalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(normalized.AllowedEffects) != 2 || normalized.HasSensitiveEffect() {
+		t.Fatalf("legacy normalized effects = %v", normalized.AllowedEffects)
+	}
+}
+
+// A contract declaring a sensitive effect makes the assign
+// sensitive at parse, so the owner gate state must agree.
+func TestAssignSensitiveEffectForcesSensitive(t *testing.T) {
+	contract, _ := FillContract(&Contract{
+		AllowedEffects: []EffectType{EffectExternalSend, EffectReadOnly},
+	}, "task-eff2")
+	assign, err := ParseAssign([]byte(validAssign))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assign.Contract = &contract
+	// Declared normal + not_required with a sensitive effect:
+	// refused, because the effective classification is sensitive
+	// and the gate state disagrees.
+	payload, _ := json.Marshal(assign)
+	if _, err := ParseAssign(payload); err == nil {
+		t.Fatal("sensitive-effect assign with not_required gate accepted")
+	}
+	assign.Sensitivity = SensitivitySensitive
+	assign.OwnerApproval = OwnerApprovalPending
+	payload, _ = json.Marshal(assign)
+	parsed, err := ParseAssign(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Sensitivity != SensitivitySensitive ||
+		!parsed.Contract.HasSensitiveEffect() {
+		t.Fatalf("parsed = %+v contract=%+v", parsed, parsed.Contract)
+	}
+}

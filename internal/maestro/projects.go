@@ -84,6 +84,12 @@ func normalizeStepAssign(step ProjectStepParams, taskID string) ([]byte, error) 
 		return nil, fmt.Errorf("%w: step %s: %v", task.ErrInvalidPayload, step.StepID, err)
 	}
 	assign.Contract = &contract
+	if contract.HasSensitiveEffect() {
+		// Sensitive-effect step: owner gate + skill floor, as
+		// for a listed sensitive action (ADR-0009).
+		assign.Sensitivity = task.SensitivitySensitive
+		assign.OwnerApproval = task.OwnerApprovalPending
+	}
 	payload, err := json.Marshal(assign)
 	if err != nil {
 		return nil, err
