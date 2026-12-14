@@ -33,10 +33,16 @@ func (s *Service) alertApprovalNeeded(ctx context.Context, t store.Task) {
 		return
 	}
 	member := t.Assignee
+	contract, _ := store.EffectiveContract(t)
+	effects := make([]string, len(contract.AllowedEffects))
+	for i, effect := range contract.AllowedEffects {
+		effects[i] = string(effect)
+	}
 	detail := fmt.Sprintf(
-		"task %s (%s, %s) waits for owner approval %s before execution; sensitive actions [%s]; classification: %s. Approve or reject with owner-approve/owner-reject %s.",
+		"task %s (%s, %s) waits for owner approval %s before execution; sensitive actions [%s]; allowed effects [%s]; classification: %s. Approve or reject with owner-approve/owner-reject %s.",
 		t.ID, t.Title, t.Sensitivity, t.OwnerApprovalID,
 		strings.Join(sensitiveNames(t.SensitiveActions), ", "),
+		strings.Join(effects, ", "),
 		t.ClassificationReason, t.OwnerApprovalID)
 	if member == "" {
 		member = t.ID

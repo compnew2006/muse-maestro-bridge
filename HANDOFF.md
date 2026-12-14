@@ -22,8 +22,13 @@
   note: assign payloads now carry `allowed_effects`, and strict
   parsing means pre-phase-1 member binaries reject the field —
   maestro first, then member binaries, as with ADR-0008. Skill
-  text updated; version bump deferred to phase 2, when member
-  behaviour (proposing effects) actually changes.
+  bumped to `wakilmesh/1.12.0` so updated members are
+  distinguishable; the sensitive floor stays `wakilmesh/1.10.0`
+  (raising it would bar ordinary sensitive work for 1.10/1.11
+  members), so declaring sensitive effects waits until member
+  binaries are upgraded — an older binary fails closed at parse,
+  never silently trusted. Lowering sensitivity is refused for
+  sensitive-effect tasks, like listed actions.
 
 - **Renamed to WakilMesh (2026-12-14, owner order 11:18 Cairo):**
   the project works with any assistant that has an execution

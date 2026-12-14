@@ -585,3 +585,20 @@ func TestHTTPAuthRejection(t *testing.T) {
 		t.Fatalf("correct token: status %d, want 200", code)
 	}
 }
+
+// ADR-0009: an explicit empty allowed_effects list is refused,
+// not silently widened to the default.
+func TestSendTaskExplicitEmptyAllowedEffectsRefused(t *testing.T) {
+	f := newMaestroFixture(t)
+	bridge := bridgemcp.NewMaestroBridge(f.svc)
+	_, err := bridge.SendTask(context.Background(), bridgemcp.SendTaskInput{
+		TaskID: "task-empty-effects", Member: "worker-a",
+		Title: "t", Goal: "g", ScopeOfWork: "s",
+		Sensitivity: "normal", ClassificationReason: "routine",
+		SensitiveActions: []string{}, SideEffectClass: "repeatable",
+		Deliverable: "d", AllowedEffects: []string{},
+	})
+	if err == nil {
+		t.Fatal("explicit empty allowed_effects accepted via MCP")
+	}
+}

@@ -292,7 +292,7 @@ func validateProjectSpec(params CreateProjectParams) ([]task.Assign, error) {
 // create: dependency/candidate order is not significant, step
 // order and briefs are.
 func projectSpecHash(params CreateProjectParams) string {
-	return projectSpecHashForm(params, false)
+	return projectSpecHashForm(params, specCurrent)
 }
 
 // legacyProjectSpecHash fingerprints the spec as pre-contract code
@@ -303,10 +303,26 @@ func projectSpecHash(params CreateProjectParams) string {
 // contract is not the default keeps it in both forms, so a
 // genuinely different contract still conflicts.
 func legacyProjectSpecHash(params CreateProjectParams) string {
-	return projectSpecHashForm(params, true)
+	return projectSpecHashForm(params, specLegacyNoContract)
 }
 
-func projectSpecHashForm(params CreateProjectParams, legacy bool) string {
+// preEffectsProjectSpecHash fingerprints the spec as ADR-0008-era
+// code stored it: contracts present but without allowed_effects
+// (ADR-0009 phase 1 fills the default effects in). A retry of a
+// project created before phase 1 matches this form.
+func preEffectsProjectSpecHash(params CreateProjectParams) string {
+	return projectSpecHashForm(params, specLegacyNoEffects)
+}
+
+type specForm int
+
+const (
+	specCurrent specForm = iota
+	specLegacyNoContract
+	specLegacyNoEffects
+)
+
+func projectSpecHashForm(params CreateProjectParams, form specForm) string {
 	type stepSpec struct {
 		StepID     string   `json:"step_id"`
 		Member     string   `json:"member"`
@@ -327,7 +343,7 @@ func projectSpecHashForm(params CreateProjectParams, legacy bool) string {
 		spec.Steps = append(spec.Steps, stepSpec{
 			StepID: step.StepID, Member: step.Member,
 			Candidates: candidates, DependsOn: deps,
-			Payload: specPayload(params.ID, step, legacy),
+			Payload: specPayload(params.ID, step, form),
 		})
 	}
 	raw, _ := json.Marshal(spec)
@@ -335,13 +351,36 @@ func projectSpecHashForm(params CreateProjectParams, legacy bool) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func specPayload(projectID string, step ProjectStepParams, legacy bool) string {
-	if !legacy {
+func specPayload(projectID string, step ProjectStepParams, form specForm) string {
+	if form == specCurrent {
 		return string(step.AssignPayload)
 	}
 	assign, err := task.ParseAssign(step.AssignPayload)
 	if err != nil || assign.Contract == nil {
 		return string(step.AssignPayload)
+	}
+	if form == specLegacyNoEffects {
+		// Strip only the default effects phase 1 fills in; a
+		// contract declaring other effects keeps them, so a
+		// genuinely different declaration still conflicts.
+		def := task.DefaultAllowedEffects()
+		effects := assign.Contract.AllowedEffects
+		if len(effects) != len(def) {
+			return string(step.AssignPayload)
+		}
+		for i := range def {
+			if effects[i] != def[i] {
+				return string(step.AssignPayload)
+			}
+		}
+		contract := *assign.Contract
+		contract.AllowedEffects = nil
+		assign.Contract = &contract
+		raw, err := json.Marshal(assign)
+		if err != nil {
+			return string(step.AssignPayload)
+		}
+		return string(raw)
 	}
 	normalized, err := assign.Contract.Normalize()
 	if err != nil || !contractsEqual(normalized,
@@ -386,7 +425,8 @@ func (s *Store) CreateProject(params CreateProjectParams, now time.Time) (Projec
 			params.ID).Scan(&existingHash)
 		if err == nil {
 			if existingHash != specHash &&
-				existingHash != legacyProjectSpecHash(params) {
+				existingHash != legacyProjectSpecHash(params) &&
+				existingHash != preEffectsProjectSpecHash(params) {
 				return &rejection{fmt.Errorf("%w: %s", ErrProjectExists, params.ID)}
 			}
 			detail, err = loadProjectTx(tx, params.ID)

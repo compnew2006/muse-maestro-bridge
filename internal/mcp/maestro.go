@@ -37,6 +37,11 @@ func (b *MaestroBridge) SendTask(ctx context.Context, in SendTaskInput) (SendTas
 		evidence = append(evidence, task.EvidenceKind(kind))
 	}
 	var effects []task.EffectType
+	if in.AllowedEffects != nil {
+		// Preserve an explicit empty list: FillContract refuses
+		// it instead of silently widening to the default.
+		effects = []task.EffectType{}
+	}
 	for _, effect := range in.AllowedEffects {
 		effects = append(effects, task.EffectType(effect))
 	}

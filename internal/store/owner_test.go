@@ -472,3 +472,29 @@ func TestRejectGateDuringOutcomeUnknownKeepsFate(t *testing.T) {
 		t.Fatalf("resolved after rejection = %+v err=%v, want fresh retry gate", resolved, err)
 	}
 }
+
+// ADR-0009: a contract declaring a sensitive effect cannot be
+// lowered below sensitive even by the owner, like a listed action.
+func TestLowerRefusedForSensitiveEffect(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	contract, err := task.FillContract(&task.Contract{
+		AllowedEffects: []task.EffectType{task.EffectExternalSend, task.EffectReadOnly},
+	}, "task-eff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte(`{"title":"Task task-eff","goal":"g","scope_of_work":"s","sensitivity":"sensitive","classification_reason":"external send declared","sensitive_actions":[],"owner_approval":"pending","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named","contract":{"context_handle":"` + contract.ContextHandle + `","file_scope":["scope_of_work"],"tools":["exec","read","write"],"time_budget_seconds":14400,"allowed_actions":["read","test","write"],"required_evidence":["execution_receipt"],"allowed_effects":["external_send","read_only"]}}`)
+	if _, err := st.CreateTask(CreateTaskParams{
+		ID: "task-eff", Title: "Task task-eff", Mode: task.ModeNamed,
+		Assignee: "worker-a", Sensitivity: task.SensitivitySensitive,
+		ClassificationReason: "external send declared",
+		SideEffectClass:      task.SideEffectRepeatable,
+		AssignPayload:        payload, Actor: "maestro",
+	}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.LowerSensitivity("task-eff", task.SensitivityNormal, "owner", "just send it", t0); err == nil {
+		t.Fatal("owner lowered a sensitive-effect task below sensitive")
+	}
+}

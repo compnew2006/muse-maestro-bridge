@@ -507,8 +507,9 @@ func (s *Store) DecideOwnerApproval(id string, approve bool, actor, reason strin
 
 // LowerSensitivity is the owner's alone (ADR-0006): maestro and
 // members may raise, never lower. A task carrying a listed
-// sensitive action cannot be lowered below sensitive even by the
-// owner — the action is sensitive by itself; the owner cancels or
+// sensitive action (or a contract declaring a sensitive effect,
+// ADR-0009) cannot be lowered below sensitive even by the
+// owner — it is sensitive by itself; the owner cancels or
 // re-scopes instead. Lowering releases the gate and reconciles an
 // open round's quorum: recorded verdicts that already satisfy the
 // lower quorum unanimously decide in the same transaction; a
@@ -540,6 +541,14 @@ func (s *Store) LowerSensitivity(taskID string, target task.Sensitivity, actor, 
 			return &rejection{fmt.Errorf(
 				"%w: task %s carries listed sensitive actions %v; cancel or re-scope, do not reclassify",
 				ErrOwnerGate, taskID, sensitiveActionNames(t.SensitiveActions))}
+		}
+		if contract, _ := EffectiveContract(t); contract.HasSensitiveEffect() {
+			// A declared sensitive effect is sensitive by itself
+			// (ADR-0009), exactly like a listed action: lowering
+			// would leave a record the wire payload contradicts.
+			return &rejection{fmt.Errorf(
+				"%w: task %s contract declares sensitive effects %v; cancel or re-scope, do not reclassify",
+				ErrOwnerGate, taskID, contract.AllowedEffects)}
 		}
 		if t.Sensitivity != task.SensitivitySensitive {
 			return &rejection{fmt.Errorf("%w: task %s is %s, not sensitive",
@@ -1211,6 +1220,10 @@ func applyDirectTx(tx *sql.Tx, t Task, env protocol.Envelope, event TaskEvent,
 	case task.DirectLowerSensitivity:
 		if len(t.SensitiveActions) > 0 {
 			outcomeCode = "refused_listed_actions"
+			break
+		}
+		if contract, _ := EffectiveContract(t); contract.HasSensitiveEffect() {
+			outcomeCode = "refused_sensitive_effects"
 			break
 		}
 		if t.Sensitivity != task.SensitivitySensitive {

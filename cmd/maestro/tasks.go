@@ -41,8 +41,13 @@ func printTask(c *cliEnv, t store.Task) {
 	for i, kind := range contract.RequiredEvidence {
 		kinds[i] = string(kind)
 	}
-	fmt.Fprintf(c.stdout, " context_handle=%s required_evidence=%s time_budget_seconds=%d",
-		contract.ContextHandle, strings.Join(kinds, ","), contract.TimeBudgetSeconds)
+	effects := make([]string, len(contract.AllowedEffects))
+	for i, effect := range contract.AllowedEffects {
+		effects[i] = string(effect)
+	}
+	fmt.Fprintf(c.stdout, " context_handle=%s required_evidence=%s allowed_effects=%s time_budget_seconds=%d",
+		contract.ContextHandle, strings.Join(kinds, ","),
+		strings.Join(effects, ","), contract.TimeBudgetSeconds)
 	fmt.Fprintf(c.stdout, " plan_revision=%d classification=%q sensitive_actions=%s owner_approval=%s",
 		t.PlanRevision, t.ClassificationReason,
 		strings.Join(sensitiveActionNames(t.SensitiveActions), ","), t.OwnerApprovalState)
@@ -122,6 +127,9 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 		evidence = append(evidence, task.EvidenceKind(kind))
 	}
 	var effects []task.EffectType
+	if *allowedEffects != "" {
+		effects = []task.EffectType{}
+	}
 	for _, effect := range split(*allowedEffects) {
 		effects = append(effects, task.EffectType(effect))
 	}
