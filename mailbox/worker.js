@@ -16,6 +16,11 @@
 //   - send: >=300 messages from one sender in 1 min -> 429.
 // claimed_member in auth_log is sanitized to the member shape or
 // an ip:<hash> marker — never raw attacker-controlled text.
+// Worker-written timestamps are toISOString() (fixed-width UTC),
+// so rate-limit windows compare them lexicographically (ts > ?)
+// and the schema indexes apply; wrapping the column in datetime()
+// forced a full table scan per request and burned the account's
+// D1 daily row-read quota on 2026-12-14.
 // Deploying this file over the live muse-bridge-mailbox script is
 // an owner-approved step (see mailbox/README.md); bindings and D1
 // data are preserved by the deploy metadata.
@@ -77,7 +82,7 @@ async function logAuthFailure(env, path, claimed, reason) {
 
 async function failureCount(env, claimed, sinceISO) {
   const row = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM auth_log WHERE claimed_member = ?1 AND datetime(ts) > datetime(?2)",
+    "SELECT COUNT(*) AS n FROM auth_log WHERE claimed_member = ?1 AND ts > ?2",
   )
     .bind(claimed, sinceISO)
     .first();
@@ -133,6 +138,9 @@ async function handleJoin(env, request) {
     return json({ error: "rate_limited" }, 429);
   }
   const inviteHash = await sha256hex(invite);
+  // expires_at is owner-seeded with no pinned format, so keep
+  // datetime() parsing here; the invite_hash primary key already
+  // bounds this to one row, unlike the rate-limit counts above.
   const consumed = await env.DB.prepare(
     `UPDATE invites SET used_at = ?1
      WHERE invite_hash = ?2 AND member_id = ?3 AND used_at IS NULL
@@ -173,7 +181,7 @@ async function handleSend(env, request, sender) {
     return json({ error: "bad_message_shape" }, 400);
   }
   const recent = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM messages WHERE sender = ?1 AND datetime(created_at) > datetime(?2)",
+    "SELECT COUNT(*) AS n FROM messages WHERE sender = ?1 AND created_at > ?2",
   )
     .bind(sender, minutesAgo(1))
     .first();
