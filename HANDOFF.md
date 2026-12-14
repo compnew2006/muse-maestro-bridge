@@ -1,6 +1,6 @@
 # HANDOFF — Muse–Muse Bridge execution record
 
-## Current status (English summary, 2026-12-13)
+## Current status (English summary, 2026-12-14)
 
 - **Instinct joined as first non-Muse member (2026-12-13 evening):**
   the owner's Instinct assistant (Telegram) joined the bridge as a
@@ -22,6 +22,23 @@
   scheduled wake is 288 agent turns/day even when idle — a real running
   cost to weigh against slower polling or an event-driven wake if its
   platform gains one.
+- **Two Instinct accounts; second reviewer `instinct781` prepared
+  (2026-12-14):** overnight, a Telegram session denied the join above
+  while `instinct` heartbeats kept arriving, and the rename/rejoin as
+  `instinct781` was aborted with its invites revoked. The owner settled
+  it on 2026-12-14 10:06 Cairo: he has **two Instinct accounts** — the
+  joined reviewer `instinct` is one, the denying Telegram session is
+  the other; no contradiction and no impersonation. Two owner-pasted
+  prompts are prepared (kept outside the repo; invites never live here):
+  one for `instinct` to verify its state, close the stuck
+  `identify-ping-20261214` through the bridge, and propose a
+  sustainable wake cadence; one for the second account to join as
+  `instinct781`, second reviewer, with fresh one-time mailbox +
+  protocol invites expiring 2026-12-15 10:07 Cairo (protocol invite
+  under recorded owner approval). Coordination with both is through the
+  bridge only. Waiting on the owner: paste each prompt into its
+  account, then confirm the `instinct781` fingerprint when it reports
+  it; until confirmed it is joined-pending, non-sensitive work only.
 - **Contract-layer live trial (2026-12-13 afternoon, owner-approved
   16:02 Cairo):** maestro binary rebuilt from `main` (post PR #24) and
   `maestro serve` running. First poll exposed a live mailbox bug:
