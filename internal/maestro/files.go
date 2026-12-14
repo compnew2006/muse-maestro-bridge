@@ -88,6 +88,14 @@ func (s *Service) renotifyAllocation(ctx context.Context, env protocol.Envelope)
 // request envelope itself is already recorded; distribution
 // envelopes are idempotency-keyed by the request ID so a duplicate
 // request re-offers without queueing second copies.
+//
+// Access is checked before any bytes move (ADR-0012): only the
+// version's submitter, the artifact's creator, or a participant
+// of the task it was submitted under (assignee, past assignee,
+// seated reviewer) may fetch it. Wider distribution is an
+// explicit maestro act (file-send), never a member's unilateral
+// fetch of another task's evidence. A refusal is audited and
+// noticed to the requester; nothing is queued for them.
 func (s *Service) handleFileRequest(ctx context.Context, env protocol.Envelope) {
 	payload, err := env.OpenPayload(s.identity)
 	if err != nil {
@@ -95,6 +103,30 @@ func (s *Service) handleFileRequest(ctx context.Context, env protocol.Envelope) 
 	}
 	req, err := files.ParseRequest(payload)
 	if err != nil {
+		return
+	}
+	requester := s.canonical(env.From)
+	allowed, record, accessErr := s.store.CanAccessArtifact(requester, req.ArtifactID, req.Version)
+	if accessErr == nil && !allowed {
+		accessErr = fmt.Errorf(
+			"maestro: %s may not fetch artifact %s v%d (submitted by %s under task %q); evidence access is limited to its submitter, creator, and task participants",
+			requester, req.ArtifactID, record.Version, record.SubmittedBy, record.TaskID)
+		if _, auditErr := s.store.AppendAudit(requester, "artifact.request_refused",
+			req.ArtifactID, map[string]any{
+				"version": record.Version, "submitted_by": record.SubmittedBy,
+				"task_id": record.TaskID, "envelope_id": env.ID,
+			}, s.now()); auditErr != nil {
+			s.cfg.Logger.Warn("audit artifact request refusal", "error", auditErr)
+		}
+	}
+	if accessErr != nil {
+		s.cfg.Logger.Warn("file request refused", "member", env.From,
+			"artifact", req.ArtifactID, "version", req.Version, "error", accessErr)
+		detail, _ := json.Marshal(map[string]any{
+			"artifact_id": req.ArtifactID, "version": req.Version, "reason": accessErr.Error(),
+		})
+		s.notifyMember(ctx, env.From, "artifact_request_refused", env.TaskID, string(detail),
+			"file-notice:"+env.ID+":artifact_request_refused")
 		return
 	}
 	if err := s.SendArtifact(ctx, env.From, req.ArtifactID, req.Version, env.ID); err != nil {

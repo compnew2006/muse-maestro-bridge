@@ -93,6 +93,9 @@ const usage = `usage: maestro <command> [flags]
   backup        write a verified backup + manifest
   restore       restore a backup into a clean directory
   retention     request owner approval for manual deletion; with --approval, delete expired
+  evidence-export  owner bundle for one task (0600 JSON, audited; --task --out)
+  evidence-purge   request owner approval to purge one terminal task's evidence
+                content (hashes/metadata remain); with --approval, execute
   public-identity  print the maestro public identity JSON + fingerprint
                 (for the client install prompt; public material only)
   join-mailbox  redeem a mailbox invite, token to a 0600 file
@@ -156,6 +159,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"ack-alert": c.cmdAckAlert, "anchor": c.cmdAnchor,
 		"audit-verify": c.cmdAuditVerify, "backup": c.cmdBackup,
 		"restore": c.cmdRestore, "retention": c.cmdRetention,
+		"evidence-export": c.cmdEvidenceExport, "evidence-purge": c.cmdEvidencePurge,
 		"join-mailbox": c.cmdJoinMailbox, "health": c.cmdHealth,
 		"public-identity": c.cmdPublicIdentity,
 		"poll":            c.cmdPoll, "serve": c.cmdServe,

@@ -2,6 +2,36 @@
 
 ## Current status (English summary, 2026-12-14)
 
+- **Evidence access/retention/purge/export implemented
+  (2026-12-14, owner order; the "clear rules for access to
+  evidence and its deletion" condition from the second-account
+  Instinct evaluation):** ADR-0012, schema v13, skill
+  `wakilmesh/1.17.0` (floor 1.10.0). Access matrix documented
+  (owner/maestro whole record; executor own brief/result/
+  findings; seated reviewer that round's result sealed alone;
+  other members none; relay ciphertext+metadata) with technical
+  enforcement where it exists and skill-only parts stated as
+  such. New enforcement: `file.request` is participant-only
+  (submitter/creator/assignee/past assignee/seated reviewer;
+  audited visible refusal otherwise — previously any member
+  could fetch any artifact version by id); acked-queue
+  retention never deletes non-terminal task mail or the
+  accepted result envelope (previously it could delete the only
+  copy of a result in review); scheduled retention policy is
+  audited at service start; default retention codified
+  keep-forever (`DefaultRetentionPolicy`, owner set no
+  duration). New owner surfaces: `maestro evidence-purge`
+  (one-shot owner approval, terminal tasks only —
+  accepted/cancelled/outcome_resolved; content out, hashes/
+  metadata/decisions/audit remain, unacked mail kept and
+  counted) and `maestro evidence-export` (audited 0600 JSON
+  bundle, no overwrite, removed if audit fails; artifact bytes
+  only on explicit flag). Member-side copies remain a skill
+  obligation (purge cannot reach them). Condition status:
+  implemented and tested in this PR; live rollout is maestro
+  binary first (schema v13 trigger migration on open), then
+  member skill 1.17.0. Nothing was sent to any network member
+  for this change.
 - **Member rename implemented, not yet live (2026-12-14, owner
   order 14:32 Cairo):** rename `instinct` -> `instinct781`
   instead of a fresh join. The colliding `instinct781` invites
@@ -360,9 +390,10 @@
   own chat. (The
   hardened mailbox Worker was deployed over the live mailbox on
   2026-12-13 afternoon; see the contract-trial entry above.)
-  Retention policy and
+  Retention duration and
   memory-sharing exceptions remain owner decisions; default retention is
-  keep-forever.
+  keep-forever, and the access/purge/export rules around it are
+  implemented (ADR-0012, entry above).
 - **Known limits:** background-client durability across VM replacement is
   not guaranteed (member-b's gate client died twice that way); memory scope
   and direct-intervention reporting are skill obligations, not technical

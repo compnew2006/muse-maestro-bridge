@@ -191,10 +191,15 @@ deduplication alone does not repair.
 ### 8. Leakage through the audit log and backups
 
 The log collects task content, memory answers, and intervention reasons;
-its backups copy that sensitivity with them. Detail and retention are in
-ADR-0006; mitigation is in Task 3 (append-only, restore-tested backup,
-deletion of retention-expired entries only) and the retention decision is
-the owner's, before Task 6 hardening.
+its backups copy that sensitivity with them. Detail is in ADR-0006;
+mitigation is in Task 3 (append-only, restore-tested backup, deletion
+of retention-expired entries only) and, since ADR-0012 (owner order
+2026-12-14), explicit evidence rules: participant-only artifact fetch
+with audited refusals, keep-forever default retention with guards that
+protect non-terminal task mail and the accepted result envelope,
+owner-approved per-task evidence purge that keeps hashes/metadata and
+the audit chain, and an audited owner export. The owner has set no
+retention duration, so the documented default stays keep-forever.
 
 ## Mitigations mapped to tasks
 
@@ -207,7 +212,7 @@ the owner's, before Task 6 hardening.
 | Relay reading/disabling | Signing + encryption to the recipient; detecting missing acks | Task 2, 3, 4 |
 | Compromised/impersonated maestro | Relayed intervention pauses only; private keys never reach it | Task 2, 3, 9 |
 | Duplicate execution | Idempotency key + side-effect class | Task 2, 7 |
-| Sensitive log/backups | Append-only with hash chain; retention by owner decision | Task 3, before 6 |
+| Sensitive log/backups | Append-only with hash chain; evidence access/retention/purge/export rules (ADR-0012) | Task 3; ADR-0012 |
 | Tampered/conflicting file | Hash integrity, versions, one canonical version | Task 10 |
 | MCP interface | Same-identity authentication; MCP wakes nobody | Task 12 |
 | Malicious/stale update | Signed updates; stale version bars sensitive work | Task 5, 13 |
@@ -244,6 +249,11 @@ They are never presented in any document or report as a system guarantee:
    gates.
 8. **Reporting readiness and blockers to the owner/maestro** at install
    and update: agent behavior, not complete technical verification.
+9. **Evidence hygiene on a member's own account:** not forwarding
+   evidence beyond its scope, and deleting local copies (client queue,
+   downloaded files, memory) on an owner deletion order. Maestro-side
+   purge (ADR-0012) cannot reach them; the bridge enforces who receives
+   evidence, not what a recipient later does with it.
 
 Everything else in this file — signing, refusing foreign mail, invite
 consumption, deduplication, the durable queue, reviewer count, identity

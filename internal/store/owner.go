@@ -49,6 +49,11 @@ const (
 	ApprovalKindRoleChange    = "role_change"
 	ApprovalKindInviteIssue   = "invite_issue"
 	ApprovalKindRetention     = "retention_delete"
+	// ApprovalKindEvidencePurge is a one-shot owner approval to
+	// delete one terminal task's evidence content (ADR-0012);
+	// subject and task_id are the task, the action key binds the
+	// task and the stated reason.
+	ApprovalKindEvidencePurge = "evidence_purge"
 	// ApprovalKindEffect is a one-effect-once owner approval
 	// (ADR-0009 phase 3): subject "effect:<id>", consumed by
 	// that effect's execution confirmation, never wider.

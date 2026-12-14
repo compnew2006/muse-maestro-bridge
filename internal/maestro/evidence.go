@@ -1,0 +1,436 @@
+package maestro
+
+// Owner evidence export (ADR-0012): one JSON bundle per task for
+// the owner, assembled on the maestro's local operator surface
+// only. There is deliberately no MCP or member path to it: the
+// bundle holds result/evidence content, and its only readers are
+// the owner and the maestro. The CLI writes it 0600, refuses to
+// overwrite, and audits the export with the bundle hash.
+
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"wakilmesh/internal/store"
+)
+
+// EvidenceExport is the owner bundle for one task. Envelopes
+// sealed to the maestro carry their opened payload; envelopes
+// sealed to a member (assign, review.request copies, notices)
+// are listed as metadata with the recipient named — the maestro
+// cannot open them and the export never fabricates content.
+type EvidenceExport struct {
+	ExportedAt time.Time `json:"exported_at"`
+	ExportedBy string    `json:"exported_by"`
+	Task       struct {
+		ID                       string          `json:"id"`
+		Title                    string          `json:"title"`
+		State                    string          `json:"state"`
+		Mode                     string          `json:"mode"`
+		Sensitivity              string          `json:"sensitivity"`
+		SideEffectClass          string          `json:"side_effect_class"`
+		Assignee                 string          `json:"assignee"`
+		PastAssignees            []string        `json:"past_assignees,omitempty"`
+		Attempt                  int             `json:"attempt"`
+		ClassificationReason     string          `json:"classification_reason"`
+		SensitiveActions         []string        `json:"sensitive_actions,omitempty"`
+		OwnerApprovalState       string          `json:"owner_approval_state"`
+		PlanRevision             int             `json:"plan_revision"`
+		ResultEnvelopeID         string          `json:"result_envelope_id,omitempty"`
+		AcceptedResultEnvelopeID string          `json:"accepted_result_envelope_id,omitempty"`
+		RepairRounds             int             `json:"repair_rounds"`
+		CreatedAt                time.Time       `json:"created_at"`
+		UpdatedAt                time.Time       `json:"updated_at"`
+		Brief                    json.RawMessage `json:"brief"`
+	} `json:"task"`
+	Envelopes []struct {
+		EnvelopeID string          `json:"envelope_id"`
+		From       string          `json:"from"`
+		To         string          `json:"to"`
+		Type       string          `json:"type"`
+		Status     string          `json:"status"`
+		EnqueuedAt time.Time       `json:"enqueued_at"`
+		AckedAt    *time.Time      `json:"acked_at,omitempty"`
+		Payload    json.RawMessage `json:"payload,omitempty"`
+		SealedTo   string          `json:"sealed_to,omitempty"`
+	} `json:"envelopes"`
+	Results []struct {
+		EnvelopeID  string    `json:"envelope_id"`
+		From        string    `json:"from"`
+		Disposition string    `json:"disposition"`
+		At          time.Time `json:"at"`
+	} `json:"results"`
+	Reviews []struct {
+		Round            int    `json:"round"`
+		State            string `json:"state"`
+		ResultEnvelopeID string `json:"result_envelope_id"`
+		Executor         string `json:"executor"`
+		Required         int    `json:"required"`
+		Decision         string `json:"decision,omitempty"`
+		DecidedBy        string `json:"decided_by,omitempty"`
+		Seats            []struct {
+			Reviewer          string     `json:"reviewer"`
+			Verdict           string     `json:"verdict,omitempty"`
+			VerdictEnvelopeID string     `json:"verdict_envelope_id,omitempty"`
+			VerdictAt         *time.Time `json:"verdict_at,omitempty"`
+		} `json:"seats"`
+	} `json:"reviews"`
+	Effects []struct {
+		ID            int64     `json:"id"`
+		EffectType    string    `json:"effect_type"`
+		Description   string    `json:"description"`
+		Target        string    `json:"target"`
+		From          string    `json:"from"`
+		Decision      string    `json:"decision"`
+		Code          string    `json:"code,omitempty"`
+		Rule          string    `json:"rule"`
+		Confirmed     bool      `json:"confirmed"`
+		Receipt       string    `json:"receipt,omitempty"`
+		ApprovalID    string    `json:"approval_id,omitempty"`
+		ApprovalState string    `json:"approval_state,omitempty"`
+		At            time.Time `json:"at"`
+	} `json:"effects"`
+	FalseCommits []struct {
+		EnvelopeID string    `json:"envelope_id"`
+		From       string    `json:"from"`
+		Code       string    `json:"code"`
+		Detail     string    `json:"detail"`
+		Honest     bool      `json:"honest"`
+		At         time.Time `json:"at"`
+	} `json:"false_commits"`
+	Approvals []struct {
+		ID             string     `json:"id"`
+		Kind           string     `json:"kind"`
+		Subject        string     `json:"subject"`
+		Detail         string     `json:"detail"`
+		RequestedBy    string     `json:"requested_by"`
+		State          string     `json:"state"`
+		DecidedBy      string     `json:"decided_by,omitempty"`
+		DecisionReason string     `json:"decision_reason,omitempty"`
+		CreatedAt      time.Time  `json:"created_at"`
+		DecidedAt      *time.Time `json:"decided_at,omitempty"`
+		ConsumedAt     *time.Time `json:"consumed_at,omitempty"`
+	} `json:"approvals"`
+	Overrides []struct {
+		ID            string    `json:"id"`
+		Member        string    `json:"member"`
+		Source        string    `json:"source"`
+		Action        string    `json:"action"`
+		Detail        string    `json:"detail"`
+		NarrowedScope string    `json:"narrowed_scope,omitempty"`
+		EnvelopeID    string    `json:"envelope_id,omitempty"`
+		Actor         string    `json:"actor"`
+		Outcome       string    `json:"outcome"`
+		CreatedAt     time.Time `json:"created_at"`
+	} `json:"overrides"`
+	Artifacts []struct {
+		ArtifactID  string `json:"artifact_id"`
+		Version     int    `json:"version"`
+		Mode        string `json:"mode"`
+		Size        int64  `json:"size"`
+		SHA256      string `json:"sha256"`
+		State       string `json:"state"`
+		SubmittedBy string `json:"submitted_by"`
+		Reference   string `json:"reference,omitempty"`
+		ContentB64  string `json:"content_base64,omitempty"`
+		ContentNote string `json:"content_note,omitempty"`
+	} `json:"artifacts"`
+	Traces []struct {
+		Seq           int64     `json:"seq"`
+		At            time.Time `json:"at"`
+		Kind          string    `json:"kind"`
+		From          string    `json:"from"`
+		To            string    `json:"to,omitempty"`
+		EnvelopeID    string    `json:"envelope_id"`
+		Scope         string    `json:"scope,omitempty"`
+		RefEnvelopeID string    `json:"ref_envelope_id,omitempty"`
+	} `json:"traces"`
+	Audit []struct {
+		Seq    int64           `json:"seq"`
+		At     time.Time       `json:"at"`
+		Actor  string          `json:"actor"`
+		Kind   string          `json:"kind"`
+		Detail json.RawMessage `json:"detail"`
+		Hash   string          `json:"hash"`
+	} `json:"audit"`
+}
+
+// ExportEvidence assembles the owner bundle for one task.
+// Artifact bytes ride along only when includeArtifactContent is
+// set; otherwise the bundle carries their hashes and sizes.
+func (s *Service) ExportEvidence(taskID string, includeArtifactContent bool) (EvidenceExport, error) {
+	var out EvidenceExport
+	t, found, err := s.store.GetTask(taskID)
+	if err != nil {
+		return out, err
+	}
+	if !found {
+		return out, fmt.Errorf("%w: %s", store.ErrTaskNotFound, taskID)
+	}
+	out.ExportedAt = s.now().UTC()
+	out.ExportedBy = s.cfg.Name
+	out.Task.ID = t.ID
+	out.Task.Title = t.Title
+	out.Task.State = string(t.State)
+	out.Task.Mode = string(t.Mode)
+	out.Task.Sensitivity = string(t.Sensitivity)
+	out.Task.SideEffectClass = string(t.SideEffectClass)
+	out.Task.Assignee = t.Assignee
+	out.Task.PastAssignees = t.PastAssignees
+	out.Task.Attempt = t.Attempt
+	out.Task.ClassificationReason = t.ClassificationReason
+	for _, action := range t.SensitiveActions {
+		out.Task.SensitiveActions = append(out.Task.SensitiveActions, string(action))
+	}
+	out.Task.OwnerApprovalState = string(t.OwnerApprovalState)
+	out.Task.PlanRevision = t.PlanRevision
+	out.Task.ResultEnvelopeID = t.ResultEnvelopeID
+	out.Task.AcceptedResultEnvelopeID = t.AcceptedResultEnvelopeID
+	out.Task.RepairRounds = t.RepairRounds
+	out.Task.CreatedAt = t.CreatedAt
+	out.Task.UpdatedAt = t.UpdatedAt
+	if json.Valid(t.AssignPayload) {
+		out.Task.Brief = json.RawMessage(t.AssignPayload)
+	} else {
+		quoted, _ := json.Marshal(string(t.AssignPayload))
+		out.Task.Brief = quoted
+	}
+
+	queue, err := s.store.QueueForTask(taskID)
+	if err != nil {
+		return out, err
+	}
+	for _, item := range queue {
+		entry := struct {
+			EnvelopeID string          `json:"envelope_id"`
+			From       string          `json:"from"`
+			To         string          `json:"to"`
+			Type       string          `json:"type"`
+			Status     string          `json:"status"`
+			EnqueuedAt time.Time       `json:"enqueued_at"`
+			AckedAt    *time.Time      `json:"acked_at,omitempty"`
+			Payload    json.RawMessage `json:"payload,omitempty"`
+			SealedTo   string          `json:"sealed_to,omitempty"`
+		}{
+			EnvelopeID: item.Envelope.ID, From: item.Envelope.From,
+			To: item.Envelope.To, Type: string(item.Envelope.Type),
+			Status: item.Status, EnqueuedAt: item.EnqueuedAt, AckedAt: item.AckedAt,
+		}
+		if payload, err := item.Envelope.OpenPayload(s.identity); err == nil {
+			if json.Valid(payload) {
+				entry.Payload = json.RawMessage(payload)
+			} else {
+				quoted, _ := json.Marshal(string(payload))
+				entry.Payload = quoted
+			}
+		} else {
+			entry.SealedTo = item.Envelope.To
+		}
+		out.Envelopes = append(out.Envelopes, entry)
+	}
+
+	results, err := s.store.TaskResults(taskID)
+	if err != nil {
+		return out, err
+	}
+	for _, rec := range results {
+		out.Results = append(out.Results, struct {
+			EnvelopeID  string    `json:"envelope_id"`
+			From        string    `json:"from"`
+			Disposition string    `json:"disposition"`
+			At          time.Time `json:"at"`
+		}{rec.EnvelopeID, rec.From, rec.Disposition, rec.At})
+	}
+
+	rounds, err := s.store.ReviewRounds(taskID)
+	if err != nil {
+		return out, err
+	}
+	for _, detail := range rounds {
+		round := struct {
+			Round            int    `json:"round"`
+			State            string `json:"state"`
+			ResultEnvelopeID string `json:"result_envelope_id"`
+			Executor         string `json:"executor"`
+			Required         int    `json:"required"`
+			Decision         string `json:"decision,omitempty"`
+			DecidedBy        string `json:"decided_by,omitempty"`
+			Seats            []struct {
+				Reviewer          string     `json:"reviewer"`
+				Verdict           string     `json:"verdict,omitempty"`
+				VerdictEnvelopeID string     `json:"verdict_envelope_id,omitempty"`
+				VerdictAt         *time.Time `json:"verdict_at,omitempty"`
+			} `json:"seats"`
+		}{
+			Round: detail.Round.Round, State: detail.Round.State,
+			ResultEnvelopeID: detail.Round.ResultEnvelopeID,
+			Executor:         detail.Round.Executor, Required: detail.Round.Required,
+			Decision: string(detail.Round.Decision), DecidedBy: detail.Round.DecidedBy,
+		}
+		for _, seat := range detail.Assignments {
+			round.Seats = append(round.Seats, struct {
+				Reviewer          string     `json:"reviewer"`
+				Verdict           string     `json:"verdict,omitempty"`
+				VerdictEnvelopeID string     `json:"verdict_envelope_id,omitempty"`
+				VerdictAt         *time.Time `json:"verdict_at,omitempty"`
+			}{seat.Reviewer, string(seat.Verdict), seat.VerdictEnvelopeID, seat.VerdictAt})
+		}
+		out.Reviews = append(out.Reviews, round)
+	}
+
+	effects, err := s.store.Effects(taskID)
+	if err != nil {
+		return out, err
+	}
+	for _, e := range effects {
+		out.Effects = append(out.Effects, struct {
+			ID            int64     `json:"id"`
+			EffectType    string    `json:"effect_type"`
+			Description   string    `json:"description"`
+			Target        string    `json:"target"`
+			From          string    `json:"from"`
+			Decision      string    `json:"decision"`
+			Code          string    `json:"code,omitempty"`
+			Rule          string    `json:"rule"`
+			Confirmed     bool      `json:"confirmed"`
+			Receipt       string    `json:"receipt,omitempty"`
+			ApprovalID    string    `json:"approval_id,omitempty"`
+			ApprovalState string    `json:"approval_state,omitempty"`
+			At            time.Time `json:"at"`
+		}{e.ID, string(e.EffectType), e.Description, e.Target, e.From,
+			string(e.Decision), string(e.Code), e.Rule, e.Confirmed, e.Receipt,
+			e.ApprovalID, e.ApprovalState, e.At})
+	}
+
+	commits, err := s.store.FalseCommits(taskID)
+	if err != nil {
+		return out, err
+	}
+	for _, c := range commits {
+		out.FalseCommits = append(out.FalseCommits, struct {
+			EnvelopeID string    `json:"envelope_id"`
+			From       string    `json:"from"`
+			Code       string    `json:"code"`
+			Detail     string    `json:"detail"`
+			Honest     bool      `json:"honest"`
+			At         time.Time `json:"at"`
+		}{c.EnvelopeID, c.From, string(c.Code), c.Detail, c.Honest, c.At})
+	}
+
+	approvals, err := s.store.ListApprovals("")
+	if err != nil {
+		return out, err
+	}
+	for _, req := range approvals {
+		if req.TaskID != taskID {
+			continue
+		}
+		out.Approvals = append(out.Approvals, struct {
+			ID             string     `json:"id"`
+			Kind           string     `json:"kind"`
+			Subject        string     `json:"subject"`
+			Detail         string     `json:"detail"`
+			RequestedBy    string     `json:"requested_by"`
+			State          string     `json:"state"`
+			DecidedBy      string     `json:"decided_by,omitempty"`
+			DecisionReason string     `json:"decision_reason,omitempty"`
+			CreatedAt      time.Time  `json:"created_at"`
+			DecidedAt      *time.Time `json:"decided_at,omitempty"`
+			ConsumedAt     *time.Time `json:"consumed_at,omitempty"`
+		}{req.ID, req.Kind, req.Subject, req.Detail, req.RequestedBy, req.State,
+			req.DecidedBy, req.DecisionReason, req.CreatedAt, req.DecidedAt, req.ConsumedAt})
+	}
+
+	overrides, err := s.store.OverrideEvents(taskID)
+	if err != nil {
+		return out, err
+	}
+	for _, ev := range overrides {
+		out.Overrides = append(out.Overrides, struct {
+			ID            string    `json:"id"`
+			Member        string    `json:"member"`
+			Source        string    `json:"source"`
+			Action        string    `json:"action"`
+			Detail        string    `json:"detail"`
+			NarrowedScope string    `json:"narrowed_scope,omitempty"`
+			EnvelopeID    string    `json:"envelope_id,omitempty"`
+			Actor         string    `json:"actor"`
+			Outcome       string    `json:"outcome"`
+			CreatedAt     time.Time `json:"created_at"`
+		}{ev.ID, ev.Member, ev.Source, ev.Action, ev.Detail, ev.NarrowedScope,
+			ev.EnvelopeID, ev.Actor, ev.Outcome, ev.CreatedAt})
+	}
+
+	versions, err := s.store.ArtifactVersionsForTask(taskID)
+	if err != nil {
+		return out, err
+	}
+	for _, v := range versions {
+		entry := struct {
+			ArtifactID  string `json:"artifact_id"`
+			Version     int    `json:"version"`
+			Mode        string `json:"mode"`
+			Size        int64  `json:"size"`
+			SHA256      string `json:"sha256"`
+			State       string `json:"state"`
+			SubmittedBy string `json:"submitted_by"`
+			Reference   string `json:"reference,omitempty"`
+			ContentB64  string `json:"content_base64,omitempty"`
+			ContentNote string `json:"content_note,omitempty"`
+		}{
+			ArtifactID: v.ArtifactID, Version: v.Version, Mode: string(v.Mode),
+			Size: v.Size, SHA256: v.SHA256, State: v.State,
+			SubmittedBy: v.SubmittedBy, Reference: v.Reference,
+		}
+		if includeArtifactContent {
+			if _, content, err := s.store.ArtifactVersionContent(v.ArtifactID, v.Version); err == nil {
+				entry.ContentB64 = base64.StdEncoding.EncodeToString(content)
+			} else {
+				entry.ContentNote = err.Error()
+			}
+		}
+		out.Artifacts = append(out.Artifacts, entry)
+	}
+
+	traces, err := s.store.TracesForTask(taskID)
+	if err != nil {
+		return out, err
+	}
+	for _, tr := range traces {
+		out.Traces = append(out.Traces, struct {
+			Seq           int64     `json:"seq"`
+			At            time.Time `json:"at"`
+			Kind          string    `json:"kind"`
+			From          string    `json:"from"`
+			To            string    `json:"to,omitempty"`
+			EnvelopeID    string    `json:"envelope_id"`
+			Scope         string    `json:"scope,omitempty"`
+			RefEnvelopeID string    `json:"ref_envelope_id,omitempty"`
+		}{tr.Seq, tr.At, tr.Kind, tr.From, tr.To, tr.EnvelopeID,
+			string(tr.Scope), tr.RefEnvelopeID})
+	}
+
+	audit, err := s.store.AuditForSubject(taskID)
+	if err != nil {
+		return out, err
+	}
+	for _, e := range audit {
+		detail := json.RawMessage(e.Detail)
+		if !json.Valid(detail) {
+			quoted, _ := json.Marshal(e.Detail)
+			detail = quoted
+		}
+		out.Audit = append(out.Audit, struct {
+			Seq    int64           `json:"seq"`
+			At     time.Time       `json:"at"`
+			Actor  string          `json:"actor"`
+			Kind   string          `json:"kind"`
+			Detail json.RawMessage `json:"detail"`
+			Hash   string          `json:"hash"`
+		}{e.Seq, e.At, e.Actor, e.Kind, detail, hex.EncodeToString(e.Hash)})
+	}
+	return out, nil
+}
