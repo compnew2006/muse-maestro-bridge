@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,6 +49,10 @@ const (
 	ApprovalKindRoleChange    = "role_change"
 	ApprovalKindInviteIssue   = "invite_issue"
 	ApprovalKindRetention     = "retention_delete"
+	// ApprovalKindEffect is a one-effect-once owner approval
+	// (ADR-0009 phase 3): subject "effect:<id>", consumed by
+	// that effect's execution confirmation, never wider.
+	ApprovalKindEffect = "effect"
 )
 
 // Approval states. Task approvals end approved/rejected (or
@@ -262,11 +267,27 @@ func createApprovalTx(tx *sql.Tx, kind, subject, taskID, actionKey string,
 	return req, nil
 }
 
-func supersedePendingApprovalsTx(tx *sql.Tx, taskID, reason string, now time.Time) error {
+// supersedePendingApprovalsTx supersedes pending approvals of
+// the named kinds only. Callers decide per path (phase 3
+// review): outcome paths moot only the task gate, never a
+// per-effect request; cancellation moots both, and the effect
+// then denies explicitly as terminal; sensitivity lowering
+// moots only the task gate (a sensitive-effect task cannot be
+// lowered at all, so no effect request can exist there).
+func supersedePendingApprovalsTx(tx *sql.Tx, taskID, reason string, now time.Time, kinds ...string) error {
+	if len(kinds) == 0 {
+		kinds = []string{ApprovalKindTaskSensitive}
+	}
+	placeholders := make([]string, len(kinds))
+	args := []any{ApprovalSuperseded, taskID, ApprovalPending}
+	for i, kind := range kinds {
+		placeholders[i] = "?"
+		args = append(args, kind)
+	}
 	_, err := tx.Exec(
 		`UPDATE owner_approvals SET state = ?
-		 WHERE task_id = ? AND state = ?`,
-		ApprovalSuperseded, taskID, ApprovalPending)
+		 WHERE task_id = ? AND state = ? AND kind IN (`+
+			strings.Join(placeholders, ",")+`)`, args...)
 	return err
 }
 
@@ -365,7 +386,8 @@ func closeOpenRoundTx(tx *sql.Tx, taskID, state string, now time.Time) error {
 // cleared. A running never-auto-retry task is refused by callers
 // before this — its fate resolves first.
 func cancelTaskOwnerTx(tx *sql.Tx, t *Task, now time.Time) error {
-	if err := supersedePendingApprovalsTx(tx, t.ID, "owner cancelled", now); err != nil {
+	if err := supersedePendingApprovalsTx(tx, t.ID, "owner cancelled", now,
+		ApprovalKindTaskSensitive, ApprovalKindEffect); err != nil {
 		return err
 	}
 	if err := closeOpenRoundTx(tx, t.ID, "cancelled", now); err != nil {
@@ -431,6 +453,39 @@ func decideApprovalTx(tx *sql.Tx, req ApprovalRequest, approve bool,
 		map[string]any{"approval_id": req.ID, "approval_kind": req.Kind,
 			"task_id": req.TaskID, "reason": reason, "source": source}, now); err != nil {
 		return req, Task{}, err
+	}
+	if req.Kind == ApprovalKindEffect {
+		// Record the per-effect decision append-only in the
+		// same transaction; the effects row itself is never
+		// updated — the effective decision derives from here.
+		effectID, err := strconv.ParseInt(strings.TrimPrefix(req.Subject, "effect:"), 10, 64)
+		if err != nil || effectID < 1 {
+			return req, Task{}, fmt.Errorf("%w: effect approval %s has malformed subject %q",
+				ErrOwnerGate, req.ID, req.Subject)
+		}
+		decision := "rejected"
+		if approve {
+			decision = "approved"
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO effect_owner_decisions (effect_seq, approval_id, decision, decided_by, reason, at)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			effectID, req.ID, decision, decidedBy, reason, nanos(now)); err != nil {
+			return req, Task{}, err
+		}
+		if _, err := appendAuditTx(tx, decidedBy, "effect.owner_decision", req.Subject,
+			map[string]any{"effect_id": effectID, "approval_id": req.ID,
+				"decision": decision, "task_id": req.TaskID, "reason": reason}, now); err != nil {
+			return req, Task{}, err
+		}
+		if req.TaskID != "" {
+			if t, found, err := getTaskTx(tx, req.TaskID); err == nil && found {
+				return req, t, nil
+			} else if err != nil {
+				return req, Task{}, err
+			}
+		}
+		return req, Task{}, nil
 	}
 	if req.Kind != ApprovalKindTaskSensitive || req.TaskID == "" {
 		return req, Task{}, nil
@@ -569,7 +624,8 @@ func (s *Store) LowerSensitivity(taskID string, target task.Sensitivity, actor, 
 }
 
 func lowerSensitivityTx(tx *sql.Tx, t *Task, target task.Sensitivity, actor, reason string, now time.Time) error {
-	if err := supersedePendingApprovalsTx(tx, t.ID, "sensitivity lowered by owner", now); err != nil {
+	if err := supersedePendingApprovalsTx(tx, t.ID, "sensitivity lowered by owner", now,
+		ApprovalKindTaskSensitive); err != nil {
 		return err
 	}
 	t.Sensitivity = target

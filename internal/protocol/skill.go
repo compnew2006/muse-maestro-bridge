@@ -17,9 +17,11 @@ import (
 // Rename transition (owner order 2026-12-14): the project is now
 // WakilMesh, because it works with any assistant that has an
 // execution environment, not only Muse. The current skill series
-// is wakilmesh/1.13.0 (1.11.0 was the rename series; 1.12.0 adds
+// is wakilmesh/1.14.0 (1.11.0 was the rename series; 1.12.0 adds
 // the ADR-0009 allowed_effects contract declaration; 1.13.0 adds
-// the effects monitor proposal/decision/confirmation flow), but the
+// the effects monitor proposal/decision/confirmation flow; 1.14.0
+// adds per-effect one-effect-once owner approval and the owner
+// effect freeze), but the
 // legacy muse-bridge/ prefix stays
 // parseable and comparable during the transition so members still
 // announcing muse-bridge/1.10.0 keep sensitive eligibility. Note
@@ -31,7 +33,7 @@ import (
 // The legacy prefix is dropped only after every live member
 // announces the new series.
 const (
-	CurrentSkillVersion      = "wakilmesh/1.13.0"
+	CurrentSkillVersion      = "wakilmesh/1.14.0"
 	MinSensitiveSkillVersion = "wakilmesh/1.10.0"
 	skillVersionPrefix       = "wakilmesh/"
 	legacySkillVersionPrefix = "muse-bridge/"
@@ -69,7 +71,7 @@ func ParseSkillVersion(v string) ([3]int, bool) {
 
 // CompareSkillVersions returns -1/0/1, or ok=false if either side
 // is not a parseable skill version. Comparison is numeric across
-// the rename: muse-bridge/1.10.0 < wakilmesh/1.13.0.
+// the rename: muse-bridge/1.10.0 < wakilmesh/1.14.0.
 func CompareSkillVersions(a, b string) (int, bool) {
 	av, aok := ParseSkillVersion(a)
 	bv, bok := ParseSkillVersion(b)
@@ -90,7 +92,7 @@ func CompareSkillVersions(a, b string) (int, bool) {
 // SkillAllowsSensitive reports whether the announced version may
 // take sensitive work. Unparseable or missing versions never do.
 // During the rename transition both series count at the same
-// numeric floor: muse-bridge/1.10.0 and wakilmesh/1.13.0 pass,
+// numeric floor: muse-bridge/1.10.0 and wakilmesh/1.14.0 pass,
 // muse-bridge/1.9.0 and below do not.
 func SkillAllowsSensitive(v string) bool {
 	cmp, ok := CompareSkillVersions(v, MinSensitiveSkillVersion)

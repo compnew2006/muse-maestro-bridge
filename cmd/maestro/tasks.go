@@ -610,9 +610,10 @@ func (c *cliEnv) cmdTaskEffects(args []string) error {
 		return nil
 	}
 	for _, e := range effects {
-		fmt.Fprintf(c.stdout, "effect %d type=%s decision=%s code=%s target=%q key=%s from=%s confirmed=%v at=%s rule=%q\n",
+		fmt.Fprintf(c.stdout, "effect %d type=%s decision=%s code=%s target=%q key=%s from=%s confirmed=%v approval=%s approval_state=%s at=%s rule=%q\n",
 			e.ID, e.EffectType, e.Decision, e.Code, e.Target,
 			e.IdempotencyKey, e.From, e.Confirmed,
+			e.ApprovalID, e.ApprovalState,
 			e.At.Format(time.RFC3339), e.Rule)
 	}
 	return nil

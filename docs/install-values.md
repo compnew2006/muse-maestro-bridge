@@ -82,11 +82,11 @@ install prompts and summarized in the skill (section 11).
    maestro prompt → filled client prompts. *Secrecy:* not secret;
    capabilities are declarations, not permissions, and a later role change
    is a sensitive action requiring owner approval before execution.
-8. **Skill version** — *Source/generator:* `wakilmesh/1.13.0` from
+8. **Skill version** — *Source/generator:* `wakilmesh/1.14.0` from
    `skill/wakilmesh/SKILL.md` in the repository at the installed commit,
    unless the owner writes another version. *Delivery:* repository →
    installed skill file on each account; announced by every member at
-   connect. *Secrecy:* not secret; a member below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.13.0`) is
+   connect. *Secrecy:* not secret; a member below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.14.0`) is
    blocked from sensitive work (execution and review) until updated.
 9. **Operating limits / quiet hours / load caps** — *Source/generator:*
    the owner's values, or "default". Maestro quotas are applied with

@@ -184,3 +184,73 @@ func (c *cliEnv) cmdTaskLowerSensitivity(args []string) error {
 	printTask(c, updated)
 	return nil
 }
+
+// Effect freeze CLI (ADR-0009 phase 3): the owner freezes or
+// unfreezes sensitive effects globally, per member, or per task;
+// effects-freezes lists what is currently in force. The local
+// CLI is the trusted operator surface, as with owner-approve.
+func (c *cliEnv) cmdEffectsFreeze(freeze bool) func([]string) error {
+	name := "effects-unfreeze"
+	if freeze {
+		name = "effects-freeze"
+	}
+	return func(args []string) error {
+		fs := c.flags(name)
+		dbPath := c.dbFlag(fs)
+		identityPath := c.identityFlag(fs)
+		mailboxURL := c.mailboxFlag(fs)
+		scope := fs.String("scope", store.FreezeScopeGlobal, "global|member|task")
+		subject := fs.String("subject", "", "member name or task id (member/task scope)")
+		reason := fs.String("reason", "", "owner reason (required, recorded)")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		var record store.EffectFreeze
+		if freeze {
+			record, err = svc.FreezeEffects(c.ctx, *scope, *subject, *reason)
+		} else {
+			record, err = svc.UnfreezeEffects(c.ctx, *scope, *subject, *reason)
+		}
+		if err != nil {
+			return err
+		}
+		verb := "frozen"
+		if !freeze {
+			verb = "unfrozen"
+		}
+		fmt.Fprintf(c.stdout, "effects %s scope=%s subject=%q reason=%q\n",
+			verb, record.Scope, record.Subject, record.Reason)
+		return nil
+	}
+}
+
+func (c *cliEnv) cmdEffectsFreezes(args []string) error {
+	fs := c.flags("effects-freezes")
+	dbPath := c.dbFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	freezes, err := st.ActiveEffectFreezes()
+	if err != nil {
+		return err
+	}
+	if len(freezes) == 0 {
+		fmt.Fprintln(c.stdout, "no effect freezes in force")
+		return nil
+	}
+	for _, f := range freezes {
+		fmt.Fprintf(c.stdout, "frozen scope=%s subject=%q by=%s at=%s reason=%q\n",
+			f.Scope, f.Subject, f.Actor, f.At.Format(time.RFC3339), f.Reason)
+	}
+	return nil
+}

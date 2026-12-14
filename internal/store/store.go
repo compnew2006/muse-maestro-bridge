@@ -48,14 +48,17 @@ import (
 // ADR-0008): results the verification gate returned, append-only.
 // v10 adds the effects log (ADR-0009 phase 2): proposed effects
 // with their deterministic decision, and execution confirmations,
-// both append-only.
+// both append-only. v11 adds per-effect owner decisions and the
+// effect freeze log (ADR-0009 phase 3), both append-only; the
+// effective decision and freeze state are derived, never updated
+// in place.
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
 // version stamp advances; no older data is touched, except that a
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 10
+const schemaVersion = 11
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -364,6 +367,69 @@ func (s *Store) migrate() error {
 		`CREATE TRIGGER IF NOT EXISTS effect_confirmations_no_delete
 			BEFORE DELETE ON effect_confirmations
 			BEGIN SELECT RAISE(ABORT, 'effect confirmations are append-only'); END`,
+		// Per-effect owner decisions (ADR-0009 phase 3): one row
+		// per decided effect approval, bound to that one effect
+		// and that one approval. The effects row keeps its
+		// original needs_approval decision forever; the effective
+		// decision is derived from this row (approved → allow,
+		// rejected → deny effect_owner_rejected).
+		`CREATE TABLE IF NOT EXISTS effect_owner_decisions (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			effect_seq INTEGER NOT NULL UNIQUE,
+			approval_id TEXT NOT NULL UNIQUE,
+			decision TEXT NOT NULL,
+			decided_by TEXT NOT NULL,
+			reason TEXT NOT NULL DEFAULT '',
+			at INTEGER NOT NULL)`,
+		`CREATE TRIGGER IF NOT EXISTS effect_owner_decisions_no_update
+			BEFORE UPDATE ON effect_owner_decisions
+			BEGIN SELECT RAISE(ABORT, 'effect owner decisions are append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS effect_owner_decisions_no_delete
+			BEFORE DELETE ON effect_owner_decisions
+			BEGIN SELECT RAISE(ABORT, 'effect owner decisions are append-only'); END`,
+		// Effect freeze log (ADR-0009 phase 3): owner freeze /
+		// unfreeze events per scope (global, member, task). The
+		// current state is the latest event per scope+subject;
+		// history is never rewritten.
+		`CREATE TABLE IF NOT EXISTS effect_freezes (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			scope TEXT NOT NULL,
+			subject TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL,
+			actor TEXT NOT NULL,
+			reason TEXT NOT NULL,
+			at INTEGER NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS effect_freezes_scope
+			ON effect_freezes (scope, subject, seq)`,
+		`CREATE TRIGGER IF NOT EXISTS effect_freezes_no_update
+			BEFORE UPDATE ON effect_freezes
+			BEGIN SELECT RAISE(ABORT, 'effect freeze log is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS effect_freezes_no_delete
+			BEFORE DELETE ON effect_freezes
+			BEGIN SELECT RAISE(ABORT, 'effect freeze log is append-only'); END`,
+		// Effect redecisions (ADR-0009 phase 3 review): a
+		// transient deny (freeze/pause/gate) is not a life
+		// sentence for the idempotency key. When the cause is
+		// gone and the member re-proposes, the monitor records
+		// a fresh decision here; the original effects row is
+		// never updated and the effective decision derives
+		// from the latest redecision (owner decision wins).
+		`CREATE TABLE IF NOT EXISTS effect_redecisions (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			effect_seq INTEGER NOT NULL,
+			decision TEXT NOT NULL,
+			code TEXT NOT NULL DEFAULT '',
+			rule TEXT NOT NULL,
+			approval_id TEXT NOT NULL DEFAULT '',
+			at INTEGER NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS effect_redecisions_effect
+			ON effect_redecisions (effect_seq, seq)`,
+		`CREATE TRIGGER IF NOT EXISTS effect_redecisions_no_update
+			BEFORE UPDATE ON effect_redecisions
+			BEGIN SELECT RAISE(ABORT, 'effect redecisions are append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS effect_redecisions_no_delete
+			BEFORE DELETE ON effect_redecisions
+			BEGIN SELECT RAISE(ABORT, 'effect redecisions are append-only'); END`,
 		// Review loop (Task 8): one round per submitted result,
 		// assignments are the quorum seats. Metadata only — verdict
 		// findings stay in the sealed verdict envelope in the queue,

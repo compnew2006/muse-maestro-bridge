@@ -16,7 +16,7 @@ import (
 // ProposeEffect sends an effect.propose to the maestro. The
 // decision returns as effect.decision in the inbox; do not
 // execute a sensitive or out-of-contract effect on your own
-// say-so — deny and needs_approval both mean stop.
+// say-so — deny means stop; needs_approval means wait for the owner's one-effect-once decision, then re-propose with the same key.
 func (c *Client) ProposeEffect(ctx context.Context, taskID string, proposal task.EffectProposal, idempotencyKey string) (SendResult, error) {
 	if err := proposal.Validate(); err != nil {
 		return SendResult{}, err

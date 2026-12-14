@@ -107,3 +107,35 @@ func TestTaskAssignExplicitEmptyAllowedEffectsRefused(t *testing.T) {
 		t.Fatal("explicit empty --allowed-effects accepted via CLI")
 	}
 }
+
+// Phase 3 CLI: owner freeze/unfreeze round-trip and listing.
+func TestEffectsFreezeCLI(t *testing.T) {
+	c := newCLI(t)
+	c.init()
+	out := c.mustRun("effects-freezes", "--db", c.db)
+	if !strings.Contains(out, "no effect freezes") {
+		t.Fatalf("freezes output = %s", out)
+	}
+	out = c.mustRun("effects-freeze", "--db", c.db, "--identity", c.ident,
+		"--scope", "global", "--reason", "incident")
+	if !strings.Contains(out, "effects frozen scope=global") {
+		t.Fatalf("freeze output = %s", out)
+	}
+	out = c.mustRun("effects-freezes", "--db", c.db)
+	if !strings.Contains(out, "frozen scope=global") || !strings.Contains(out, "incident") {
+		t.Fatalf("freezes after freeze = %s", out)
+	}
+	if code := c.run("effects-freeze", "--db", c.db, "--identity", c.ident,
+		"--scope", "member", "--subject", "nobody", "--reason", "hold"); code == 0 {
+		t.Fatal("freeze of unknown member succeeded")
+	}
+	out = c.mustRun("effects-unfreeze", "--db", c.db, "--identity", c.ident,
+		"--scope", "global", "--reason", "resolved")
+	if !strings.Contains(out, "effects unfrozen scope=global") {
+		t.Fatalf("unfreeze output = %s", out)
+	}
+	out = c.mustRun("effects-freezes", "--db", c.db)
+	if !strings.Contains(out, "no effect freezes") {
+		t.Fatalf("freezes after unfreeze = %s", out)
+	}
+}

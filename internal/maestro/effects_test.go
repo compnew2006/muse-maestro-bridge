@@ -99,3 +99,77 @@ func TestEffectProposalDecisionConfirmFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Phase 3 flow: sensitive proposal records an approval request,
+// owner approval + re-proposal yields allow, confirmation
+// consumes; an owner freeze then denies new sensitive effects.
+func TestEffectApprovalAndFreezeFlow(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	ctx := context.Background()
+	params := assignParams("task-appr", "worker-a", task.SideEffectRepeatable)
+	params.Assign.Contract = &task.Contract{
+		AllowedEffects: []task.EffectType{task.EffectInternalWrite, task.EffectExternalSend},
+	}
+	created, err := f.svc.AssignTask(ctx, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.DecideOwnerApproval(ctx, created.OwnerApprovalID, true, "approved"); err != nil {
+		t.Fatal(err)
+	}
+	f.now = t0.Add(time.Minute)
+	f.submitFrom(t, f.worker, "env-accept-appr", protocol.MessageTaskAccept,
+		"task-appr", []byte(`{"accepted":true,"plan_revision":1}`))
+	propose := func(id, key string) SubmitResult {
+		payload, _ := json.Marshal(task.EffectProposal{
+			EffectType: task.EffectExternalSend, ContextHandle: "ctx-task-appr",
+			Description: "send report", Target: "client@example.com",
+			IdempotencyKey: key, PlanRevision: 1,
+		})
+		return f.submitFrom(t, f.worker, id, protocol.MessageEffectPropose, "task-appr", payload)
+	}
+	f.now = t0.Add(10 * time.Minute)
+	result := propose("env-appr-1", "eff-send-1")
+	rec := result.EffectOutcome.Record
+	if rec.Decision != task.EffectNeedsApproval || rec.ApprovalID == "" {
+		t.Fatalf("needs-approval outcome = %+v", rec)
+	}
+	if _, _, err := f.svc.DecideOwnerApproval(ctx, rec.ApprovalID, true, "send it"); err != nil {
+		t.Fatal(err)
+	}
+	result = propose("env-appr-1-again", "eff-send-1")
+	if result.EffectOutcome.Record.Decision != task.EffectAllow ||
+		!result.EffectOutcome.Duplicate {
+		t.Fatalf("approved re-proposal = %+v", result.EffectOutcome)
+	}
+	payload, _ := json.Marshal(task.EffectConfirmation{
+		EffectID: rec.ID, IdempotencyKey: "eff-send-1",
+		Receipt: "sent", PlanRevision: 1,
+	})
+	result = f.submitFrom(t, f.worker, "env-appr-confirm", protocol.MessageEffectConfirm,
+		"task-appr", payload)
+	if !result.EffectOutcome.Record.Confirmed ||
+		result.EffectOutcome.Record.ApprovalState != "consumed" {
+		t.Fatalf("confirm outcome = %+v", result.EffectOutcome)
+	}
+
+	if _, err := f.svc.FreezeEffects(ctx, "global", "", "incident"); err != nil {
+		t.Fatal(err)
+	}
+	result = propose("env-appr-2", "eff-send-2")
+	if result.EffectOutcome.Record.Decision != task.EffectDeny ||
+		result.EffectOutcome.Record.Code != task.ErrCodeEffectFrozen {
+		t.Fatalf("frozen outcome = %+v", result.EffectOutcome)
+	}
+	if _, err := f.svc.UnfreezeEffects(ctx, "global", "", "resolved"); err != nil {
+		t.Fatal(err)
+	}
+	result = propose("env-appr-3", "eff-send-3")
+	if result.EffectOutcome.Record.Decision != task.EffectNeedsApproval {
+		t.Fatalf("unfrozen outcome = %+v", result.EffectOutcome)
+	}
+	if err := f.st.VerifyAudit(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -1,7 +1,10 @@
 # ADR-0009: Effects monitor — a deterministic decision before the effect
 
-- Status: ordered by the owner 2026-12-14 (phases 0–2 approved;
-  phases 3–6 need a later approval). Owner decision the same day:
+- Status: ordered by the owner 2026-12-14 (phases 0–2 approved
+  14:00 Cairo; phases 3–4 approved 14:33 Cairo the same day;
+  phases 5–6 need a later approval). Phase 3 is implemented by
+  the PR that carries this update; phase 4 is approved but not
+  yet implemented. Owner decision the same day:
   effect approval covers **that one effect, once** — it is consumed
   by execution and does not extend to the effect class in the task
   or to a time window unless the owner explicitly chooses wider
@@ -85,8 +88,8 @@ what exists, not a rebuild.
    Tabular rules in maestro code, no language model in the loop:
    - **deny** when the effect type is not in the contract's
      `allowed_effects`, when the task is paused/narrowed outside
-     that scope, or (phase 3) when the global freeze is on, for
-     any external effect.
+     that scope, or when an owner freeze (global, per-member, or
+     per-task) is on, for any sensitive effect.
    - **needs-approval** when the effect is in the contract but
      sensitive (everything except `read_only` and
      `internal_write`) and no recorded owner approval covers
@@ -151,11 +154,15 @@ starts before the previous one is accepted.
   execution confirmation by receipt. Acceptance: decision tests
   for every rule (allow/deny/needs-approval/duplicate); the log
   does not inflate on redelivery.
-- **Phase 3 (not approved yet):** per-effect approval scopes and
+- **Phase 3 (approved 2026-12-14 14:33 Cairo; implemented by
+  this PR):** per-effect one-effect-once approval and
   consumption; global/per-member/per-task freeze. Acceptance: a
   consumed approval never works twice; freeze denies every
-  external effect immediately and is recorded.
-- **Phase 4 (not approved yet):** gate-to-effects linkage.
+  sensitive effect immediately and is recorded, beats an
+  unconsumed approval, and leaves `read_only`/`internal_write`
+  running.
+- **Phase 4 (approved 2026-12-14 14:33 Cairo; not yet
+  implemented):** gate-to-effects linkage.
   Acceptance: fake-evidence scenarios return correctly; the
   existing gate's tests stay green.
 - **Phase 5 (not approved yet):** attack suite (instruction
