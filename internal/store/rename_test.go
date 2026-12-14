@@ -470,3 +470,34 @@ func TestRenameCarriesEffectFreezeAndSupersedesEffectApproval(t *testing.T) {
 		t.Fatalf("post-rename proposal = %+v, want effect_frozen", out2)
 	}
 }
+
+// A stale freeze under the target name from an earlier era must
+// not resurrect when an unfrozen member renames onto it.
+func TestRenameDoesNotResurrectStaleFreeze(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	// worker-b era: freeze, rename away, release the name.
+	if _, err := st.FreezeEffects(FreezeScopeMember, "worker-a",
+		"owner", "hold", t0); err != nil {
+		t.Fatal(err)
+	}
+	renameApproved(t, st, "worker-a", "worker-b")
+	if _, err := st.UnfreezeEffects(FreezeScopeMember, "worker-b",
+		"owner", "lifted", t0); err != nil {
+		t.Fatal(err)
+	}
+	renameApproved(t, st, "worker-b", "worker-c")
+	releaseApproved(t, st, "worker-a")
+	// worker-a now has a stale freeze event; renaming the
+	// unfrozen worker-c back onto it must stay unfrozen.
+	renameApproved(t, st, "worker-c", "worker-a")
+	freezes, err := st.ActiveEffectFreezes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range freezes {
+		if f.Scope == FreezeScopeMember && f.Subject == "worker-a" {
+			t.Fatalf("stale freeze resurrected: %+v", freezes)
+		}
+	}
+}

@@ -408,11 +408,15 @@ func renameMemberTx(tx *sql.Tx, member Member, to, newFingerprint, actor, reason
 	if err != nil {
 		return result, err
 	}
-	if fromFreeze != "" && fromFreeze != toFreeze {
+	desiredFreeze := "unfreeze"
+	if fromFreeze == "freeze" {
+		desiredFreeze = "freeze"
+	}
+	if desiredFreeze != toFreeze && !(desiredFreeze == "unfreeze" && toFreeze == "") {
 		if _, err := tx.Exec(
 			`INSERT INTO effect_freezes (scope, subject, action, actor, reason, at)
 			 VALUES (?, ?, ?, ?, ?, ?)`,
-			FreezeScopeMember, to, fromFreeze, "owner",
+			FreezeScopeMember, to, desiredFreeze, "owner",
 			"carried across member rename "+from+" -> "+to+": "+reason,
 			nanos(now)); err != nil {
 			return result, err
