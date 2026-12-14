@@ -19,9 +19,9 @@ import (
 )
 
 // cmdEvidenceExport writes one task's evidence bundle for the
-// owner: 0600, refuses to overwrite, audited with the bundle
-// hash. If the audit write fails the file is removed — there is
-// no unaudited export copy.
+// owner: 0600, refuses to overwrite, intent audited before
+// writing and completion audited with the bundle hash. If the
+// completion audit fails the file is removed.
 func (c *cliEnv) cmdEvidenceExport(args []string) error {
 	fs := c.flags("evidence-export")
 	dbPath := c.dbFlag(fs)
@@ -45,6 +45,15 @@ func (c *cliEnv) cmdEvidenceExport(args []string) error {
 	bundle, err := svc.ExportEvidence(*taskID, *includeContent)
 	if err != nil {
 		return err
+	}
+	// Audit the intent before any bytes land: a crash between
+	// write and completion audit still leaves a record that an
+	// export was started for this task and file.
+	if _, err := st.AppendAudit("maestro", "evidence.export_started", *taskID,
+		map[string]any{
+			"file": filepath.Base(*outPath), "artifact_content": *includeContent,
+		}, time.Now().UTC()); err != nil {
+		return fmt.Errorf("evidence export refused: audit failed: %w", err)
 	}
 	raw, err := json.MarshalIndent(bundle, "", "  ")
 	if err != nil {
@@ -130,9 +139,10 @@ func (c *cliEnv) cmdEvidencePurge(args []string) error {
 	}
 	_, _ = st.ClearAlerts("owner_approval_needed:"+*approval, result.TaskID, now)
 	fmt.Fprintf(c.stdout,
-		"purged task %s evidence: queue_deleted=%d queue_pending_kept=%d artifact_content_purged=%d effects_redacted=%d receipts_redacted=%d false_commits_redacted=%d overrides_redacted=%d approvals_redacted=%d envelope_digest=%s\n",
+		"purged task %s evidence: queue_deleted=%d queue_pending_kept=%d artifact_content_purged=%d artifact_chunks_deleted=%d canonical_purged=%d project_brief_tombstoned=%v effects_redacted=%d receipts_redacted=%d false_commits_redacted=%d overrides_redacted=%d approvals_redacted=%d envelope_digest=%s\n",
 		result.TaskID, result.QueueDeleted, result.QueuePendingKept,
-		result.ArtifactContentPurged, result.EffectsRedacted, result.ReceiptsRedacted,
+		result.ArtifactContentPurged, result.ArtifactChunksDeleted, result.CanonicalPurged,
+		result.ProjectBriefTombstoned, result.EffectsRedacted, result.ReceiptsRedacted,
 		result.FalseCommitsRedacted, result.OverridesRedacted, result.ApprovalsRedacted,
 		result.EnvelopeDigest)
 	if result.QueuePendingKept > 0 {

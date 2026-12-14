@@ -845,10 +845,12 @@ only; there is no web dashboard.
   retention never deletes mail tied to a non-terminal task or the
   accepted result envelope of record. One terminal task's evidence
   content (accepted/cancelled/outcome_resolved) is deleted only by
-  owner-approved `maestro evidence-purge`: acked envelopes, artifact
-  bytes, brief text, and free-text log detail go; hashes, metadata,
-  decisions, and the audit chain — including the purge entry with its
-  envelope digest — remain. `maestro evidence-export` is the owner's
+  owner-approved `maestro evidence-purge`, bound to the exact scope the
+  owner was shown: acked envelopes, artifact bytes and chunks, brief
+  text (including the project-step copy), and free-text log detail go;
+  hashes, metadata, decisions, and the audit chain — including the purge
+  entry with its envelope digest, and any free text quoted inside
+  historical audit details until audit retention — remain. `maestro evidence-export` is the owner's
   audited 0600 bundle of one task, taken before a purge to keep the
   content outside the maestro. What the bridge cannot do: reach into
   your account. Your client queue, downloaded files, and memory copies

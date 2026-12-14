@@ -55,7 +55,8 @@ import (
 // the old name stays reserved, routing in-flight mail and
 // refusing invite/join/rename onto it, until owner-approved
 // release. v13 (evidence access/retention, ADR-0012) makes the
-// false_commits/effects/effect_confirmations no-update triggers
+// false_commits/effects/effect_confirmations/effect-owner-decision/
+// effect-freeze no-update triggers
 // retention-guard-gated, like audit/traces deletion already was,
 // so an owner-approved evidence purge can redact free-text detail
 // inside its transaction and nowhere else.
@@ -408,6 +409,7 @@ func (s *Store) migrate() error {
 			at INTEGER NOT NULL)`,
 		`CREATE TRIGGER IF NOT EXISTS effect_owner_decisions_no_update
 			BEFORE UPDATE ON effect_owner_decisions
+			WHEN NOT EXISTS (SELECT 1 FROM retention_guard WHERE id = 1 AND active = 1)
 			BEGIN SELECT RAISE(ABORT, 'effect owner decisions are append-only'); END`,
 		`CREATE TRIGGER IF NOT EXISTS effect_owner_decisions_no_delete
 			BEFORE DELETE ON effect_owner_decisions
@@ -428,6 +430,7 @@ func (s *Store) migrate() error {
 			ON effect_freezes (scope, subject, seq)`,
 		`CREATE TRIGGER IF NOT EXISTS effect_freezes_no_update
 			BEFORE UPDATE ON effect_freezes
+			WHEN NOT EXISTS (SELECT 1 FROM retention_guard WHERE id = 1 AND active = 1)
 			BEGIN SELECT RAISE(ABORT, 'effect freeze log is append-only'); END`,
 		`CREATE TRIGGER IF NOT EXISTS effect_freezes_no_delete
 			BEFORE DELETE ON effect_freezes
@@ -673,6 +676,14 @@ func (s *Store) migrate() error {
 			BEFORE UPDATE ON effect_confirmations
 			WHEN NOT EXISTS (SELECT 1 FROM retention_guard WHERE id = 1 AND active = 1)
 			BEGIN SELECT RAISE(ABORT, 'effect confirmations are append-only'); END`},
+		{"effect_owner_decisions_no_update", `CREATE TRIGGER effect_owner_decisions_no_update
+			BEFORE UPDATE ON effect_owner_decisions
+			WHEN NOT EXISTS (SELECT 1 FROM retention_guard WHERE id = 1 AND active = 1)
+			BEGIN SELECT RAISE(ABORT, 'effect owner decisions are append-only'); END`},
+		{"effect_freezes_no_update", `CREATE TRIGGER effect_freezes_no_update
+			BEFORE UPDATE ON effect_freezes
+			WHEN NOT EXISTS (SELECT 1 FROM retention_guard WHERE id = 1 AND active = 1)
+			BEGIN SELECT RAISE(ABORT, 'effect freeze log is append-only'); END`},
 	} {
 		var def string
 		err := s.db.QueryRow(
@@ -684,10 +695,21 @@ func (s *Store) migrate() error {
 		if strings.Contains(def, "retention_guard") {
 			continue
 		}
-		if _, err := s.db.Exec(`DROP TRIGGER ` + trig.name); err != nil {
+		// Swap in one transaction: a crash never leaves the log
+		// without its no-update trigger.
+		tx, err := s.db.Begin()
+		if err != nil {
 			return fmt.Errorf("store: migrate: %w", err)
 		}
-		if _, err := s.db.Exec(trig.ddl); err != nil {
+		if _, err := tx.Exec(`DROP TRIGGER ` + trig.name); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("store: migrate: %w", err)
+		}
+		if _, err := tx.Exec(trig.ddl); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("store: migrate: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("store: migrate: %w", err)
 		}
 	}

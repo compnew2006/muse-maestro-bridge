@@ -111,13 +111,20 @@ through evidence purge below.
 ### Evidence purge (owner-approved, one task)
 
 `maestro evidence-purge --task <id> --reason …` records a
-one-shot owner approval (`kind=evidence_purge`, bound to the
-task and the reason, category irreversible deletion); after
-`owner-approve`, `maestro evidence-purge --approval <id>`
-executes exactly that purge once. Refused without approval, and
-refused for a task not in a purgeable terminal state — checked
-at request **and** again at execution, so a stale approval
-cannot purge a task that went back to work.
+one-shot owner approval (`kind=evidence_purge`, category
+irreversible deletion) bound to the task, the reason, and the
+exact scope the owner is shown — acked-envelope count and
+digest, pending count, artifact content/chunk counts,
+redaction counts, project-brief presence, and a warning when
+canonical artifact content is in scope (purging it breaks
+fetching that version for every task). After `owner-approve`,
+`maestro evidence-purge --approval <id>` executes exactly that
+purge once. Refused without approval, refused for a task not
+in a purgeable terminal state, and refused **unspent** if the
+scope changed since the request (mail acked, late artifact, an
+earlier purge) — checked at request and again at execution, so
+an approval never deletes more or different content than the
+owner approved; re-request instead.
 
 What it removes, in one transaction, audited as
 `evidence.purged` with counts and an aggregate SHA-256 over the
@@ -128,25 +135,38 @@ deleted envelopes (id + wire hash):
   unacknowledged mail is kept and counted, never silently lost,
   and a later purge after acknowledgement removes it;
 - artifact version **content** submitted under the task
-  (fetching it afterwards fails visibly as purged);
-- the brief text in `assign_payload`, replaced by a tombstone
-  brief that preserves title, classification, sensitive actions,
-  plan revision, and the contract (so the context handle of
-  record does not change);
+  (fetching it afterwards fails visibly as purged), incomplete
+  uploads' chunk bytes, and version reference/decision-reason
+  text;
+- the brief text in `tasks.assign_payload` **and** its verbatim
+  copy in `project_steps.assign_payload` for a project-step
+  task, replaced by a tombstone brief that preserves title,
+  classification, sensitive actions, plan revision, and the
+  contract (so the context handle of record does not change);
 - free-text detail in the task's effects log
-  (description/target), effect receipts, false-commit details,
-  override details/narrowed scope, and approval
-  details/decision reasons — redacted to a purge marker inside
-  the retention guard (schema v13 makes those three append-only
-  update triggers guard-gated, exactly like audit/traces
-  deletion already was; outside the guard they still abort).
+  (description/target), effect receipts, effect owner-decision
+  and task-freeze reasons, false-commit details, override
+  details/narrowed scope, and approval
+  details/decision reasons/action keys (the effect-approval
+  key copies target+description) — redacted to a purge marker
+  inside the retention guard (schema v13 makes those five
+  append-only update triggers guard-gated, exactly like
+  audit/traces deletion already was; outside the guard they
+  still abort, and the trigger swap on existing databases is
+  transactional).
 
 What remains, deliberately: the task row and title, result and
 review metadata (envelope ids, dispositions, seats, verdicts),
 effect decisions/codes/rules, artifact version metadata with
 SHA-256 and size, traces, and the audit chain including the
 purge entry itself. The record still proves who did what, when,
-and under which approval; it no longer holds the content.
+and under which approval. Honest limit: some historical audit
+details quote free text (an override reason, an approval
+detail, a gate-return detail), and purge does not rewrite the
+audit chain — those copies remain until audit-prefix retention
+removes them; new effect-decision audit entries no longer copy
+the effect target. Purge removes the content surfaces, not
+every quoted fragment in the accountability log.
 Member-side copies and relay ciphertext are outside the
 maestro's reach (skill agreement above); backups taken before a
 purge still contain the content and carry the same sensitivity
@@ -168,12 +188,15 @@ owner: task record and brief, every queue envelope for the task
 a member are listed as metadata with the recipient named, never
 fabricated), result/review/effect/false-commit/approval/
 override records, artifact version metadata (content base64
-only on the explicit flag), traces, and the audit entries for
-the task. The file is created 0600, refuses to overwrite, and
-the export is audited (`evidence.exported`, with the bundle's
-SHA-256); if the audit write fails the file is removed, so
-there is no unaudited export copy. Export before purge is the
-owner's way to keep the content outside the maestro.
+only on the explicit flag — `file.chunk` envelope payloads are
+artifact bytes too and are omitted, marked, without it), traces,
+and the audit entries for the task. The file is created 0600
+and refuses to overwrite; intent is audited before writing
+(`evidence.export_started`) and completion after
+(`evidence.exported`, with the bundle's SHA-256), and if the
+completion audit fails the file is removed. Export before
+purge is the owner's way to keep the content outside the
+maestro.
 
 ## Consequences
 
@@ -186,3 +209,11 @@ owner's way to keep the content outside the maestro.
   tests, not by a new retention duration: the owner has not set
   one, so the documented default stays keep-forever until he
   does. Setting durations later is configuration, not code.
+- Known limits, stated: artifact-to-task linkage is the
+  submitter-asserted envelope task id (the maestro does not
+  verify the submitter participated in that task at upload), so
+  access/export/purge scope inherits that claim; participant
+  access does not expire, and a member pending re-confirmation
+  after key rotation keeps participant fetch rights (revocation
+  still blocks at envelope accept). Tightening either is a
+  later owner decision, not silently assumed here.

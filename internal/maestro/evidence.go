@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"time"
 
+	"wakilmesh/internal/protocol"
 	"wakilmesh/internal/store"
 )
 
@@ -56,6 +57,10 @@ type EvidenceExport struct {
 		AckedAt    *time.Time      `json:"acked_at,omitempty"`
 		Payload    json.RawMessage `json:"payload,omitempty"`
 		SealedTo   string          `json:"sealed_to,omitempty"`
+		// PayloadOmitted names why an openable payload is not in
+		// the bundle (artifact chunk bytes without the explicit
+		// content flag).
+		PayloadOmitted string `json:"payload_omitted,omitempty"`
 	} `json:"envelopes"`
 	Results []struct {
 		EnvelopeID  string    `json:"envelope_id"`
@@ -205,21 +210,27 @@ func (s *Service) ExportEvidence(taskID string, includeArtifactContent bool) (Ev
 	}
 	for _, item := range queue {
 		entry := struct {
-			EnvelopeID string          `json:"envelope_id"`
-			From       string          `json:"from"`
-			To         string          `json:"to"`
-			Type       string          `json:"type"`
-			Status     string          `json:"status"`
-			EnqueuedAt time.Time       `json:"enqueued_at"`
-			AckedAt    *time.Time      `json:"acked_at,omitempty"`
-			Payload    json.RawMessage `json:"payload,omitempty"`
-			SealedTo   string          `json:"sealed_to,omitempty"`
+			EnvelopeID     string          `json:"envelope_id"`
+			From           string          `json:"from"`
+			To             string          `json:"to"`
+			Type           string          `json:"type"`
+			Status         string          `json:"status"`
+			EnqueuedAt     time.Time       `json:"enqueued_at"`
+			AckedAt        *time.Time      `json:"acked_at,omitempty"`
+			Payload        json.RawMessage `json:"payload,omitempty"`
+			SealedTo       string          `json:"sealed_to,omitempty"`
+			PayloadOmitted string          `json:"payload_omitted,omitempty"`
 		}{
 			EnvelopeID: item.Envelope.ID, From: item.Envelope.From,
 			To: item.Envelope.To, Type: string(item.Envelope.Type),
 			Status: item.Status, EnqueuedAt: item.EnqueuedAt, AckedAt: item.AckedAt,
 		}
-		if payload, err := item.Envelope.OpenPayload(s.identity); err == nil {
+		if item.Envelope.Type == protocol.MessageFileChunk && !includeArtifactContent {
+			// Chunk payloads ARE artifact bytes (base64); they
+			// ride along only under the explicit content flag,
+			// exactly like artifact_versions content.
+			entry.PayloadOmitted = "artifact chunk bytes; pass --include-artifact-content"
+		} else if payload, err := item.Envelope.OpenPayload(s.identity); err == nil {
 			if json.Valid(payload) {
 				entry.Payload = json.RawMessage(payload)
 			} else {

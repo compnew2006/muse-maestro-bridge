@@ -125,6 +125,20 @@ func TestFileRequestAccessCheckedAndExport(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), `"task-1"`) {
 		t.Fatalf("export does not marshal: %v", err)
 	}
+	// Default export carries no artifact bytes anywhere, chunk
+	// envelopes included (PR #40 review repair).
+	if strings.Contains(string(raw), "ZXZpZGVuY2UgYnl0ZXM=") {
+		t.Fatal("default export contains artifact chunk bytes")
+	}
+	omitted := false
+	for _, env := range bundle.Envelopes {
+		if env.Type == string(protocol.MessageFileChunk) && env.PayloadOmitted != "" && env.Payload == nil {
+			omitted = true
+		}
+	}
+	if !omitted {
+		t.Fatalf("chunk envelope payload not marked omitted: %+v", bundle.Envelopes)
+	}
 	if _, err := f.svc.ExportEvidence("task-nope", false); err == nil {
 		t.Fatal("export of unknown task succeeded")
 	}

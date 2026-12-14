@@ -277,3 +277,89 @@ func TestCanAccessArtifactParticipantsOnly(t *testing.T) {
 		t.Fatal("unknown version access did not error")
 	}
 }
+
+// Review repair (PR #40): purge also tombstones the project-step
+// brief copy and deletes incomplete-upload chunk bytes, the
+// approval binds the exact scope (a change refuses unspent), and
+// canonical content is warned about in the approval detail.
+func TestEvidencePurgeProjectBriefChunksAndScopeBinding(t *testing.T) {
+	st, _ := openTemp(t)
+	acceptedTaskWithEvidence(t, st)
+	// Project-step brief copy + a receiving version with chunks.
+	if _, err := st.db.Exec(
+		`INSERT INTO projects (project_id, title, goal, state, spec_hash, created_by, created_at, updated_at)
+		 VALUES ('proj-1', 'P', 'g', 'running', 'h', 'maestro', ?, ?)`, nanos(t0), nanos(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(
+		`INSERT INTO project_steps (project_id, step_id, position, title, member, candidates,
+		 assign_payload, task_id, state)
+		 VALUES ('proj-1', 's1', 0, 'Step', 'worker-a', '[]',
+		         '{"goal":"secret goal text"}', 'task-1', 'accepted')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(
+		`INSERT INTO artifact_versions
+		 (artifact_id, version, base_version, mode, size, sha256, chunk_count, state,
+		  conflict, submitted_by, task_id, reference, content, created_at)
+		 VALUES ('art-1', 2, 1, 'transfer', 5, 'x', 1, 'receiving', 0, 'worker-a', 'task-1', '', NULL, ?)`,
+		nanos(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(
+		`INSERT INTO artifact_chunks (artifact_id, version, idx, sha256, data)
+		 VALUES ('art-1', 2, 0, 'y', 'chunk-bytes')`); err != nil {
+		t.Fatal(err)
+	}
+
+	req, err := st.RequestEvidencePurge("task-1", "maestro", "delete content", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(req.Detail, "WARNING") || !strings.Contains(req.Detail, "canonical") {
+		t.Fatalf("canonical warning missing from approval detail: %s", req.Detail)
+	}
+	if _, _, err := st.DecideOwnerApproval(req.ID, true, "owner", "approved", t0); err != nil {
+		t.Fatal(err)
+	}
+	// Scope changes after approval (pending notice acked):
+	// execution refuses unspent.
+	if _, err := st.AckQueue("worker-a", []string{"env-note1"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ExecuteEvidencePurge(req.ID, "maestro", t0); !errors.Is(err, ErrEvidencePurgeRefused) {
+		t.Fatalf("scope-changed purge err = %v", err)
+	}
+	approval, found, err := st.GetApproval(req.ID)
+	if err != nil || !found || approval.State != ApprovalApproved {
+		t.Fatalf("approval after refused purge = %+v found=%v err=%v", approval, found, err)
+	}
+	// Fresh request binds the new scope and executes.
+	req2, err := st.RequestEvidencePurge("task-1", "maestro", "delete content", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.DecideOwnerApproval(req2.ID, true, "owner", "approved", t0); err != nil {
+		t.Fatal(err)
+	}
+	result, err := st.ExecuteEvidencePurge(req2.ID, "maestro", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.ProjectBriefTombstoned || result.ArtifactChunksDeleted != 1 ||
+		result.CanonicalPurged != 1 || result.QueuePendingKept != 0 {
+		t.Fatalf("purge result = %+v", result)
+	}
+	var stepPayload string
+	if err := st.db.QueryRow(
+		`SELECT assign_payload FROM project_steps WHERE task_id = 'task-1'`).Scan(&stepPayload); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stepPayload, "secret goal text") {
+		t.Fatalf("project brief survived purge: %s", stepPayload)
+	}
+	var chunks int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM artifact_chunks`).Scan(&chunks); err != nil || chunks != 0 {
+		t.Fatalf("artifact chunks after purge = %d err=%v", chunks, err)
+	}
+}

@@ -129,7 +129,9 @@ func (s *Service) handleFileRequest(ctx context.Context, env protocol.Envelope) 
 			"file-notice:"+env.ID+":artifact_request_refused")
 		return
 	}
-	if err := s.SendArtifact(ctx, env.From, req.ArtifactID, req.Version, env.ID); err != nil {
+	// Distribute exactly the version access was checked against,
+	// never a re-resolved canonical that moved in between.
+	if err := s.SendArtifact(ctx, env.From, req.ArtifactID, record.Version, env.ID); err != nil {
 		s.cfg.Logger.Warn("file request refused", "member", env.From,
 			"artifact", req.ArtifactID, "version", req.Version, "error", err)
 		detail, _ := json.Marshal(map[string]any{
