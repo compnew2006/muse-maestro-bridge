@@ -72,6 +72,7 @@ const usage = `usage: maestro <command> [flags]
   owner-reject     record owner rejection (task cancelled)
   owner-override   relay owner intervention: pause|narrow|escalate only
   owner-resume     resume an owner pause (maestro: relayed only; owner: any)
+  task-effects  list a task's effect log (proposals, decisions, confirmations)
   task-dispatch dispatch available-queue tasks to available members
   task-check-stuck  escalate stuck tasks to the maestro
   traces        show collaboration traces (memory/handoff/review, metadata only)
@@ -131,6 +132,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"task-cancel": c.cmdTaskCancel, "review-open": c.cmdReviewOpen,
 		"review-decide": c.cmdReviewDecide, "review-replace-seat": c.cmdReviewReplaceSeat, "task-raise-sensitivity": c.cmdTaskRaiseSensitivity,
 		"task-dispatch": c.cmdTaskDispatch, "task-check-stuck": c.cmdTaskCheckStuck,
+		"task-effects":           c.cmdTaskEffects,
 		"task-lower-sensitivity": c.cmdTaskLowerSensitivity,
 		"owner-approvals":        c.cmdOwnerApprovals,
 		"owner-approve":          c.cmdOwnerDecide(true), "owner-reject": c.cmdOwnerDecide(false),

@@ -119,6 +119,14 @@ func (b *MaestroBridge) SubmitResult(context.Context, SubmitResultInput) (Envelo
 	return EnvelopeOutput{}, fmt.Errorf("%w: submit_result is member-only; the maestro cannot fabricate a member result", ErrForbidden)
 }
 
+func (b *MaestroBridge) ProposeEffect(context.Context, ProposeEffectInput) (EnvelopeOutput, error) {
+	return EnvelopeOutput{}, fmt.Errorf("%w: propose_effect is member-only; the maestro decides effects, it does not propose them", ErrForbidden)
+}
+
+func (b *MaestroBridge) ConfirmEffect(context.Context, ConfirmEffectInput) (EnvelopeOutput, error) {
+	return EnvelopeOutput{}, fmt.Errorf("%w: confirm_effect is member-only; the maestro cannot fabricate an execution receipt", ErrForbidden)
+}
+
 func (b *MaestroBridge) ReviewVerdict(context.Context, ReviewVerdictInput) (EnvelopeOutput, error) {
 	return EnvelopeOutput{}, fmt.Errorf("%w: review_verdict is member-only; the maestro cannot fabricate a reviewer verdict", ErrForbidden)
 }

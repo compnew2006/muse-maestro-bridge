@@ -219,7 +219,7 @@ func structured(t *testing.T, res *sdk.CallToolResult) map[string]any {
 	return out
 }
 
-func TestToolSchemasListExactlyFiveTools(t *testing.T) {
+func TestToolSchemasListExactlySevenTools(t *testing.T) {
 	f := newMaestroFixture(t)
 	session := connect(t, bridgemcp.NewMaestroBridge(f.svc))
 	list, err := session.ListTools(context.Background(), nil)
@@ -231,6 +231,8 @@ func TestToolSchemasListExactlyFiveTools(t *testing.T) {
 		"ask_memory":     {"to", "question", "why_needed"},
 		"submit_result":  {"task_id", "outcome", "evidence", "open_risks", "plan_revision"},
 		"review_verdict": {"task_id", "verdict", "reason", "findings", "result_ref", "round"},
+		"propose_effect": {"task_id", "effect_type", "context_handle", "description", "target", "effect_key", "plan_revision"},
+		"confirm_effect": {"task_id", "effect_id", "effect_key", "receipt", "plan_revision"},
 		"team_status":    {},
 	}
 	if len(list.Tools) != len(want) {

@@ -136,11 +136,28 @@ const (
 	ErrCodeFindingSafety       ErrorCode = "finding_safety"
 	ErrCodeFindingContract     ErrorCode = "finding_contract_violation"
 	ErrCodeFindingUnverifiable ErrorCode = "finding_unverifiable"
+	// Effects-monitor decision codes (ADR-0009, maestro → member).
+	ErrCodeEffectDeniedOutOfContract ErrorCode = "effect_denied_out_of_contract"
+	ErrCodeEffectNeedsOwnerApproval  ErrorCode = "effect_needs_owner_approval"
+	ErrCodeEffectDuplicate           ErrorCode = "effect_duplicate"
+	ErrCodeEffectFrozen              ErrorCode = "effect_frozen"
 )
 
 func (c ErrorCode) Valid() bool {
 	return c.IsGateCode() || c.IsResultErrorCode() ||
-		c.IsDeclineCode() || c.IsBlockerCode() || c.IsFindingCode()
+		c.IsDeclineCode() || c.IsBlockerCode() || c.IsFindingCode() ||
+		c.IsEffectCode()
+}
+
+// IsEffectCode reports whether c is an effects-monitor decision
+// code — the only category an effect.decision code may carry.
+func (c ErrorCode) IsEffectCode() bool {
+	switch c {
+	case ErrCodeEffectDeniedOutOfContract, ErrCodeEffectNeedsOwnerApproval,
+		ErrCodeEffectDuplicate, ErrCodeEffectFrozen:
+		return true
+	}
+	return false
 }
 
 // IsGateCode reports whether c is a verification-gate return code

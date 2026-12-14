@@ -135,6 +135,30 @@ type ReviewVerdictInput struct {
 	IdempotencyKey string   `json:"idempotency_key,omitempty" jsonschema:"retry-safe key; same key and content dedups"`
 }
 
+// ProposeEffectInput is one effect proposal to the maestro's
+// deterministic monitor (ADR-0009). The decision returns later as
+// effect.decision; deny and needs_approval both mean stop.
+type ProposeEffectInput struct {
+	TaskID         string `json:"task_id" jsonschema:"task the effect belongs to"`
+	EffectType     string `json:"effect_type" jsonschema:"external_send, external_publish, spend, delete_overwrite, settings_change, disclose, internal_write, or read_only"`
+	ContextHandle  string `json:"context_handle" jsonschema:"contract context handle echoed from task.assign"`
+	Description    string `json:"description" jsonschema:"what the effect does"`
+	Target         string `json:"target" jsonschema:"who or what the effect acts on"`
+	EffectKey      string `json:"effect_key" jsonschema:"idempotency key for this effect; redelivery is the same effect, never a second one"`
+	PlanRevision   int    `json:"plan_revision" jsonschema:"plan revision this proposal answers"`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"envelope retry-safe key; same key and content dedups"`
+}
+
+// ConfirmEffectInput is the execution receipt for an allowed effect.
+type ConfirmEffectInput struct {
+	TaskID         string `json:"task_id" jsonschema:"task the effect belongs to"`
+	EffectID       int64  `json:"effect_id" jsonschema:"effect id from the allow decision"`
+	EffectKey      string `json:"effect_key" jsonschema:"the proposal's effect idempotency key"`
+	Receipt        string `json:"receipt" jsonschema:"execution receipt: what happened, with its reference"`
+	PlanRevision   int    `json:"plan_revision" jsonschema:"plan revision this confirmation answers"`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"envelope retry-safe key; same key and content dedups"`
+}
+
 // TeamStatusInput takes no arguments: status is scoped by the host
 // identity, never widened by the caller.
 type TeamStatusInput struct{}
@@ -201,16 +225,18 @@ type Bridge interface {
 	AskMemory(ctx context.Context, in AskMemoryInput) (EnvelopeOutput, error)
 	SubmitResult(ctx context.Context, in SubmitResultInput) (EnvelopeOutput, error)
 	ReviewVerdict(ctx context.Context, in ReviewVerdictInput) (EnvelopeOutput, error)
+	ProposeEffect(ctx context.Context, in ProposeEffectInput) (EnvelopeOutput, error)
+	ConfirmEffect(ctx context.Context, in ConfirmEffectInput) (EnvelopeOutput, error)
 	TeamStatus(ctx context.Context, in TeamStatusInput) (TeamStatusOutput, error)
 }
 
 const noWake = "MCP does not wake anyone: the envelope travels the bridge and the recipient's persistent client delivers and wakes."
 
-// NewServer builds the MCP server exposing exactly the five bridge
+// NewServer builds the MCP server exposing the bridge
 // tools over the given host identity.
 func NewServer(bridge Bridge) *sdk.Server {
 	server := sdk.NewServer(&sdk.Implementation{
-		Name: "wakilmesh", Version: "1.12.0",
+		Name: "wakilmesh", Version: "1.13.0",
 	}, &sdk.ServerOptions{
 		Instructions: "Bridge tools for an awake agent. " + noWake +
 			" You act only as the host identity; sensitive work still waits for owner approval.",
@@ -244,6 +270,21 @@ func NewServer(bridge Bridge) *sdk.Server {
 			"Member-only; verdicts never go reviewer-to-reviewer. " + noWake,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in ReviewVerdictInput) (*sdk.CallToolResult, EnvelopeOutput, error) {
 		out, err := bridge.ReviewVerdict(ctx, in)
+		return nil, out, err
+	})
+	sdk.AddTool(server, &sdk.Tool{
+		Name: "propose_effect",
+		Description: "Propose an effect to the maestro's deterministic monitor before executing it (ADR-0009). " +
+			"Member-only. The decision returns as effect.decision; deny and needs_approval both mean stop. " + noWake,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in ProposeEffectInput) (*sdk.CallToolResult, EnvelopeOutput, error) {
+		out, err := bridge.ProposeEffect(ctx, in)
+		return nil, out, err
+	})
+	sdk.AddTool(server, &sdk.Tool{
+		Name:        "confirm_effect",
+		Description: "Confirm execution of an allowed effect with its receipt. Member-only. " + noWake,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in ConfirmEffectInput) (*sdk.CallToolResult, EnvelopeOutput, error) {
+		out, err := bridge.ConfirmEffect(ctx, in)
 		return nil, out, err
 	})
 	sdk.AddTool(server, &sdk.Tool{

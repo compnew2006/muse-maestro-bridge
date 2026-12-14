@@ -28,7 +28,18 @@
   members), so declaring sensitive effects waits until member
   binaries are upgraded — an older binary fails closed at parse,
   never silently trusted. Lowering sensitivity is refused for
-  sensitive-effect tasks, like listed actions.
+  sensitive-effect tasks, like listed actions. Phase 1 merged as
+  PR #34. Phase 2: the monitor itself — `effect.propose` /
+  `effect.decision` / `effect.confirm` envelopes, deterministic
+  allow/deny/needs-approval rules against `allowed_effects`,
+  append-only `effects` + `effect_confirmations` log (schema v10)
+  with audit events in the accept transaction, structured effect
+  codes, idempotency-key duplicate handling, client
+  `effect-propose`/`effect-confirm`, MCP `propose_effect`/
+  `confirm_effect`, maestro `task-effects`, skill
+  `wakilmesh/1.13.0` (floor stays 1.10.0). Sensitive in-contract
+  effects return `needs_approval` until phase 3 implements
+  per-effect owner approval; they do not proceed meanwhile.
 
 - **Renamed to WakilMesh (2026-12-14, owner order 11:18 Cairo):**
   the project works with any assistant that has an execution

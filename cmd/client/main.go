@@ -74,6 +74,8 @@ const usage = `usage: client <command> [flags]
   file-reference register an oversize artifact by reference + hash
   file-request  fetch an artifact version (0 = canonical) from the maestro
   file-list     received artifacts and their local assembly state
+  effect-propose  propose an effect to the maestro monitor before executing it
+  effect-confirm  confirm an allowed effect with its execution receipt
   chat-opened   answer chat.open: side chat opened (--topic [--chat-title] [--chat-id])
   chat-unavailable  answer chat.open: could not open (--topic --reason
                 no_side_chat_tool|owner_must_open|other [--detail])
@@ -113,6 +115,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"file-upload":            c.cmdFileUpload, "file-reference": c.cmdFileReference,
 		"file-request": c.cmdFileRequest, "file-list": c.cmdFileList,
 		"chat-opened": c.cmdChatOpened, "chat-unavailable": c.cmdChatUnavailable,
+		"effect-propose": c.cmdEffectPropose, "effect-confirm": c.cmdEffectConfirm,
 	}
 	fn, ok := commands[args[0]]
 	if !ok {

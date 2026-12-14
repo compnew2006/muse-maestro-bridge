@@ -450,6 +450,16 @@ func (c *Client) Send(ctx context.Context, params SendParams) (SendResult, error
 	if params.Type == protocol.MessageTaskAssign {
 		return SendResult{}, fmt.Errorf("client: task.assign comes only from the maestro")
 	}
+	// Effects-monitor direction (ADR-0009): proposals and
+	// confirmations go to the maestro only; decisions come only
+	// from the maestro.
+	if params.Type == protocol.MessageEffectDecision {
+		return SendResult{}, fmt.Errorf("client: effect.decision comes only from the maestro")
+	}
+	if (params.Type == protocol.MessageEffectPropose || params.Type == protocol.MessageEffectConfirm) &&
+		params.To != c.maestroName {
+		return SendResult{}, fmt.Errorf("client: %s goes to the maestro only, not %q", params.Type, params.To)
+	}
 	if params.Type == protocol.MessageEscalate &&
 		task.IsOwnerEscalateKind(task.EscalateKind(params.Payload)) {
 		if params.To != c.maestroName {
@@ -797,12 +807,17 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 		task.IsOwnerEscalateKind(task.EscalateKind(payload)) {
 		return reject("owner_escalate_misdirected", true)
 	}
+	if env.Type == protocol.MessageEffectDecision && env.From != c.maestroName {
+		return reject("effect_decision_not_maestro", true)
+	}
 	switch env.Type {
 	case protocol.MessageTaskAccept, protocol.MessageTaskProgress, protocol.MessageTaskResult,
 		protocol.MessageReviewVerdict:
 		return reject("task_lifecycle_misdirected", true)
 	case protocol.MessageChatOpened, protocol.MessageChatUnavailable:
 		return reject("chat_reply_misdirected", true)
+	case protocol.MessageEffectPropose, protocol.MessageEffectConfirm:
+		return reject("effect_misdirected", true)
 	}
 
 	var outcome processOutcome
