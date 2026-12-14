@@ -206,6 +206,21 @@ The wake event carries exactly one message claimed for you, with
 5. `owner.override` is top priority: stop conflicting work first, then
    reply.
 
+### Maestro wake (ADR-0010)
+
+The maestro agent is woken the same way members are: register a
+Muse hook at a 5-second interval running `maestro hook`. It
+prints `silent`, or `wake` plus JSON items — unread local mail,
+open meaningful alerts, stuck/awaiting-review tasks — claimed
+durably with a renotify window so nothing is lost and routine
+polls stay silent. On wake the maestro agent reads payloads with
+`maestro inbox`, processes each item for real (answers
+`memory.ask`, acts on `escalate`, opens review, resolves stuck,
+surfaces alerts to the owner), then `maestro inbox-ack --seq N`
+and `maestro ack-alert --id N` per handled item, and reports to
+the owner. Without this hook the maestro is deaf between manual
+checks; installing it is part of maestro setup, not optional.
+
 ## 4. Task lifecycle
 
 New → assigned → running → awaiting review → accepted / returned for
@@ -266,7 +281,11 @@ and recorded, and a reply on an old `plan_revision` is refused as
   final approved one; any late result (after reassignment, a second one
   during review, or after acceptance) is recorded in the task's result
   log with a maestro alert and replaces nothing. A result from a
-  non-assignee or without prior acceptance is refused and recorded.
+  non-assignee is refused and recorded. A signed result from the
+  assignee without a prior explicit accept is itself the accept
+  (ADR-0010, recorded as implicit): it still passes the contract
+  gate and review, so send `task.accept` first as the norm, but a
+  result is never lost for a missing accept.
 - **never-auto-retry:** your disappearance in the middle of a task of this
   class does not make it "stuck" and reassignable; it becomes
   `outcome_unknown`: reassignment, resume, and cancellation are all held

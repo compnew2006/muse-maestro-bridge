@@ -56,6 +56,9 @@ const usage = `usage: maestro <command> [flags]
   revoke        revoke a member identity (reason required, audited)
   send          seal and queue/route a maestro envelope
   queue         show unacknowledged queued mail
+  hook          maestro wake adapter: silent|wake + JSON items (5s hook)
+  inbox         unread local mail with payloads (woken agent reads here)
+  inbox-ack     ack processed local mail (--seq N | --all)
   task-assign   assign a task to a named member, or --available queue
   tasks         list task lifecycle records   task-show  one task + results
   task-reassign reassign after decline/stuck (reason recorded)
@@ -125,6 +128,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"presence": c.cmdPresence, "chat-open": c.cmdChatOpen,
 		"confirm": c.cmdConfirm, "role": c.cmdRole, "revoke": c.cmdRevoke,
 		"send": c.cmdSend, "queue": c.cmdQueue, "alerts": c.cmdAlerts,
+		"hook": c.cmdHook, "inbox": c.cmdInbox, "inbox-ack": c.cmdInboxAck,
 		"task-assign": c.cmdTaskAssign, "tasks": c.cmdTasks,
 		"task-show": c.cmdTaskShow, "task-reassign": c.cmdTaskReassign,
 		"task-resume": c.cmdTaskResume, "task-resolve": c.cmdTaskResolve,
