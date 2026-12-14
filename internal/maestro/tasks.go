@@ -566,14 +566,16 @@ func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, o
 				s.cfg.Logger.Warn("dispatch after result", "error", err)
 			}
 		case store.ResultReturnedUnverified:
-			// Verification gate return (ADR-0008): the member is
+			// Verification gate return (ADR-0008; effects
+			// linkage ADR-0009 phase 4 returns here too as
+			// contract_violation): the member is
 			// told the structured code and the handle to echo,
 			// the return is in the durable log, and the task
 			// stays theirs to repair — no review opens. An
 			// honest structured error is alerted as itself,
 			// never as a false commit.
 			s.notifyMemberCoded(ctx, env.From, "task_result_returned", env.TaskID,
-				fmt.Sprintf("result %s for task %s was returned unverified (%s: %s); the task stays %s — resubmit echoing context_handle %q with the contract's required verification evidence, or an honest structured error",
+				fmt.Sprintf("result %s for task %s was returned unverified (%s: %s); the task stays %s — resubmit echoing context_handle %q with the contract's required verification evidence and executed_effects declaring every confirmed effect, or an honest structured error",
 					env.ID, env.TaskID, outcome.ErrorCode, outcome.ErrorDetail,
 					outcome.Task.State, outcome.ContextHandle),
 				outcome.ErrorCode, outcome.ContextHandle,

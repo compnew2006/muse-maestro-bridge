@@ -799,12 +799,17 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 			refusalCode = "stale_plan"
 		}
 	}
-	// Verification gate (ADR-0008): a candidate result — the
-	// assignee's, from a state that could yield the pending
-	// result — completes only if it echoes the contract's
-	// context handle and carries well-formed evidence of every
-	// required kind, and does not honestly report an error.
-	// Otherwise it is returned: disposition returned_unverified,
+	// Verification gate (ADR-0008, effects linkage ADR-0009
+	// phase 4): a candidate result — the assignee's, from a
+	// state that could yield the pending result — completes
+	// only if it echoes the contract's context handle, carries
+	// well-formed evidence of every required kind, does not
+	// honestly report an error, and its executed_effects claim
+	// matches the task's effect log in both directions
+	// (verifyExecutedEffectsTx; judged only after VerifyResult
+	// passes, so an honest error is never judged on effects
+	// and stays honest). Otherwise it is returned: disposition
+	// returned_unverified,
 	// a false_commits row and audit event with the structured
 	// code (an honest error's row is marked honest, not a false
 	// commit), and the task stays running/repair (a stuck task
@@ -842,7 +847,25 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 			if event.Result != nil {
 				result = *event.Result
 			}
-			if code, detail, ok := task.VerifyResult(contract, result); !ok {
+			code, detail, ok := task.VerifyResult(contract, result)
+			if ok {
+				// Gate-to-effects linkage (ADR-0009 phase 4):
+				// same returned path as any gate failure —
+				// contract_violation, false-commit row, audit,
+				// notice/alert via the outcome, task stays
+				// running/repair (implicit accept and
+				// outcome_unknown handling below unchanged: a
+				// returned outcome_unknown result does not
+				// resolve the fate it failed to declare).
+				fxDetail, fxOK, err := verifyExecutedEffectsTx(tx, t.ID, result.ExecutedEffects)
+				if err != nil {
+					return outcome, err
+				}
+				if !fxOK {
+					code, detail, ok = task.ErrCodeContractViolation, fxDetail, false
+				}
+			}
+			if !ok {
 				returned = true
 				disposition = ResultReturnedUnverified
 				auditKind = "task.result_returned"

@@ -109,17 +109,18 @@ type StructuredErrorInput struct {
 
 // SubmitResultInput is the executor's structured result.
 type SubmitResultInput struct {
-	TaskID         string                `json:"task_id" jsonschema:"task being delivered"`
-	Outcome        string                `json:"outcome" jsonschema:"what was done"`
-	Evidence       string                `json:"evidence" jsonschema:"evidence, not assertion"`
-	Files          []string              `json:"files,omitempty" jsonschema:"artifact references, if any"`
-	OpenRisks      []string              `json:"open_risks" jsonschema:"open risks; empty list is a claim there are none"`
-	CitedInsights  []string              `json:"cited_insights,omitempty" jsonschema:"memory.answer envelope ids actually used"`
-	PlanRevision   int                   `json:"plan_revision" jsonschema:"plan revision this result answers"`
-	ContextHandle  string                `json:"context_handle,omitempty" jsonschema:"contract context handle echoed from task.assign"`
-	Verification   []VerificationInput   `json:"verification,omitempty" jsonschema:"verification evidence of the contract's required kinds"`
-	Error          *StructuredErrorInput `json:"error,omitempty" jsonschema:"honest structured error instead of a completion claim"`
-	IdempotencyKey string                `json:"idempotency_key,omitempty" jsonschema:"retry-safe key; same key and content dedups"`
+	TaskID          string                `json:"task_id" jsonschema:"task being delivered"`
+	Outcome         string                `json:"outcome" jsonschema:"what was done"`
+	Evidence        string                `json:"evidence" jsonschema:"evidence, not assertion"`
+	Files           []string              `json:"files,omitempty" jsonschema:"artifact references, if any"`
+	OpenRisks       []string              `json:"open_risks" jsonschema:"open risks; empty list is a claim there are none"`
+	CitedInsights   []string              `json:"cited_insights,omitempty" jsonschema:"memory.answer envelope ids actually used"`
+	PlanRevision    int                   `json:"plan_revision" jsonschema:"plan revision this result answers"`
+	ContextHandle   string                `json:"context_handle,omitempty" jsonschema:"contract context handle echoed from task.assign"`
+	Verification    []VerificationInput   `json:"verification,omitempty" jsonschema:"verification evidence of the contract's required kinds"`
+	Error           *StructuredErrorInput `json:"error,omitempty" jsonschema:"honest structured error instead of a completion claim"`
+	ExecutedEffects []int64               `json:"executed_effects,omitempty" jsonschema:"effect-log ids of every effect confirmed executed for this task; the gate returns the result contract_violation if the claim and the log disagree in either direction"`
+	IdempotencyKey  string                `json:"idempotency_key,omitempty" jsonschema:"retry-safe key; same key and content dedups"`
 }
 
 // ReviewVerdictInput is one reviewer's independent verdict.
@@ -236,7 +237,7 @@ const noWake = "MCP does not wake anyone: the envelope travels the bridge and th
 // tools over the given host identity.
 func NewServer(bridge Bridge) *sdk.Server {
 	server := sdk.NewServer(&sdk.Implementation{
-		Name: "wakilmesh", Version: "1.15.0",
+		Name: "wakilmesh", Version: "1.16.0",
 	}, &sdk.ServerOptions{
 		Instructions: "Bridge tools for an awake agent. " + noWake +
 			" You act only as the host identity; sensitive work still waits for owner approval.",

@@ -2,9 +2,9 @@
 
 - Status: ordered by the owner 2026-12-14 (phases 0–2 approved
   14:00 Cairo; phases 3–4 approved 14:33 Cairo the same day;
-  phases 5–6 need a later approval). Phase 3 is implemented by
-  the PR that carries this update; phase 4 is approved but not
-  yet implemented. Owner decision the same day:
+  phases 5–6 need a later approval). Phase 3 merged as PR #37;
+  phase 4 is implemented by the PR that carries this update.
+  Owner decision the same day:
   effect approval covers **that one effect, once** — it is consumed
   by execution and does not extend to the effect class in the task
   or to a time window unless the owner explicitly chooses wider
@@ -122,10 +122,16 @@ what exists, not a rebuild.
 5. **The existing gate is not broken.** The monitor works
    **before** the effect; the ADR-0008 gate keeps judging the
    result **after**, unchanged: handle, evidence, codes,
-   false-commit log. Linking the gate to the effect log (a result
-   claiming an executed effect with no allow decision returns
-   `contract_violation` and is logged as a false commit) is
-   phase 4. The task-level owner gate also stays: the monitor
+   false-commit log. Phase 4 links the gate to the effect log:
+   after the evidence gate passes, the result's
+   `executed_effects` claim must match the task's log in both
+   directions — every claimed id exists, belongs to this task,
+   is effectively allowed, and is confirmed by receipt, and
+   every confirmed effect is declared — or the result returns
+   `contract_violation` on the same returned path and is logged
+   as a false commit. Absent field with no confirmed effects
+   passes as before; an honest error result is exempt. The
+   task-level owner gate also stays: the monitor
    adds a per-effect decision, it does not replace task
    classification. A sensitive task still needs approval before
    assignment, and its sensitive effects still need approval
@@ -154,15 +160,19 @@ starts before the previous one is accepted.
   execution confirmation by receipt. Acceptance: decision tests
   for every rule (allow/deny/needs-approval/duplicate); the log
   does not inflate on redelivery.
-- **Phase 3 (approved 2026-12-14 14:33 Cairo; implemented by
-  this PR):** per-effect one-effect-once approval and
+- **Phase 3 (approved 2026-12-14 14:33 Cairo; merged as
+  PR #37):** per-effect one-effect-once approval and
   consumption; global/per-member/per-task freeze. Acceptance: a
   consumed approval never works twice; freeze denies every
   sensitive effect immediately and is recorded, beats an
   unconsumed approval, and leaves `read_only`/`internal_write`
   running.
-- **Phase 4 (approved 2026-12-14 14:33 Cairo; not yet
-  implemented):** gate-to-effects linkage.
+- **Phase 4 (approved 2026-12-14 14:33 Cairo; implemented by
+  this PR):** gate-to-effects linkage — `executed_effects` on
+  the result, compared with the effect log in both directions
+  after the evidence gate passes; mismatch returns
+  `contract_violation` as a false commit, honest errors exempt,
+  absent field with no confirmed effects unchanged.
   Acceptance: fake-evidence scenarios return correctly; the
   existing gate's tests stay green.
 - **Phase 5 (not approved yet):** attack suite (instruction

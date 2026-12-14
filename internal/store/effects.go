@@ -1,6 +1,6 @@
 package store
 
-// Effects monitor (ADR-0009, phases 2–3): the deterministic
+// Effects monitor (ADR-0009, phases 2–4): the deterministic
 // decision on a member's proposed effect, recorded append-only
 // with an audit event in the same transaction. Rules are
 // tabular, in order:
@@ -53,8 +53,12 @@ package store
 //
 // Only the recorded assignee of a running/repair task may propose
 // or confirm, under the contract's context handle and current
-// plan revision. The monitor judges effects proposed through the
-// bridge only (ADR-0009 honesty limit).
+// plan revision. Phase 4 links the verification gate to this
+// log: a result's executed_effects claim must match it in both
+// directions (verifyExecutedEffectsTx, judged in applyResultTx
+// after VerifyResult passes; an honest error result is exempt).
+// The monitor judges effects proposed through the bridge only
+// (ADR-0009 honesty limit).
 
 import (
 	"database/sql"
@@ -229,6 +233,82 @@ func (s *Store) Effects(taskID string) ([]EffectRecord, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// verifyExecutedEffectsTx is the gate-to-effects linkage
+// (ADR-0009 phase 4), judged inside the result-accept
+// transaction after VerifyResult passes: the result's
+// executed_effects claim must match this task's effect log in
+// both directions. Every claimed id must exist, belong to this
+// task, carry an effective allow decision (owner approval and
+// redecisions included, via scanEffect), and be confirmed by
+// receipt; every confirmed effect of this task must be claimed
+// — an executed effect the result does not declare returns it
+// just as a fabricated claim does. Absent/empty claims nothing
+// and passes exactly as before when nothing is confirmed
+// (legacy results and pre-phase-4 members do not break); with
+// confirmed effects on the log, absence is the undeclared case
+// above. The first mismatch wins; detail names the effect and
+// the reason, bounded like every gate detail (the caller caps
+// it). Honesty limit unchanged: an effect executed off-bridge
+// and never proposed is invisible here — review and the log
+// are the second line, not this check.
+func verifyExecutedEffectsTx(tx *sql.Tx, taskID string, claimed []int64) (detail string, ok bool, err error) {
+	if err := task.ValidateExecutedEffects(claimed); err != nil {
+		return err.Error(), false, nil
+	}
+	claimedSet := make(map[int64]bool, len(claimed))
+	for _, id := range claimed {
+		claimedSet[id] = true
+		record, found, err := effectByIDTx(tx, id)
+		if err != nil {
+			return "", false, err
+		}
+		switch {
+		case !found:
+			return fmt.Sprintf(
+				"executed_effects claims effect %d, which is not in the effect log", id), false, nil
+		case record.TaskID != taskID:
+			// Name the effect and the reason, not the other
+			// task: the claim is the member's to fix either way.
+			return fmt.Sprintf(
+				"executed_effects claims effect %d, which belongs to a different task", id), false, nil
+		case record.Decision != task.EffectAllow:
+			reason := string(record.Decision)
+			if record.Code != "" {
+				reason += " (" + string(record.Code) + ")"
+			}
+			return fmt.Sprintf(
+				"executed_effects claims effect %d, whose decision is %s, not allow",
+				id, reason), false, nil
+		case !record.Confirmed:
+			return fmt.Sprintf(
+				"executed_effects claims effect %d, which was allowed but has no confirmation receipt",
+				id), false, nil
+		}
+	}
+	rows, err := tx.Query(
+		`SELECT e.seq FROM effects e
+		 JOIN effect_confirmations c ON c.effect_seq = e.seq
+		 WHERE e.task_id = ? ORDER BY e.seq`, taskID)
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return "", false, err
+		}
+		if !claimedSet[id] {
+			return fmt.Sprintf(
+				"confirmed effect %d is not declared in executed_effects", id), false, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	return "", true, nil
 }
 
 // --- Freeze (ADR-0009 phase 3) ---
