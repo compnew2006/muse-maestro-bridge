@@ -179,6 +179,9 @@ func TestClientPeerRename(t *testing.T) {
 	if err := f.client.RenamePeer("reviewer-a", "reviewer-b", peer.Fingerprint()); err == nil {
 		t.Fatal("peer rename with the old fingerprint accepted")
 	}
+	if err := f.client.RenamePeer("reviewer-a", "owner", renamed.Fingerprint()); err == nil {
+		t.Fatal("peer rename to owner accepted")
+	}
 	if err := f.client.RenamePeer("reviewer-a", "reviewer-b", renamed.Fingerprint()); err != nil {
 		t.Fatal(err)
 	}
@@ -313,8 +316,9 @@ func TestDaemonAdoptsRenameFromAnotherProcess(t *testing.T) {
 	}
 }
 
-// Chain A->B->C: every previous name stays acceptable for mail,
-// and the client refuses to take a previous name (or owner) back.
+// Chain A->B->C: every previous name stays acceptable for mail;
+// owner is refused, and renaming back to a previous name works
+// (following a maestro rename-back after release).
 func TestClientRenameChainPreviousNames(t *testing.T) {
 	f := newFixture(t, nil)
 	f.join()
@@ -338,12 +342,6 @@ func TestClientRenameChainPreviousNames(t *testing.T) {
 	moveToken("worker-b", "worker-c")
 	if got := f.client.PreviousMembers(); len(got) != 2 || got[0] != "worker-b" || got[1] != "worker-a" {
 		t.Fatalf("previous members = %v, want [worker-b worker-a]", got)
-	}
-	if _, _, err := f.client.Rename("worker-c", "worker-a"); err == nil {
-		t.Fatal("rename back to a previous name accepted")
-	}
-	if _, _, err := f.client.Rename("worker-c", "worker-b"); err == nil {
-		t.Fatal("rename back to the immediate previous name accepted")
 	}
 	if _, _, err := f.client.Rename("worker-c", "owner"); err == nil {
 		t.Fatal("rename to owner accepted")
@@ -375,5 +373,29 @@ func TestClientRenameChainPreviousNames(t *testing.T) {
 	}
 	if result.Accepted != 2 || result.Rejected != 0 {
 		t.Fatalf("poll = %+v, want both previous-name mails accepted", result)
+	}
+}
+
+// Rename-back: C -> A restores the original fingerprint and the
+// previous list drops A (mail to B and C still opens).
+func TestClientRenameBackToPreviousName(t *testing.T) {
+	f := newFixture(t, nil)
+	f.join()
+	origFP := f.client.Fingerprint()
+	if _, _, err := f.client.Rename("worker-a", "worker-b"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.client.Rename("worker-b", "worker-c"); err != nil {
+		t.Fatal(err)
+	}
+	_, newFP, err := f.client.Rename("worker-c", "worker-a")
+	if err != nil {
+		t.Fatalf("rename back: %v", err)
+	}
+	if newFP != origFP {
+		t.Fatalf("renamed-back fingerprint = %s, want original %s", newFP, origFP)
+	}
+	if got := f.client.PreviousMembers(); len(got) != 2 || got[0] != "worker-c" || got[1] != "worker-b" {
+		t.Fatalf("previous members = %v, want [worker-c worker-b]", got)
 	}
 }

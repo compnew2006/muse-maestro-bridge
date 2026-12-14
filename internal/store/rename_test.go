@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -399,5 +400,73 @@ func TestRenameRevokesNewNameInvitesAndApprovals(t *testing.T) {
 	}
 	if live != 0 {
 		t.Fatalf("live invites for either name = %d, want 0", live)
+	}
+}
+
+// Rebase repair: member-scope effect freeze (phase 3 live state
+// keyed by name) survives a rename, and a per-effect approval
+// granted before the rename is superseded instead of stranded.
+func TestRenameCarriesEffectFreezeAndSupersedesEffectApproval(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	contract := createEffectTask(t, st, "task-eff-rename",
+		[]task.EffectType{task.EffectExternalSend})
+	p := task.EffectProposal{
+		ContextHandle: contract.ContextHandle, PlanRevision: 1,
+		EffectType: task.EffectExternalSend, IdempotencyKey: "eff-rename-1",
+		Description: "send the report", Target: "client@example.com",
+	}
+	out := propose(t, st, "task-eff-rename", "env-eff-rename", p)
+	if out.Record.Decision != task.EffectNeedsApproval || out.Record.ApprovalID == "" {
+		t.Fatalf("proposal outcome = %+v", out)
+	}
+	if _, _, err := st.DecideOwnerApproval(out.Record.ApprovalID, true,
+		"owner", "approved", t0.Add(11*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FreezeEffects(FreezeScopeMember, "worker-a",
+		"owner", "incident hold", t0.Add(12*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	result := renameApproved(t, st, "worker-a", "worker-b")
+	if result.SupersededApprovals < 1 {
+		t.Fatalf("superseded approvals = %d, want effect approval counted",
+			result.SupersededApprovals)
+	}
+	req, found, err := st.GetApproval(out.Record.ApprovalID)
+	if err != nil || !found || req.State != ApprovalSuperseded {
+		t.Fatalf("effect approval state=%q found=%v err=%v, want superseded",
+			req.State, found, err)
+	}
+	freezes, err := st.ActiveEffectFreezes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundFreeze := false
+	for _, f := range freezes {
+		if f.Scope == FreezeScopeMember && f.Subject == "worker-b" {
+			foundFreeze = true
+		}
+	}
+	if !foundFreeze {
+		t.Fatalf("active freezes = %+v, want member freeze carried to worker-b", freezes)
+	}
+	// A sensitive proposal under the new name is still frozen.
+	var out2 EffectOutcome
+	err = st.withTxAudited(func(tx *sql.Tx) error {
+		var err error
+		p2 := p
+		p2.IdempotencyKey = "eff-rename-2"
+		out2, err = applyEffectEventTx(tx,
+			protocol.Envelope{ID: "env-eff-rename-2", From: "worker-b", TaskID: "task-eff-rename"},
+			EffectEvent{Proposal: &p2}, t0.Add(13*time.Minute))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out2.Record.Code != task.ErrCodeEffectFrozen {
+		t.Fatalf("post-rename proposal = %+v, want effect_frozen", out2)
 	}
 }

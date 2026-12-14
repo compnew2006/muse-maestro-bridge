@@ -161,14 +161,12 @@ func (c *Client) Rename(from, to string) (oldFingerprint, newFingerprint string,
 	if to == "owner" {
 		return "", "", fmt.Errorf("client: member name %q is reserved for the owner", to)
 	}
-	if c.isPreviousName(to) {
-		// A previous name is a reserved alias at the maestro
-		// until explicitly released; taking it back locally
-		// would split identity from the roster. A rename back
-		// is a new maestro rename after release, never this.
-		return "", "", fmt.Errorf(
-			"client: %q is a previous name of this member (reserved alias); refusing to take it back", to)
-	}
+	// Renaming back to a previous name is allowed: it is how
+	// the client follows a maestro rename-back after the owner
+	// released the name. The maestro side refuses the rename
+	// while the name is still reserved, so a local rename-back
+	// without that sequence simply will not announce — the
+	// operator sequence is maestro first, then this.
 	if to == c.maestroName {
 		return "", "", fmt.Errorf("client: %q is the pinned maestro name", to)
 	}
@@ -186,7 +184,13 @@ func (c *Client) Rename(from, to string) (oldFingerprint, newFingerprint string,
 		return "", "", err
 	}
 	now := c.now().UTC()
-	previous := strings.Join(append([]string{from}, c.PreviousMembers()...), ",")
+	prev := []string{from}
+	for _, name := range c.PreviousMembers() {
+		if name != to {
+			prev = append(prev, name)
+		}
+	}
+	previous := strings.Join(prev, ",")
 	// Database first: Open completes a crash-interrupted rename
 	// from previous_member (see above).
 	if err := c.tx(func(tx *sql.Tx) error {
@@ -277,6 +281,9 @@ func (c *Client) RenamePeer(from, to, fingerprint string) error {
 	defer c.mu.Unlock()
 	if from == c.maestroName || to == c.maestroName {
 		return ErrMaestroPinned
+	}
+	if to == "owner" {
+		return fmt.Errorf("client: member name %q is reserved for the owner", to)
 	}
 	if !protocol.ValidMemberName(to) {
 		return fmt.Errorf("client: invalid member name %q", to)

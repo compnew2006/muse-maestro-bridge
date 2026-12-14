@@ -363,6 +363,61 @@ func renameMemberTx(tx *sql.Tx, member Member, to, newFingerprint, actor, reason
 	if n, _ := res.RowsAffected(); n > 0 {
 		result.SupersededApprovals = int(n)
 	}
+	// Per-effect approvals (ADR-0009 phase 3) name the effect,
+	// not the member, in subject; the member is bound in the
+	// action key. They die with the rename too: after it, the
+	// effect row still names the old member and a re-proposal
+	// under the new name cannot spend the approval, so leaving
+	// it approved would strand it forever. The member
+	// re-proposes with a fresh key under the new name.
+	res, err = tx.Exec(
+		`UPDATE owner_approvals SET state = ?
+		 WHERE kind = ? AND state IN (?, ?)
+		   AND subject IN (SELECT 'effect:' || seq FROM effects
+		                   WHERE from_member = ?)`,
+		ApprovalSuperseded, ApprovalKindEffect,
+		ApprovalPending, ApprovalApproved, from)
+	if err != nil {
+		return result, err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		result.SupersededApprovals += int(n)
+	}
+	// Member-scope effect freeze is live state keyed by name in
+	// an append-only log: carry it across explicitly, or a
+	// rename would silently lift an owner freeze. Mirror the
+	// old name's latest action onto the new name when they
+	// differ (a stale freeze under the new name from an earlier
+	// era must not resurrect either).
+	latestFreeze := func(name string) (string, error) {
+		var action string
+		err := tx.QueryRow(
+			`SELECT action FROM effect_freezes
+			 WHERE scope = ? AND subject = ? ORDER BY seq DESC LIMIT 1`,
+			FreezeScopeMember, name).Scan(&action)
+		if err == sql.ErrNoRows {
+			return "", nil
+		}
+		return action, err
+	}
+	fromFreeze, err := latestFreeze(from)
+	if err != nil {
+		return result, err
+	}
+	toFreeze, err := latestFreeze(to)
+	if err != nil {
+		return result, err
+	}
+	if fromFreeze != "" && fromFreeze != toFreeze {
+		if _, err := tx.Exec(
+			`INSERT INTO effect_freezes (scope, subject, action, actor, reason, at)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			FreezeScopeMember, to, fromFreeze, "owner",
+			"carried across member rename "+from+" -> "+to+": "+reason,
+			nanos(now)); err != nil {
+			return result, err
+		}
+	}
 	// Earlier aliases pointing at the old name now point at the
 	// final name, so A->B->C routes A straight to C.
 	if _, err := tx.Exec(
