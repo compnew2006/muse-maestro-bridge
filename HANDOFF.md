@@ -2,6 +2,18 @@
 
 ## Current status (English summary, 2026-12-14)
 
+- **Two-reviewer + interruption trial: local protocol proof done,
+  live proof owed (2026-12-14, owner order; evaluation
+  condition):** `TestTrialTwoReviewersRepairInterruptRecover`
+  proves two independent reviewers (sealed requests, no verdict
+  leak), split-verdict tie-break to repair, maestro restart
+  mid-review with verdict kept and byte-identical redelivery not
+  double-counted, acceptance exactly once, reject-and-close, and
+  audit chain intact. Guide: `docs/two-reviewer-trial.md`. This
+  is local identities only; the live two-real-account rerun is
+  ready in the same guide and waits on Instinct781 resuming plus
+  a second real reviewer. No invite sent to the evaluating
+  account.
 - **Evidence access/retention/purge/export implemented
   (2026-12-14, owner order; the "clear rules for access to
   evidence and its deletion" condition from the second-account
