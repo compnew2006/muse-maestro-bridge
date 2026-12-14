@@ -354,8 +354,8 @@ func TestSchemaV1MigratesToCurrent(t *testing.T) {
 		`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != "11" {
-		t.Fatalf("schema_version=%q, want 11", version)
+	if version != "12" {
+		t.Fatalf("schema_version=%q, want 12", version)
 	}
 	if _, err := reopened.ListTasks(""); err != nil {
 		t.Fatalf("tasks after migration: %v", err)
@@ -365,6 +365,9 @@ func TestSchemaV1MigratesToCurrent(t *testing.T) {
 	}
 	if _, err := reopened.ListProjects(""); err != nil {
 		t.Fatalf("projects after migration: %v", err)
+	}
+	if aliases, err := reopened.ListAliases(); err != nil || len(aliases) != 0 {
+		t.Fatalf("aliases after migration: %d err=%v", len(aliases), err)
 	}
 	if members, err := reopened.ListMembers(); err != nil || len(members) != 3 {
 		t.Fatalf("members after migration: %d err=%v", len(members), err)

@@ -8,7 +8,7 @@
 stops being the manual relay between chats.**
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
-[![Skill](https://img.shields.io/badge/skill-wakilmesh%2F1.14.0-6E56CF?style=flat-square)](skill/wakilmesh/SKILL.md)
+[![Skill](https://img.shields.io/badge/skill-wakilmesh%2F1.15.0-6E56CF?style=flat-square)](skill/wakilmesh/SKILL.md)
 [![Stars](https://img.shields.io/github/stars/compnew2006/wakilmesh?style=flat-square&logo=github&label=Stars)](https://github.com/compnew2006/wakilmesh/stargazers)
 [![Last commit](https://img.shields.io/github/last-commit/compnew2006/wakilmesh?style=flat-square&logo=github)](https://github.com/compnew2006/wakilmesh/commits/main)
 
@@ -87,8 +87,11 @@ Member environments have no documented stable inbound address, so transport
 goes through a mailbox in the owner's own Cloudflare account. It is a
 relay, not a trust root: joining uses one-time invites, member
 fingerprints are confirmed by the owner from each member's own chat,
-and updates are signed with a separately pinned update key. Full
-picture: [docs/architecture.md](docs/architecture.md).
+and updates are signed with a separately pinned update key. A member
+can be renamed under owner approval without losing keys, confirmation,
+tasks, or history; the old name stays reserved and routing until the
+owner explicitly releases it ([ADR-0011](docs/adr/0011-member-rename.md)).
+Full picture: [docs/architecture.md](docs/architecture.md).
 
 ## Install in three steps
 

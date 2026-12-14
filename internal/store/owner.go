@@ -53,6 +53,10 @@ const (
 	// (ADR-0009 phase 3): subject "effect:<id>", consumed by
 	// that effect's execution confirmation, never wider.
 	ApprovalKindEffect = "effect"
+	// Member rename and old-name release (ADR-0011): identity
+	// acts, gated like role changes.
+	ApprovalKindMemberRename      = "member_rename"
+	ApprovalKindMemberNameRelease = "member_name_release"
 )
 
 // Approval states. Task approvals end approved/rejected (or
@@ -1424,6 +1428,9 @@ func (s *Store) RequestInvite(member string, role protocol.Role, ttl time.Durati
 	}
 	var req ApprovalRequest
 	err := s.withTxAudited(func(tx *sql.Tx) error {
+		if err := guardReservedNameTx(tx, member); err != nil {
+			return &rejection{err}
+		}
 		key, _ := json.Marshal(inviteKey{Member: member, Role: string(role),
 			TTLSeconds: int64(ttl / time.Second)})
 		var err error

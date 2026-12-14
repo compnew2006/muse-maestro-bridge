@@ -40,7 +40,7 @@ func (s *Service) afterEffectOutcome(ctx context.Context, env protocol.Envelope,
 	}
 	if outcome.Record.Decision == task.EffectNeedsApproval {
 		s.raiseAlert(ctx, fmt.Sprintf("effect_needs_approval:%d", outcome.Record.ID),
-			env.From, fmt.Sprintf(
+			s.canonical(env.From), fmt.Sprintf(
 				"effect %d (%s, target %s) on task %s needs recorded owner approval for this effect before execution; approval %s; description: %s. Approve or reject with owner-approve/owner-reject --approval %s.",
 				outcome.Record.ID, outcome.Record.EffectType, outcome.Record.Target,
 				env.TaskID, outcome.Record.ApprovalID, outcome.Record.Description,

@@ -58,3 +58,25 @@ backlog drained through the new code. Redeploy/rollback procedure:
    send/pull/acknowledge, then repeated failed join attempts reaching 429.
 4. Roll back on any breakage: redeploy `prototype/mailbox/worker.js` with
    the same bindings; D1 data is untouched in either direction.
+
+## Renaming a member (ADR-0011)
+
+No Worker change and no new token: auth resolves the token hash
+to whatever `member_id` the row carries. After the maestro
+rename executes (`maestro rename --approval …`) and before the
+member runs `client rename`, the operator runs
+`rename-member.sql` against this D1 database with the two names
+substituted, as one batch in order: an in-SQL guard first
+refuses (before any write) unless the old row exists and the
+new name is free, then `members.member_id` and unacked
+`messages` sender/recipient move to the new name, unused
+invites bound to either name are deleted, `token_hash` is
+untouched. Verify with
+the SELECTs in that file (exactly the new row; zero unacked mail
+under the old name), then the member renames locally and
+announces. If the D1 step fails or is delayed, the member stays
+connected under the old name — the maestro routes the reserved
+old name to the new roster row — and the step is simply retried.
+Never seed a mailbox invite for the old name until the maestro
+side releases it (`maestro rename-release`): a join under the
+old name would overwrite the renamed member's token row.

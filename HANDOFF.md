@@ -2,6 +2,39 @@
 
 ## Current status (English summary, 2026-12-14)
 
+- **Member rename implemented, not yet live (2026-12-14, owner
+  order 14:32 Cairo):** rename `instinct` -> `instinct781`
+  instead of a fresh join. The colliding `instinct781` invites
+  were cancelled first (protocol invite revoked at the maestro;
+  unused mailbox invite hash deleted from D1 and verified gone).
+  ADR-0011: owner-approved one-shot `maestro rename` (role/invite
+  pattern), keys/roles/confirmation/tasks/reviews/queue/history
+  preserved in one transaction, fingerprint changes with the
+  name and both are linked in the `member.renamed` audit entry,
+  old name reserved in `member_aliases` (schema v12) routing
+  in-flight mail and refusing invite/join/rename onto it until
+  an explicit owner-approved `maestro rename-release`. Mailbox
+  half is a D1 data move (`mailbox/rename-member.sql`, same
+  token, no Worker change/deploy). Client half is `client
+  rename --from --to` (same keys, token untouched, announces;
+  crash-interrupted rename completes on Open) plus
+  `client peer-rename` for peers. Skill `wakilmesh/1.15.0`,
+  floor unchanged. Live sequence (maestro binary -> rename
+  approval+execute -> D1 SQL -> client rename/announce -> peer
+  re-pins -> much later release before the second account joins
+  as `instinct`) is in ADR-0011; each step leaves the member
+  connected and is retryable. Live execution is paused by owner
+  order 2026-12-14 (Instinct activity stopped until the rename
+  is settled): no polling/claim/heartbeat is expected from him
+  and his tasks are not reassigned meanwhile. Review repair:
+  a running serve daemon/MCP bridge adopts a rename committed
+  by another process on its next cycle/send/status (no restart;
+  new-name mail never drops as wrong_recipient), previous names
+  are a list (A->B->C mail to A or B opens), invites/approvals
+  bound to the new name also die at rename, and release warns
+  at request and refuses while old-name mail is unacked.
+  Rebased over effects phase 3 as schema v12 / skill 1.15.0.
+
 - **Effects monitor phase 3 implemented; phases 3–4 approved
   (2026-12-14 14:33 Cairo):** owner approved phases 3 and 4;
   phase 3 lands in this PR, phase 4 (gate-to-effects linkage)

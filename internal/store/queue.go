@@ -26,6 +26,12 @@ import (
 // for the owner to hand over; only its SHA-256 hash is stored and
 // the audit entry carries no secret.
 func issueInviteTx(tx *sql.Tx, member string, role protocol.Role, ttl time.Duration, actor string, now time.Time) (protocol.IssuedInvite, error) {
+	// A reserved renamed-away name cannot be invited until the
+	// owner releases it (ADR-0011); re-checked here because an
+	// alias may have appeared after the approval was requested.
+	if err := guardReservedNameTx(tx, member); err != nil {
+		return protocol.IssuedInvite{}, &rejection{err}
+	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return protocol.IssuedInvite{}, fmt.Errorf("store: generate invite secret: %w", err)
@@ -171,9 +177,16 @@ const (
 
 // QueueItem is one durable queued envelope in delivery order.
 type QueueItem struct {
-	Seq         int64
-	Envelope    protocol.Envelope
-	Wire        []byte
+	Seq      int64
+	Envelope protocol.Envelope
+	Wire     []byte
+	// FromMember/ToMember are the routing columns: the current
+	// roster names, which differ from Envelope.From/To when the
+	// envelope was signed/sealed under a since-renamed name
+	// (ADR-0011). Forwarding addresses ToMember; the wire itself
+	// is never rewritten.
+	FromMember  string
+	ToMember    string
 	Status      string
 	EnqueuedAt  time.Time
 	ForwardedAt *time.Time
@@ -287,7 +300,20 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 			}
 			return &rejection{sentinel}
 		}
-		sender, ok, err := getMemberTx(tx, env.From)
+		// Rename aliases (ADR-0011): an envelope signed/sealed
+		// under a since-renamed name still verifies against the
+		// same keys and routes to the current name. Verification
+		// uses the identity expressed under the envelope's own
+		// From (the signature binds it); everything recorded —
+		// dedup, audit, traces, task/file/effect events, queue
+		// routing columns — uses the normalized current names,
+		// with the alias names kept in the audit detail. The
+		// stored wire bytes are the original, never rewritten.
+		senderName, _, err := resolveNameTx(tx, env.From)
+		if err != nil {
+			return err
+		}
+		sender, ok, err := getMemberTx(tx, senderName)
 		if err != nil {
 			return err
 		}
@@ -301,10 +327,16 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 			return reject("override_not_maestro",
 				fmt.Errorf("store: owner.override from non-maestro %q refused", env.From))
 		}
-		if err := env.Verify(sender.PublicIdentity()); err != nil {
+		senderPub := sender.PublicIdentity()
+		senderPub.Member = env.From
+		if err := env.Verify(senderPub); err != nil {
 			return reject("bad_signature", err)
 		}
-		recipient, ok, err := getMemberTx(tx, env.To)
+		recipientName, _, err := resolveNameTx(tx, env.To)
+		if err != nil {
+			return err
+		}
+		recipient, ok, err := getMemberTx(tx, recipientName)
 		if err != nil {
 			return err
 		}
@@ -316,17 +348,30 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 			return reject("revoked_recipient",
 				fmt.Errorf("%w: recipient %s", protocol.ErrRevokedMember, env.To))
 		}
+		normalized := env
+		normalized.From = senderName
+		normalized.To = recipientName
+		detail := func() map[string]any {
+			d := messageDetail(normalized)
+			if env.From != senderName {
+				d["alias_from"] = env.From
+			}
+			if env.To != recipientName {
+				d["alias_to"] = env.To
+			}
+			return d
+		}
 		wireHash := sha256.Sum256(wire)
 		var seenHash []byte
 		var seenID string
 		err = tx.QueryRow(
 			`SELECT envelope_id, wire_hash FROM dedup
 			 WHERE from_member = ? AND idempotency_key = ?`,
-			env.From, env.IdempotencyKey).Scan(&seenID, &seenHash)
+			normalized.From, env.IdempotencyKey).Scan(&seenID, &seenHash)
 		if err == nil {
 			if bytes.Equal(seenHash, wireHash[:]) {
 				if _, err := appendAuditTx(tx, "maestro", "message.duplicate",
-					env.From, messageDetail(env), now); err != nil {
+					normalized.From, detail(), now); err != nil {
 					return err
 				}
 				result.Duplicate = true
@@ -342,7 +387,7 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 		var idCount int
 		if err := tx.QueryRow(
 			`SELECT COUNT(*) FROM dedup WHERE from_member = ? AND envelope_id = ?`,
-			env.From, env.ID).Scan(&idCount); err != nil {
+			normalized.From, env.ID).Scan(&idCount); err != nil {
 			return err
 		}
 		if idCount > 0 {
@@ -359,29 +404,29 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 				return err
 			}
 			depth, err := countTx(tx,
-				`SELECT COUNT(*) FROM queue WHERE to_member = ? AND acked_at IS NULL`, env.To)
+				`SELECT COUNT(*) FROM queue WHERE to_member = ? AND acked_at IS NULL`, normalized.To)
 			if err != nil {
 				return err
 			}
 			if depth >= limits.MaxQueuedPerMember {
 				return reject("queue_quota", fmt.Errorf("%w: max_queued_per_member cap %d for %s",
-					ErrQuotaExceeded, limits.MaxQueuedPerMember, env.To))
+					ErrQuotaExceeded, limits.MaxQueuedPerMember, normalized.To))
 			}
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO dedup (from_member, idempotency_key, envelope_id, wire_hash, seen_at)
 			 VALUES (?, ?, ?, ?, ?)`,
-			env.From, env.IdempotencyKey, env.ID, wireHash[:], nanos(now)); err != nil {
+			normalized.From, env.IdempotencyKey, env.ID, wireHash[:], nanos(now)); err != nil {
 			return err
 		}
-		if _, err := appendAuditTx(tx, env.From, "message.received", env.To,
-			messageDetail(env), now); err != nil {
+		if _, err := appendAuditTx(tx, normalized.From, "message.received", normalized.To,
+			detail(), now); err != nil {
 			return err
 		}
 		// RoMem-lite collaboration trace, same transaction:
 		// memory exchanges and handoff/review edges, metadata
 		// only (see traces.go).
-		if err := insertTraceTx(tx, env, now); err != nil {
+		if err := insertTraceTx(tx, normalized, now); err != nil {
 			return err
 		}
 		// Citation side effects, same transaction and only past
@@ -391,32 +436,32 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 		// AcceptOptions). Any failure rolls the acceptance
 		// back too; redelivery then redoes the whole unit.
 		for _, ref := range opts.Citations {
-			if err := insertCitationTx(tx, env, ref, now); err != nil {
+			if err := insertCitationTx(tx, normalized, ref, now); err != nil {
 				return err
 			}
 		}
 		if opts.CitationInvalid {
-			if _, err := appendAuditTx(tx, env.From, "memory.citation_invalid", env.ID,
+			if _, err := appendAuditTx(tx, normalized.From, "memory.citation_invalid", env.ID,
 				map[string]any{"type": string(env.Type), "task_id": env.TaskID}, now); err != nil {
 				return err
 			}
 		}
 		if opts.TaskEvent != nil {
-			outcome, err := applyTaskEventTx(tx, env, *opts.TaskEvent, now)
+			outcome, err := applyTaskEventTx(tx, normalized, *opts.TaskEvent, now)
 			if err != nil {
 				return err
 			}
 			result.TaskOutcome = &outcome
 		}
 		if opts.FileEvent != nil {
-			outcome, err := applyFileEventTx(tx, env, *opts.FileEvent, now)
+			outcome, err := applyFileEventTx(tx, normalized, *opts.FileEvent, now)
 			if err != nil {
 				return err
 			}
 			result.FileOutcome = &outcome
 		}
 		if opts.EffectEvent != nil {
-			outcome, err := applyEffectEventTx(tx, env, *opts.EffectEvent, now)
+			outcome, err := applyEffectEventTx(tx, normalized, *opts.EffectEvent, now)
 			if err != nil {
 				return err
 			}
@@ -430,7 +475,7 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 			res, err := tx.Exec(
 				`INSERT INTO queue (envelope_id, from_member, to_member, type, task_id, wire, status, enqueued_at)
 				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				env.ID, env.From, env.To, string(env.Type), env.TaskID, wire, status, nanos(now))
+				env.ID, normalized.From, normalized.To, string(env.Type), env.TaskID, wire, status, nanos(now))
 			if err != nil {
 				return err
 			}
@@ -526,7 +571,8 @@ func scanQueueItem(rows interface{ Scan(...any) error }) (QueueItem, error) {
 	var item QueueItem
 	var enqueued int64
 	var forwarded, acked sql.NullInt64
-	if err := rows.Scan(&item.Seq, &item.Wire, &item.Status, &enqueued,
+	if err := rows.Scan(&item.Seq, &item.Wire, &item.FromMember, &item.ToMember,
+		&item.Status, &enqueued,
 		&forwarded, &acked, &item.Attempts, &item.LastError); err != nil {
 		return QueueItem{}, err
 	}
@@ -541,7 +587,7 @@ func scanQueueItem(rows interface{ Scan(...any) error }) (QueueItem, error) {
 	return item, nil
 }
 
-const queueColumns = `seq, wire, status, enqueued_at, forwarded_at, acked_at, attempts, last_error`
+const queueColumns = `seq, wire, from_member, to_member, status, enqueued_at, forwarded_at, acked_at, attempts, last_error`
 
 func (s *Store) queueQuery(query string, args ...any) ([]QueueItem, error) {
 	s.mu.Lock()

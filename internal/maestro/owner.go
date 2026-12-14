@@ -278,7 +278,7 @@ func (s *Service) afterOwnerOutcome(ctx context.Context, env protocol.Envelope, 
 	t := outcome.Task
 	switch outcome.Kind {
 	case "owner_direct":
-		s.raiseAlert(ctx, "owner_override_direct:"+env.ID, env.From,
+		s.raiseAlert(ctx, "owner_override_direct:"+env.ID, s.canonical(env.From),
 			fmt.Sprintf("direct owner intervention reported by %s on task %s (%s): state %s, refusal %q — recorded; conflicting work stopped in the record",
 				env.From, env.TaskID, t.Title, t.State, outcome.Refusal))
 		if outcome.ApprovalID != "" {

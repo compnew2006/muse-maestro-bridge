@@ -161,6 +161,15 @@ func (s *Store) RegisterMember(pub protocol.PublicIdentity, skillVersion string,
 	}
 	var member Member
 	err = s.withTxAudited(func(tx *sql.Tx) error {
+		// A reserved renamed-away name cannot be registered
+		// until released (ADR-0011).
+		if err := guardReservedNameTx(tx, pub.Member); err != nil {
+			if _, auditErr := appendAuditTx(tx, actor, "member.register_rejected", pub.Member,
+				map[string]any{"reason": "name_reserved"}, now); auditErr != nil {
+				return auditErr
+			}
+			return &rejection{err}
+		}
 		existing, ok, err := getMemberTx(tx, pub.Member)
 		if err != nil {
 			return err
