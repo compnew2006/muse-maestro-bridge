@@ -1,6 +1,6 @@
 package task
 
-// Effects monitor payloads (ADR-0009, phase 2): a member proposes
+// Effects monitor payloads (ADR-0009, phases 2-3): a member proposes
 // an effect before executing it, the maestro decides
 // deterministically against the contract's allowed_effects, and
 // the member confirms execution with a receipt afterwards. The

@@ -137,7 +137,7 @@ type ReviewVerdictInput struct {
 
 // ProposeEffectInput is one effect proposal to the maestro's
 // deterministic monitor (ADR-0009). The decision returns later as
-// effect.decision; deny and needs_approval both mean stop.
+// effect.decision; deny means stop; needs_approval means wait for the owner's one-effect-once decision, then re-propose with the same key.
 type ProposeEffectInput struct {
 	TaskID         string `json:"task_id" jsonschema:"task the effect belongs to"`
 	EffectType     string `json:"effect_type" jsonschema:"external_send, external_publish, spend, delete_overwrite, settings_change, disclose, internal_write, or read_only"`
@@ -236,7 +236,7 @@ const noWake = "MCP does not wake anyone: the envelope travels the bridge and th
 // tools over the given host identity.
 func NewServer(bridge Bridge) *sdk.Server {
 	server := sdk.NewServer(&sdk.Implementation{
-		Name: "wakilmesh", Version: "1.13.0",
+		Name: "wakilmesh", Version: "1.14.0",
 	}, &sdk.ServerOptions{
 		Instructions: "Bridge tools for an awake agent. " + noWake +
 			" You act only as the host identity; sensitive work still waits for owner approval.",
@@ -275,7 +275,7 @@ func NewServer(bridge Bridge) *sdk.Server {
 	sdk.AddTool(server, &sdk.Tool{
 		Name: "propose_effect",
 		Description: "Propose an effect to the maestro's deterministic monitor before executing it (ADR-0009). " +
-			"Member-only. The decision returns as effect.decision; deny and needs_approval both mean stop. " + noWake,
+			"Member-only. The decision returns as effect.decision; deny means stop; needs_approval means wait for the owner's one-effect-once decision, then re-propose with the same key. " + noWake,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in ProposeEffectInput) (*sdk.CallToolResult, EnvelopeOutput, error) {
 		out, err := bridge.ProposeEffect(ctx, in)
 		return nil, out, err

@@ -2,6 +2,36 @@
 
 ## Current status (English summary, 2026-12-14)
 
+- **Effects monitor phase 3 implemented; phases 3–4 approved
+  (2026-12-14 14:33 Cairo):** owner approved phases 3 and 4;
+  phase 3 lands in this PR, phase 4 (gate-to-effects linkage)
+  is approved but not yet implemented, phases 5–6 still need a
+  later order. Phase 3: a sensitive in-contract proposal
+  records a one-effect-once owner approval request bound to
+  that effect (`kind=effect`, subject `effect:<id>`, action key
+  pinning type/target/description/idempotency key/member);
+  approval makes the effective decision allow for that effect
+  only (member re-proposes with the same key to receive it),
+  rejection is a standing deny (`effect_owner_rejected`), and
+  confirmation consumes the approval in the same transaction —
+  consumed/rejected/superseded approvals never work again, and
+  no approval extends to another effect, class, or window.
+  Owner freeze (global/per-member/per-task, append-only
+  `effect_freezes`, schema v11 with `effect_owner_decisions`)
+  denies sensitive effects immediately, beats an unconsumed
+  approval at proposal and confirmation (refused confirmation
+  does not consume; re-confirm after unfreeze), and leaves
+  `read_only`/`internal_write` running. CLI:
+  `effects-freeze`/`effects-unfreeze`/`effects-freezes`;
+  `task-effects` shows approval id/state. Skill
+  `wakilmesh/1.14.0` (floor stays 1.10.0). Rollout: maestro
+  first (schema v11 + approval/freeze surfaces), then member
+  binaries/skill — a pre-1.14 member still parses decisions
+  (codes are additive) but does not know the wait/re-propose
+  flow, so sensitive effects wait for updated members.
+  Honesty limit unchanged: the monitor judges effects proposed
+  through the bridge only.
+
 - **Effects monitor phases 0–2 approved (2026-12-14 14:00 Cairo):**
   owner approved implementing phases 0–2 of the effects-monitor +
   attack-suite plan (ADR-0009 design; `allowed_effects` in the
@@ -38,8 +68,8 @@
   `effect-propose`/`effect-confirm`, MCP `propose_effect`/
   `confirm_effect`, maestro `task-effects`, skill
   `wakilmesh/1.13.0` (floor stays 1.10.0). Sensitive in-contract
-  effects return `needs_approval` until phase 3 implements
-  per-effect owner approval; they do not proceed meanwhile.
+  effects returned `needs_approval` until phase 3 (above)
+  implemented per-effect owner approval.
 
 - **Renamed to WakilMesh (2026-12-14, owner order 11:18 Cairo):**
   the project works with any assistant that has an execution

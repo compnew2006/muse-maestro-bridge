@@ -70,6 +70,36 @@ func (s *Service) DecideOwnerApproval(ctx context.Context, approvalID string, ap
 	}
 	_, _ = s.store.ClearAlerts(approvalAlertKind(approvalID), t.Assignee, s.now())
 	_, _ = s.store.ClearAlerts(approvalAlertKind(approvalID), t.ID, s.now())
+	if req.Kind == store.ApprovalKindEffect {
+		// Per-effect decision (ADR-0009 phase 3): clear the
+		// needs-approval alert and tell the member — approved
+		// means re-propose the same effect key to receive the
+		// allow; rejected means stop (effect_owner_rejected).
+		// The task itself is untouched either way.
+		var key struct {
+			EffectID       int64  `json:"effect_id"`
+			IdempotencyKey string `json:"idempotency_key"`
+			Member         string `json:"member"`
+		}
+		_ = json.Unmarshal([]byte(req.ActionKey), &key)
+		_, _ = s.store.ClearAlerts(
+			fmt.Sprintf("effect_needs_approval:%d", key.EffectID), key.Member, s.now())
+		if key.Member != "" {
+			detail := fmt.Sprintf(
+				"owner rejected effect %d on task %s (%s); stop — do not execute it (effect_owner_rejected)",
+				key.EffectID, req.TaskID, reason)
+			kind := "effect_owner_rejected"
+			if approve {
+				detail = fmt.Sprintf(
+					"owner approved effect %d on task %s once; re-propose it with the same idempotency key %s to receive the allow, execute, then confirm",
+					key.EffectID, req.TaskID, key.IdempotencyKey)
+				kind = "effect_owner_approved"
+			}
+			s.notifyMember(ctx, key.Member, kind, req.TaskID, detail,
+				"effect-notice:owner-decision:"+approvalID)
+		}
+		return req, t, nil
+	}
 	if req.Kind != store.ApprovalKindTaskSensitive || t.ID == "" {
 		return req, t, nil
 	}

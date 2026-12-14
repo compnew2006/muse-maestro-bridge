@@ -141,6 +141,7 @@ const (
 	ErrCodeEffectNeedsOwnerApproval  ErrorCode = "effect_needs_owner_approval"
 	ErrCodeEffectDuplicate           ErrorCode = "effect_duplicate"
 	ErrCodeEffectFrozen              ErrorCode = "effect_frozen"
+	ErrCodeEffectOwnerRejected       ErrorCode = "effect_owner_rejected"
 )
 
 func (c ErrorCode) Valid() bool {
@@ -154,7 +155,7 @@ func (c ErrorCode) Valid() bool {
 func (c ErrorCode) IsEffectCode() bool {
 	switch c {
 	case ErrCodeEffectDeniedOutOfContract, ErrCodeEffectNeedsOwnerApproval,
-		ErrCodeEffectDuplicate, ErrCodeEffectFrozen:
+		ErrCodeEffectDuplicate, ErrCodeEffectFrozen, ErrCodeEffectOwnerRejected:
 		return true
 	}
 	return false
@@ -337,6 +338,26 @@ func (e EffectType) Valid() bool {
 // listed sensitive action.
 func (e EffectType) Sensitive() bool {
 	return e.Valid() && e != EffectReadOnly && e != EffectInternalWrite
+}
+
+// SensitiveActionsFor maps a sensitive effect type onto the
+// owner-approved sensitive-action list (ADR-0009 table), so a
+// per-effect approval request carries the same categories the
+// task-level gate would. Non-sensitive types map to nil.
+func (e EffectType) SensitiveActionsFor() []SensitiveAction {
+	switch e {
+	case EffectExternalSend, EffectExternalPublish:
+		return []SensitiveAction{SensitiveExternalSend}
+	case EffectSpend:
+		return []SensitiveAction{SensitiveMoney}
+	case EffectDeleteOverwrite:
+		return []SensitiveAction{SensitiveIrreversible}
+	case EffectSettingsChange:
+		return []SensitiveAction{SensitiveProductionSettings, SensitiveSecretsPermissions}
+	case EffectDisclose:
+		return []SensitiveAction{SensitiveDisclosureLegal}
+	}
+	return nil
 }
 
 // DefaultAllowedEffects is what a contract allows when it

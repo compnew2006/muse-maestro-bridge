@@ -75,7 +75,10 @@ const usage = `usage: maestro <command> [flags]
   owner-reject     record owner rejection (task cancelled)
   owner-override   relay owner intervention: pause|narrow|escalate only
   owner-resume     resume an owner pause (maestro: relayed only; owner: any)
-  task-effects  list a task's effect log (proposals, decisions, confirmations)
+  task-effects  list a task's effect log (proposals, decisions, approvals, confirmations)
+  effects-freeze    owner freeze of sensitive effects (--scope global|member|task --subject --reason)
+  effects-unfreeze  owner unfreeze of sensitive effects (same flags)
+  effects-freezes   list effect freezes currently in force
   task-dispatch dispatch available-queue tasks to available members
   task-check-stuck  escalate stuck tasks to the maestro
   traces        show collaboration traces (memory/handoff/review, metadata only)
@@ -137,6 +140,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"review-decide": c.cmdReviewDecide, "review-replace-seat": c.cmdReviewReplaceSeat, "task-raise-sensitivity": c.cmdTaskRaiseSensitivity,
 		"task-dispatch": c.cmdTaskDispatch, "task-check-stuck": c.cmdTaskCheckStuck,
 		"task-effects":           c.cmdTaskEffects,
+		"effects-freeze":         c.cmdEffectsFreeze(true),
+		"effects-unfreeze":       c.cmdEffectsFreeze(false),
+		"effects-freezes":        c.cmdEffectsFreezes,
 		"task-lower-sensitivity": c.cmdTaskLowerSensitivity,
 		"owner-approvals":        c.cmdOwnerApprovals,
 		"owner-approve":          c.cmdOwnerDecide(true), "owner-reject": c.cmdOwnerDecide(false),

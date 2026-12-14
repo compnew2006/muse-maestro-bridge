@@ -1,9 +1,9 @@
 package main
 
-// Effects monitor CLI (ADR-0009, phase 2): propose an effect
+// Effects monitor CLI (ADR-0009, phases 2-3): propose an effect
 // before executing it; the maestro's decision returns as
-// effect.decision in the inbox. Deny and needs_approval both
-// mean stop. Confirm an allowed effect with its receipt.
+// effect.decision in the inbox. Deny means stop; needs_approval means wait for owner
+// approval, then re-propose with the same key. Confirm an allowed effect with its receipt.
 
 import (
 	"fmt"
@@ -43,7 +43,7 @@ func (c *cliEnv) cmdEffectPropose(args []string) error {
 		return err
 	}
 	c.printSendResult(result)
-	fmt.Fprintln(c.stdout, "effect proposed; wait for effect.decision — deny and needs_approval both mean stop")
+	fmt.Fprintln(c.stdout, "effect proposed; wait for effect.decision — deny means stop; needs_approval means wait for the owner's one-effect-once decision, then re-propose with the same key")
 	return nil
 }
 

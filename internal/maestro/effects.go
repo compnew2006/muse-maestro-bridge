@@ -1,6 +1,6 @@
 package maestro
 
-// Effects monitor relay (ADR-0009, phase 2): after the store
+// Effects monitor relay (ADR-0009, phases 2–3): after the store
 // decides a proposal/confirmation inside the accept transaction,
 // the decision goes back to the member as effect.decision,
 // idempotency-keyed on the proposal envelope so a redelivery
@@ -41,8 +41,44 @@ func (s *Service) afterEffectOutcome(ctx context.Context, env protocol.Envelope,
 	if outcome.Record.Decision == task.EffectNeedsApproval {
 		s.raiseAlert(ctx, fmt.Sprintf("effect_needs_approval:%d", outcome.Record.ID),
 			env.From, fmt.Sprintf(
-				"effect %d (%s, target %s) on task %s needs recorded owner approval for this effect before execution; description: %s",
+				"effect %d (%s, target %s) on task %s needs recorded owner approval for this effect before execution; approval %s; description: %s. Approve or reject with owner-approve/owner-reject --approval %s.",
 				outcome.Record.ID, outcome.Record.EffectType, outcome.Record.Target,
-				env.TaskID, outcome.Record.Description))
+				env.TaskID, outcome.Record.ApprovalID, outcome.Record.Description,
+				outcome.Record.ApprovalID))
 	}
+}
+
+// FreezeEffects records an owner freeze of sensitive effects
+// (global/member/task scope) and alerts; UnfreezeEffects lifts
+// it. Only the owner's recorded decision moves either way —
+// the store refuses any other actor.
+func (s *Service) FreezeEffects(ctx context.Context, scope, subject, reason string) (store.EffectFreeze, error) {
+	return s.setEffectFreeze(ctx, scope, subject, reason, true)
+}
+
+func (s *Service) UnfreezeEffects(ctx context.Context, scope, subject, reason string) (store.EffectFreeze, error) {
+	return s.setEffectFreeze(ctx, scope, subject, reason, false)
+}
+
+func (s *Service) setEffectFreeze(ctx context.Context, scope, subject, reason string, freeze bool) (store.EffectFreeze, error) {
+	var (
+		record store.EffectFreeze
+		err    error
+	)
+	if freeze {
+		record, err = s.store.FreezeEffects(scope, subject, "owner", reason, s.now())
+	} else {
+		record, err = s.store.UnfreezeEffects(scope, subject, "owner", reason, s.now())
+	}
+	if err != nil {
+		return record, err
+	}
+	verb := "froze"
+	if !freeze {
+		verb = "unfroze"
+	}
+	s.raiseAlert(ctx, "effect_"+record.Action+":"+scope+":"+subject, subject,
+		fmt.Sprintf("owner %s sensitive effects (scope %s, subject %q): %s",
+			verb, scope, subject, reason))
+	return record, nil
 }
