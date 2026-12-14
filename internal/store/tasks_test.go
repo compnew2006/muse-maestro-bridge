@@ -506,46 +506,54 @@ func TestTaskOutcomeUnknownOccupiesMember(t *testing.T) {
 	}
 }
 
-// Regression: a result submitted before accept — from assigned, or
-// from stuck-from-assigned — is rejected and recorded, never the
-// pending-review result. Only running / stuck-from-running (and the
-// outcome_unknown evidence path) produce a pending result.
-func TestTaskResultBeforeAcceptRejectedRecorded(t *testing.T) {
+// ADR-0010: a signed result from the assignee before an explicit
+// accept is itself the accept — from assigned, or stuck-from-
+// assigned, it becomes the pending-review result (contract gate
+// and review still apply), never a rejected loss of finished work.
+func TestTaskResultBeforeAcceptImplicitAccept(t *testing.T) {
 	st, _ := openTemp(t)
 	seedTeam(t, st)
 	createNamed(t, st, "task-1", "worker-a", task.SideEffectRepeatable)
 	res, err := st.RecordResult("task-1", "worker-a", "env-r0", t0.Add(time.Minute))
-	if err != nil || res.Disposition != ResultRejected || res.Task.State != TaskAssigned ||
-		res.Task.ResultEnvelopeID != "" {
+	if err != nil || res.Disposition != ResultPendingReview ||
+		res.Task.State != TaskAwaitingReview || res.Task.AcceptedAt == nil ||
+		res.Task.ResultEnvelopeID != "env-r0" {
 		t.Fatalf("result from assigned = %+v err=%v", res, err)
 	}
-	stuck, changed, err := st.MarkStuck("task-1", "accept_timeout", t0.Add(time.Hour))
+	createNamed(t, st, "task-2", "worker-a", task.SideEffectRepeatable)
+	stuck, changed, err := st.MarkStuck("task-2", "accept_timeout", t0.Add(time.Hour))
 	if err != nil || !changed || stuck.State != TaskStuck || stuck.StuckFrom != TaskAssigned {
 		t.Fatalf("stuck = %+v changed=%v err=%v", stuck, changed, err)
 	}
-	res, err = st.RecordResult("task-1", "worker-a", "env-r1", t0.Add(time.Hour))
-	if err != nil || res.Disposition != ResultRejected || res.Task.State != TaskStuck ||
-		res.Task.ResultEnvelopeID != "" {
+	res, err = st.RecordResult("task-2", "worker-a", "env-r1", t0.Add(time.Hour))
+	if err != nil || res.Disposition != ResultPendingReview ||
+		res.Task.State != TaskAwaitingReview || res.Task.AcceptedAt == nil {
 		t.Fatalf("result from stuck-from-assigned = %+v err=%v", res, err)
 	}
-	records, err := st.TaskResults("task-1")
-	if err != nil || len(records) != 2 ||
-		records[0].Disposition != ResultRejected || records[1].Disposition != ResultRejected {
-		t.Fatalf("records = %+v err=%v", records, err)
-	}
-	// The rejected results did not consume the task: resume, accept,
-	// and the real result becomes pending review.
-	if _, err := st.ResumeTask("task-1", "maestro", "member back", t0.Add(2*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.RecordAccept("task-1", "worker-a", true, "", "env-a1", t0.Add(2*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	res, err = st.RecordResult("task-1", "worker-a", "env-r2", t0.Add(3*time.Hour))
-	if err != nil || res.Disposition != ResultPendingReview || res.Task.State != TaskAwaitingReview {
-		t.Fatalf("result from running = %+v err=%v", res, err)
+	// A stranger's result is still rejected, never an implicit accept.
+	createNamed(t, st, "task-3", "worker-a", task.SideEffectRepeatable)
+	res, err = st.RecordResult("task-3", "reviewer-a", "env-r2", t0.Add(time.Hour))
+	if err != nil || res.Disposition != ResultRejected || res.Task.State != TaskAssigned {
+		t.Fatalf("foreign result = %+v err=%v", res, err)
 	}
 	if err := st.VerifyAudit(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Implicit accept does not waive one-occupying-task: a member
+// already running other work gets a recorded member_busy refusal.
+func TestTaskImplicitAcceptMemberBusyRefused(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	createNamed(t, st, "task-1", "worker-a", task.SideEffectRepeatable)
+	if _, err := st.RecordAccept("task-1", "worker-a", true, "", "env-a1", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	createNamed(t, st, "task-2", "worker-a", task.SideEffectRepeatable)
+	res, err := st.RecordResult("task-2", "worker-a", "env-r0", t0.Add(2*time.Minute))
+	if err != nil || res.Disposition != ResultRejected || res.Refusal != "member_busy" ||
+		res.Task.State != TaskAssigned {
+		t.Fatalf("busy implicit = %+v err=%v", res, err)
 	}
 }

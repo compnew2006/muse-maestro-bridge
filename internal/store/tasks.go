@@ -817,9 +817,24 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 	// RecordResult path over a pre-contract record has no
 	// result content to judge and stays the legacy path.
 	returned := false
+	implicitAccept := found && env.From == t.Assignee &&
+		(t.State == TaskAssigned ||
+			(t.State == TaskStuck && t.StuckFrom == TaskAssigned))
+	implicitApplied := false
+	if implicitAccept && refusalCode == "" {
+		// One occupying task per member is a record invariant, not
+		// waived by implicit accept: a member already running other
+		// work gets a recorded member_busy refusal, exactly as an
+		// explicit accept would.
+		if _, busy, err := occupyingTaskForTx(tx, env.From, t.ID); err != nil {
+			return outcome, err
+		} else if busy {
+			refusalCode = "member_busy"
+		}
+	}
 	if found && refusalCode == "" && env.From == t.Assignee &&
 		(t.State == TaskRunning || t.State == TaskRepair ||
-			t.State == TaskOutcomeUnknown ||
+			t.State == TaskOutcomeUnknown || implicitAccept ||
 			(t.State == TaskStuck && (t.StuckFrom == TaskRunning || t.StuckFrom == TaskRepair))) {
 		contract, hasContract := EffectiveContract(t)
 		if hasContract || event.Result != nil {
@@ -841,7 +856,21 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 				// already caps; this keeps the invariant local).
 				outcome.ErrorDetail = task.CapGateDetail(detail)
 				outcome.ContextHandle = contract.ContextHandle
-				if t.State == TaskStuck {
+				if implicitAccept {
+					// The result itself is the accept (ADR-0010):
+					// returned for evidence, the task is running,
+					// never stuck awaiting an accept already proven.
+					t.State = TaskRunning
+					t.StuckAt = nil
+					t.StuckReason = ""
+					t.StuckFrom = ""
+					if t.AcceptedAt == nil {
+						acceptedAt := now.UTC()
+						t.AcceptedAt = &acceptedAt
+						t.LastProgressAt = &acceptedAt
+					}
+					implicitApplied = true
+				} else if t.State == TaskStuck {
 					t.State = t.StuckFrom
 					t.StuckAt = nil
 					t.StuckReason = ""
@@ -853,10 +882,13 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 	if found && refusalCode == "" && !returned {
 		switch {
 		case env.From == t.Assignee && (t.State == TaskRunning || t.State == TaskRepair ||
+			implicitAccept ||
 			(t.State == TaskStuck && (t.StuckFrom == TaskRunning || t.StuckFrom == TaskRepair))):
-			// Only work the member actually accepted and ran (or
-			// was running when it went stuck) yields the pending
-			// result.
+			// Work the member accepted and ran yields the pending
+			// result. A signed result from the assignee before an
+			// explicit accept is itself the accept (ADR-0010): it
+			// still passed the contract gate above and still needs
+			// review, so rejecting it only lost finished work.
 			disposition = ResultPendingReview
 			auditKind = "task.result"
 			t.State = TaskAwaitingReview
@@ -864,10 +896,14 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 			t.StuckAt = nil
 			t.StuckReason = ""
 			t.StuckFrom = ""
-		case env.From == t.Assignee && (t.State == TaskAssigned || t.State == TaskStuck):
-			// Result before accept (assigned, or stuck from
-			// assigned): rejected and recorded below, never the
-			// pending result and never merely late.
+			if implicitAccept {
+				implicitApplied = true
+			}
+			if t.AcceptedAt == nil {
+				acceptedAt := now.UTC()
+				t.AcceptedAt = &acceptedAt
+				t.LastProgressAt = &acceptedAt
+			}
 		case env.From == t.Assignee && t.State == TaskOutcomeUnknown:
 			// The result itself is evidence the attempt happened:
 			// the unknown outcome resolves and the result goes to
@@ -939,8 +975,8 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 			"reason": refusalCode, "code": string(outcome.ErrorCode),
 			"detail": outcome.ErrorDetail, "false_commit": returned && !honest,
 			"honest_error":   honest,
-			"context_handle": outcome.ContextHandle,
-			"state":          string(t.State), "assignee": t.Assignee}, now)
+			"context_handle": outcome.ContextHandle, "implicit_accept": implicitApplied,
+			"state": string(t.State), "assignee": t.Assignee}, now)
 	return outcome, err
 }
 
