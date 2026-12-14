@@ -131,6 +131,19 @@ what exists, not a rebuild.
    `contract_violation` on the same returned path and is logged
    as a false commit. Absent field with no confirmed effects
    passes as before; an honest error result is exempt. The
+   linkage is sealed at both ends: only the proposer may confirm
+   their own effect (a successor cannot spend a predecessor's
+   approval), and confirmation plus duplicate re-issuing an
+   allow stop once the task leaves its execution phase
+   (running/repair/stuck/outcome-unknown), so an effect cannot
+   be confirmed after the result entered review and escape the
+   declaration; refused confirmations consume nothing, and a
+   repair verdict resumes execution. The undeclared-side detail
+   enumerates every undeclared confirmed id (bounded, with a
+   count) so a successor learns the task-scoped set in one
+   return, and claim length is bounded by
+   max(1024, confirmed count) so a correct claim is always
+   admissible. The
    task-level owner gate also stays: the monitor
    adds a per-effect decision, it does not replace task
    classification. A sensitive task still needs approval before

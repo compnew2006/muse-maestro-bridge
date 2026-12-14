@@ -395,8 +395,15 @@ func TestParseResultExecutedEffects(t *testing.T) {
 		claimed.ExecutedEffects[0] != 3 || claimed.ExecutedEffects[1] != 7 {
 		t.Fatalf("claimed result = %+v err=%v", claimed, err)
 	}
-	if err := ValidateExecutedEffects(make([]int64, MaxExecutedEffects+1)); err == nil {
-		t.Fatal("over-cap executed_effects accepted")
+	// Shape carries no length cap: the gate bounds claim length
+	// by max(MaxExecutedEffects, confirmed count), so a correct
+	// claim on a huge log stays submittable (store gate tests).
+	big := make([]int64, MaxExecutedEffects+1)
+	for i := range big {
+		big[i] = int64(i + 1)
+	}
+	if err := ValidateExecutedEffects(big); err != nil {
+		t.Fatalf("long well-formed claim refused at shape: %v", err)
 	}
 }
 

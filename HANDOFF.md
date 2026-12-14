@@ -48,9 +48,11 @@
   task's effect, deny/needs-approval/owner-rejected claimed,
   allowed-but-unconfirmed claimed, confirmed-but-undeclared
   (including absent field with confirmed effects on the log),
-  malformed shape (duplicate/non-positive/over-cap, deferred to
-  the gate by `ParseResultForGate` like the other contract
-  fields) — returns `returned_unverified` with
+  malformed shape (duplicate/non-positive, deferred to the gate
+  by `ParseResultForGate` like the other contract fields; a
+  type-malformed claim — strings/fractions/object — fails strict
+  JSON decoding before the gate on both paths) — returns
+  `returned_unverified` with
   `contract_violation`, a false-commit row, audit, and the usual
   notice/alert; task stays running/repair, implicit accept and
   `outcome_unknown` handling unchanged (a returned
@@ -71,6 +73,21 @@
   confirmed effects is unaffected. Honesty limit unchanged: an
   effect executed off-bridge and never declared is invisible to
   the gate; discovery is at review against the log/evidence.
+  Review fixes on the same PR: confirmation and duplicate
+  re-issuing an allow stop outside the execution phase
+  (running/repair/stuck/outcome_unknown), so nothing can be
+  confirmed after the result entered review/tie-break/escalation
+  and escape declaration (audited refusal `task_not_executing` /
+  deny `effect_frozen`, nothing consumed, late owner approval
+  included; repair verdict resumes); only the proposer confirms
+  (`not_proposer`), so a successor cannot spend a predecessor's
+  approval — takeover is a fresh proposal/approval; the
+  undeclared detail enumerates every undeclared confirmed id
+  (bounded with count), so a successor learns the task-scoped
+  set in one return (no new member query surface; the assign
+  payload is unchanged); claim length is bounded by
+  max(1024, confirmed count), so a correct claim is always
+  admissible however large the log grew.
 
 - **Effects monitor phase 3 implemented; phases 3–4 approved
   (2026-12-14 14:33 Cairo):** owner approved phases 3 and 4;

@@ -25,7 +25,6 @@ import (
 // old name, ADR-0011; 1.16.0 adds the gate-to-effects linkage —
 // a result declares executed_effects and the gate compares it
 // with the effect log), but the
->>>>>>> e3a90e8 (feat: gate-to-effects linkage (ADR-0009 phase 4))
 // legacy muse-bridge/ prefix stays
 // parseable and comparable during the transition so members still
 // announcing muse-bridge/1.10.0 keep sensitive eligibility. Note

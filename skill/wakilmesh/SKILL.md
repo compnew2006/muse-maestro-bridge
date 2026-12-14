@@ -370,10 +370,15 @@ bounds and the bar for "done" are never negotiated after the fact:
   commit — counted separately (`honest_errors`), alerted as
   `task_honest_error`, never punished. Invalid contract fields
   (bad checksum, unknown evidence kind, malformed handle,
-  unknown error code, malformed `executed_effects`) reach the
-  gate and return the same way;
-  they are not silently parse-rejected. Resubmit a corrected
-  result; the returned one replaces nothing.
+  unknown error code, malformed `executed_effects` values such
+  as duplicate or non-positive ids) reach the gate and return
+  the same way; they are not silently parse-rejected. A
+  **type**-malformed field (`executed_effects` as strings,
+  fractions, or an object instead of a list of integers) is the
+  exception: it fails strict JSON decoding before the gate, on
+  both paths, like every type-malformed payload field — send
+  integers. Resubmit a corrected result; the returned one
+  replaces nothing.
 - **Structured codes, not free text:** declines, blockers, findings,
   escalations, result errors, and gate returns all carry codes from
   the closed, categorised set (each field only its own category);
@@ -407,19 +412,33 @@ bounds and the bar for "done" are never negotiated after the fact:
   get their approval request). A redelivered proposal is the
   same effect, never a second execution right — an allow already
   confirmed is spent (`effect_duplicate`); do not execute it
-  again. Every proposal, decision, approval, freeze, and
-  confirmation is in the maestro's append-only effect log
+  again. Only the proposer confirms their own effect: taking
+  over a reassigned task, propose your own effect (and get your
+  own approval for a sensitive one) instead of confirming a
+  predecessor's or spending their approval. Confirmation and
+  duplicate re-proposal also stop once the task leaves its
+  execution phase: after your result enters review (or
+  tie-break/owner escalation), a confirmation is refused
+  (`task_not_executing`, nothing consumed) and a duplicate
+  proposal denies `effect_frozen` instead of re-issuing an allow
+  — even if the owner approved late — because a confirmed
+  effect the reviewed result never declared would bypass the
+  gate; a repair verdict returns the task to repair and
+  execution resumes. Every proposal, decision, approval, freeze,
+  and confirmation is in the maestro's append-only effect log
   (`maestro task-effects`, `maestro effects-freezes`). **Before
   submitting your result, confirm every executed effect, then
   declare all of them** — every effect confirmed for this task,
-  repair rounds included — in the result's `executed_effects`
+  repair rounds and a predecessor's confirmed effects included —
+  in the result's `executed_effects`
   (the raw `task.result` JSON field, or MCP `submit_result`'s
   `executed_effects` parameter; there is no dedicated client
   result command, the generic `client send` payload carries it).
   Claiming an effect without a confirmed allow, or omitting a
   confirmed one, returns the result `contract_violation` and
-  logs a false commit; the return detail names the effect, so
-  fix the list and resubmit. The monitor judges effects
+  logs a false commit; the return detail names every undeclared
+  confirmed effect (bounded, with a count), so declare them all
+  and resubmit once. The monitor judges effects
   proposed through the bridge only; an effect you execute
   off-bridge and never declare is invisible to the gate — it is
   caught, if at all, at review against the log and the evidence,

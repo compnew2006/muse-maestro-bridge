@@ -445,8 +445,12 @@ func ParseResult(payload []byte) (Result, error) {
 // returned_unverified — member notified with the code, return
 // logged — instead of being parse-rejected pre-auth in
 // inspectLocalPayload with no disposition, notice, or log row.
-// Only the maestro receive path may use this; senders keep the
-// strict ParseResult.
+// The deferral covers values of the right JSON type with bad
+// content; a type-malformed field (executed_effects as strings,
+// fractions, or an object) fails strict decoding here exactly
+// as on the sender path and never reaches the gate. Only the
+// maestro receive path may use this; senders keep the strict
+// ParseResult.
 func ParseResultForGate(payload []byte) (Result, error) {
 	return parseResult(payload, true)
 }

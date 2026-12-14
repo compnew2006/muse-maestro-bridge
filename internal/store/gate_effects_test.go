@@ -9,11 +9,13 @@ package store
 // error is never judged on effects.
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"wakilmesh/internal/protocol"
 	"wakilmesh/internal/task"
 )
 
@@ -345,5 +347,280 @@ func TestGateEffectsImplicitAcceptAndOutcomeUnknown(t *testing.T) {
 		out.Task.State != TaskAwaitingReview ||
 		out.Task.OutcomeResolution != OutcomeHappened {
 		t.Fatalf("declared outcome = %+v, want pending review, fate happened", out)
+	}
+}
+
+// confirmEffectAs is confirmEffect from a named member (the
+// shared helper always confirms as worker-a).
+func confirmEffectAs(t *testing.T, st *Store, taskID, member, envelope string,
+	c task.EffectConfirmation) EffectOutcome {
+	t.Helper()
+	var out EffectOutcome
+	err := st.withTxAudited(func(tx *sql.Tx) error {
+		var err error
+		out, err = applyEffectEventTx(tx,
+			protocol.Envelope{ID: envelope, From: member, TaskID: taskID},
+			EffectEvent{Confirmation: &c}, t0.Add(25*time.Minute))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func submitResultAs(t *testing.T, st *Store, taskID, member, envelope string,
+	result task.Result, at time.Time) TaskOutcome {
+	t.Helper()
+	out, err := st.recordTaskEvent(taskID, member, envelope,
+		TaskEvent{Kind: "result", PlanRevision: 1, Result: &result}, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Review fix P0: confirmation (and duplicate re-issuing an allow)
+// after the result entered review would create a confirmed effect
+// the reviewed result never declared. Both are refused/denied
+// without consuming anything; a late owner approval does not
+// change that.
+func TestGateEffectsConfirmBlockedInReview(t *testing.T) {
+	// Unconfirmed allow, result with empty claim passes, then
+	// confirm during review is refused and stays unconfirmed.
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	contract := createEffectTask(t, st, "task-review-fx",
+		[]task.EffectType{task.EffectInternalWrite})
+	prop := task.EffectProposal{
+		EffectType: task.EffectInternalWrite, ContextHandle: contract.ContextHandle,
+		Description: "write", Target: "workspace/report.md",
+		IdempotencyKey: "eff-review-1", PlanRevision: 1,
+	}
+	allowed := propose(t, st, "task-review-fx", "env-p1", prop)
+	if allowed.Record.Decision != task.EffectAllow {
+		t.Fatalf("propose = %+v, want allow", allowed)
+	}
+	out := submitResult(t, st, "task-review-fx", "env-r1",
+		gateEffectsResult(contract, nil), t0.Add(30*time.Minute))
+	if out.Disposition != ResultPendingReview {
+		t.Fatalf("result = %+v, want pending review", out)
+	}
+	confirm := confirmEffect(t, st, "task-review-fx", "env-c1", task.EffectConfirmation{
+		EffectID: allowed.Record.ID, IdempotencyKey: "eff-review-1",
+		Receipt: "written", PlanRevision: 1,
+	})
+	if confirm.Refusal != "task_not_executing" {
+		t.Fatalf("confirm in review = %+v, want task_not_executing refusal", confirm)
+	}
+	if effects, err := st.Effects("task-review-fx"); err != nil ||
+		len(effects) != 1 || effects[0].Confirmed {
+		t.Fatalf("effects = %+v err=%v, want still unconfirmed", effects, err)
+	}
+	// Duplicate proposal in review must not re-issue the allow.
+	dup := propose(t, st, "task-review-fx", "env-p1-dup", prop)
+	if !dup.Duplicate || dup.Record.Decision != task.EffectDeny ||
+		dup.Record.Code != task.ErrCodeEffectFrozen {
+		t.Fatalf("duplicate in review = %+v, want deny effect_frozen", dup)
+	}
+
+	// Late owner approval during review: duplicate does not hand
+	// back allow, confirm is refused, approval stays unconsumed.
+	st, _ = openTemp(t)
+	seedTeam(t, st)
+	contract = createEffectTask(t, st, "task-late-appr",
+		[]task.EffectType{task.EffectInternalWrite, task.EffectExternalSend})
+	send := task.EffectProposal{
+		EffectType: task.EffectExternalSend, ContextHandle: contract.ContextHandle,
+		Description: "send", Target: "client@example.com",
+		IdempotencyKey: "eff-late-1", PlanRevision: 1,
+	}
+	pending := propose(t, st, "task-late-appr", "env-p1", send)
+	if pending.Record.Decision != task.EffectNeedsApproval {
+		t.Fatalf("propose = %+v, want needs_approval", pending)
+	}
+	out = submitResult(t, st, "task-late-appr", "env-r1",
+		gateEffectsResult(contract, nil), t0.Add(30*time.Minute))
+	if out.Disposition != ResultPendingReview {
+		t.Fatalf("result = %+v, want pending review", out)
+	}
+	if _, _, err := st.DecideOwnerApproval(pending.Record.ApprovalID, true,
+		"owner", "send it", t0.Add(31*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	dup = propose(t, st, "task-late-appr", "env-p1-dup", send)
+	if !dup.Duplicate || dup.Record.Decision != task.EffectDeny ||
+		dup.Record.Code != task.ErrCodeEffectFrozen {
+		t.Fatalf("duplicate after late approval = %+v, want deny effect_frozen", dup)
+	}
+	confirm = confirmEffect(t, st, "task-late-appr", "env-c1", task.EffectConfirmation{
+		EffectID: pending.Record.ID, IdempotencyKey: "eff-late-1",
+		Receipt: "sent", PlanRevision: 1,
+	})
+	if confirm.Refusal != "task_not_executing" {
+		t.Fatalf("confirm after late approval = %+v, want refusal", confirm)
+	}
+	if req, found, err := st.GetApproval(pending.Record.ApprovalID); err != nil ||
+		!found || req.State != ApprovalApproved {
+		t.Fatalf("approval = %+v found=%v err=%v, want still approved unconsumed",
+			req, found, err)
+	}
+}
+
+// Review fix P1: a successor assignee inherits the task-scoped
+// confirmed set with no log access of their own, so one return
+// must name every undeclared confirmed effect; declaring them
+// all then passes. Exactly one false commit for the discovery.
+func TestGateEffectsReassignPredecessorConfirmedNamed(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	contract := createEffectTask(t, st, "task-reassign-fx",
+		[]task.EffectType{task.EffectInternalWrite})
+	id1 := confirmedInternalWrite(t, st, "task-reassign-fx", contract, "eff-pre-1")
+	id2 := confirmedInternalWrite(t, st, "task-reassign-fx", contract, "eff-pre-2")
+	if _, changed, err := st.MarkStuck("task-reassign-fx",
+		"heartbeat_and_progress_timeout", t0.Add(40*time.Minute)); err != nil || !changed {
+		t.Fatalf("mark stuck changed=%v err=%v", changed, err)
+	}
+	if _, err := st.ReassignTask("task-reassign-fx", "reviewer-a", "maestro",
+		"worker disappeared", t0.Add(41*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RecordAccept("task-reassign-fx", "reviewer-a", true, "",
+		"env-acc-reviewer", t0.Add(42*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	out := submitResultAs(t, st, "task-reassign-fx", "reviewer-a", "env-r1",
+		gateEffectsResult(contract, nil), t0.Add(43*time.Minute))
+	expectGateViolation(t, st, "task-reassign-fx", out,
+		fmt.Sprintf("confirmed effects %d, %d are not declared", id1, id2))
+	if n, err := st.CountFalseCommits("task-reassign-fx"); err != nil || n != 1 {
+		t.Fatalf("false commits = %d err=%v, want exactly 1 discovery return", n, err)
+	}
+	out = submitResultAs(t, st, "task-reassign-fx", "reviewer-a", "env-r2",
+		gateEffectsResult(contract, []int64{id1, id2}), t0.Add(44*time.Minute))
+	if out.Disposition != ResultPendingReview {
+		t.Fatalf("declared outcome = %+v, want pending review", out)
+	}
+}
+
+// Review fix P1: only the proposer confirms. A successor cannot
+// confirm a predecessor's effect or spend the approval bound to
+// the predecessor; the approval stays unconsumed.
+func TestGateEffectsConfirmOnlyProposer(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	contract := createEffectTask(t, st, "task-proposer-fx",
+		[]task.EffectType{task.EffectInternalWrite, task.EffectExternalSend})
+	send := task.EffectProposal{
+		EffectType: task.EffectExternalSend, ContextHandle: contract.ContextHandle,
+		Description: "send", Target: "client@example.com",
+		IdempotencyKey: "eff-prop-1", PlanRevision: 1,
+	}
+	pending := propose(t, st, "task-proposer-fx", "env-p1", send)
+	if _, _, err := st.DecideOwnerApproval(pending.Record.ApprovalID, true,
+		"owner", "send it", t0.Add(15*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := st.MarkStuck("task-proposer-fx",
+		"heartbeat_and_progress_timeout", t0.Add(40*time.Minute)); err != nil || !changed {
+		t.Fatalf("mark stuck changed=%v err=%v", changed, err)
+	}
+	if _, err := st.ReassignTask("task-proposer-fx", "reviewer-a", "maestro",
+		"worker disappeared", t0.Add(41*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RecordAccept("task-proposer-fx", "reviewer-a", true, "",
+		"env-acc-reviewer", t0.Add(42*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	confirm := confirmEffectAs(t, st, "task-proposer-fx", "reviewer-a", "env-c1",
+		task.EffectConfirmation{
+			EffectID: pending.Record.ID, IdempotencyKey: "eff-prop-1",
+			Receipt: "sent", PlanRevision: 1,
+		})
+	if confirm.Refusal != "not_proposer" {
+		t.Fatalf("successor confirm = %+v, want not_proposer refusal", confirm)
+	}
+	if req, found, err := st.GetApproval(pending.Record.ApprovalID); err != nil ||
+		!found || req.State != ApprovalApproved {
+		t.Fatalf("approval = %+v found=%v err=%v, want still approved unconsumed",
+			req, found, err)
+	}
+	if effects, err := st.Effects("task-proposer-fx"); err != nil ||
+		len(effects) != 1 || effects[0].Confirmed {
+		t.Fatalf("effects = %+v err=%v, want still unconfirmed", effects, err)
+	}
+}
+
+// insertConfirmedEffects writes n confirmed allow rows directly
+// (boundary tests; the propose/confirm path is covered above).
+func insertConfirmedEffects(t *testing.T, st *Store, taskID string, n int) []int64 {
+	t.Helper()
+	var ids []int64
+	err := st.withTx(func(tx *sql.Tx) error {
+		for i := 0; i < n; i++ {
+			key := fmt.Sprintf("eff-bulk-%d", i)
+			res, err := tx.Exec(
+				`INSERT INTO effects (task_id, envelope_id, from_member, effect_type,
+					description, target, idempotency_key, decision, code, rule, at)
+				 VALUES (?, ?, 'worker-a', 'internal_write', 'w', 'f', ?, 'allow', '', 'bulk', ?)`,
+				taskID, "env-"+key, key, nanos(t0))
+			if err != nil {
+				return err
+			}
+			id, err := res.LastInsertId()
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(
+				`INSERT INTO effect_confirmations (effect_seq, task_id, envelope_id,
+					from_member, receipt, at) VALUES (?, ?, ?, 'worker-a', 'done', ?)`,
+				id, taskID, "env-c-"+key, nanos(t0)); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+// Review fix P2: no fixed cap can make a correct result
+// impossible — a task with more confirmed effects than
+// MaxExecutedEffects completes by declaring them all, while a
+// claim longer than the log justifies is still refused. The
+// undeclared detail stays bounded with a count at scale.
+func TestGateEffectsClaimBoundScalesWithLog(t *testing.T) {
+	st, _ := openTemp(t)
+	seedTeam(t, st)
+	contract := createEffectTask(t, st, "task-bulk-fx",
+		[]task.EffectType{task.EffectInternalWrite})
+	ids := insertConfirmedEffects(t, st, "task-bulk-fx", task.MaxExecutedEffects+1)
+
+	// Absent claim: detail enumerates boundedly with total count.
+	out := submitResult(t, st, "task-bulk-fx", "env-r0",
+		gateEffectsResult(contract, nil), t0.Add(30*time.Minute))
+	expectGateViolation(t, st, "task-bulk-fx", out,
+		fmt.Sprintf("(%d total)", len(ids)))
+	if len(out.ErrorDetail) > task.MaxGateDetailBytes {
+		t.Fatalf("detail %d bytes, cap %d", len(out.ErrorDetail), task.MaxGateDetailBytes)
+	}
+
+	// One entry more than the confirmed count: refused by bound.
+	over := append(append([]int64{}, ids...), 999999)
+	out = submitResult(t, st, "task-bulk-fx", "env-r1",
+		gateEffectsResult(contract, over), t0.Add(31*time.Minute))
+	expectGateViolation(t, st, "task-bulk-fx", out,
+		fmt.Sprintf("has %d entries, cap is %d", len(over), len(ids)))
+
+	// The full correct claim above the old fixed cap passes.
+	out = submitResult(t, st, "task-bulk-fx", "env-r2",
+		gateEffectsResult(contract, ids), t0.Add(32*time.Minute))
+	if out.Disposition != ResultPendingReview {
+		t.Fatalf("bulk correct claim = %+v, want pending review", out)
 	}
 }

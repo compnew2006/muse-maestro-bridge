@@ -30,30 +30,32 @@ func (d EffectDecisionKind) Valid() bool {
 	return false
 }
 
-// MaxExecutedEffects caps a result's executed_effects claim. It
-// is deliberately far above MaxContractListEntries: a contract
-// list is a declaration, but the effect log accumulates for the
-// task's whole life (repair rounds included), and a cap below
-// the confirmed count would make a correct result impossible to
-// submit. 1024 ids are under 21 KB of JSON — far inside the
-// envelope payload cap — while still bounding the gate's
-// per-id log lookups.
+// MaxExecutedEffects is the gate's base bound on a result's
+// executed_effects claim length. The effective bound is
+// max(MaxExecutedEffects, the task's confirmed-effect count),
+// enforced at the gate where the log is known: the log
+// accumulates for the task's whole life (repair rounds
+// included), so any fixed cap below the confirmed count would
+// make a correct result impossible to submit, while a claim
+// longer than the log can justify is refused before per-id
+// lookups. Shape validation here therefore carries no length
+// cap of its own.
 const MaxExecutedEffects = 1024
 
 // ValidateExecutedEffects checks the shape of a result's
 // executed_effects claim (ADR-0009 phase 4): every id a real
-// effect-log reference (>= 1), no duplicates, within the cap.
-// Absent/empty is well-formed — it claims nothing; whether the
-// claim matches the log is the maestro gate's judgment, not
-// shape. Strict parse (sender side) refuses a malformed claim
-// before sealing; the maestro envelope path defers it to the
-// gate (ParseResultForGate), which returns it as
-// contract_violation like every other effects-linkage failure.
+// effect-log reference (>= 1), no duplicates. Absent/empty is
+// well-formed — it claims nothing; whether the claim matches
+// the log (and its length bound) is the maestro gate's
+// judgment, not shape. Strict parse (sender side) refuses a
+// malformed claim before sealing; the maestro envelope path
+// defers it to the gate (ParseResultForGate), which returns it
+// as contract_violation like every other effects-linkage
+// failure. A type-malformed claim (strings, fractions, an
+// object instead of a list) never reaches the gate: it fails
+// strict JSON decoding on both paths, like every other
+// type-malformed payload field.
 func ValidateExecutedEffects(ids []int64) error {
-	if len(ids) > MaxExecutedEffects {
-		return fmt.Errorf("task: executed_effects has %d entries, cap is %d",
-			len(ids), MaxExecutedEffects)
-	}
 	seen := make(map[int64]bool, len(ids))
 	for _, id := range ids {
 		if id < 1 {
