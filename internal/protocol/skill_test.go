@@ -25,6 +25,13 @@ func TestSkillVersionSensitiveFloor(t *testing.T) {
 		{"skill-1", false}, {"", false}, {"wakilmesh/2", false},
 		{"muse-bridge/2", false}, {"evil/9.9.9", false},
 		{"wakilmesh/latest", false},
+		// Doubled prefixes never parse, either order.
+		{"wakilmesh/muse-bridge/1.10.0", false},
+		{"muse-bridge/wakilmesh/1.11.0", false},
+		{"wakilmesh/wakilmesh/1.11.0", false},
+		// Bare numeric versions stay parseable (pre-existing
+		// prefix-optional behavior, pinned here).
+		{"1.10.0", true}, {"1.9.0", false},
 	} {
 		if got := SkillAllowsSensitive(tc.v); got != tc.want {
 			t.Errorf("SkillAllowsSensitive(%q)=%v want %v", tc.v, got, tc.want)

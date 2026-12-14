@@ -143,3 +143,22 @@ func TestVerifyRejectsEmptyNoExpiryAndUnparseableCurrent(t *testing.T) {
 		t.Fatalf("signed rollback with unparseable current rejected: %v", err)
 	}
 }
+
+// Rename transition: a wakilmesh manifest verifies over a legacy
+// muse-bridge current version, and replaying the legacy version
+// after the wakilmesh floor is a downgrade.
+func TestSignedUpdateCrossesRename(t *testing.T) {
+	key, _ := GenerateKey()
+	m, files := signedManifest(t, key, "wakilmesh/1.11.0", false)
+	if err := Verify(key.Public(), key.Public().Fingerprint(), m, "muse-bridge/1.10.0", files, t0); err != nil {
+		t.Fatalf("cross-rename update rejected: %v", err)
+	}
+	replay, replayFiles := signedManifest(t, key, "muse-bridge/1.10.0", false)
+	if err := Verify(key.Public(), key.Public().Fingerprint(), replay, "wakilmesh/1.11.0", replayFiles, t0); !errors.Is(err, ErrDowngrade) {
+		t.Fatalf("legacy replay err=%v want downgrade", err)
+	}
+	transitional, transFiles := signedManifest(t, key, "muse-bridge/1.11.0", false)
+	if err := Verify(key.Public(), key.Public().Fingerprint(), transitional, "muse-bridge/1.10.0", transFiles, t0); err != nil {
+		t.Fatalf("transitional manifest rejected: %v", err)
+	}
+}

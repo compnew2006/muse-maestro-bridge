@@ -19,9 +19,14 @@ import (
 // execution environment, not only Muse. The current skill series
 // is wakilmesh/1.11.0, but the legacy muse-bridge/ prefix stays
 // parseable and comparable during the transition so members still
-// announcing muse-bridge/1.10.0 keep sensitive eligibility and can
-// take a signed update across the rename. The legacy prefix is
-// dropped only after every live member announces the new series.
+// announcing muse-bridge/1.10.0 keep sensitive eligibility. Note
+// the sequencing: a client binary built before this change cannot
+// parse a wakilmesh/ manifest, so rollout is maestro first, then
+// member binaries, then wakilmesh-versioned signed updates (or one
+// transitional manifest signed as muse-bridge/1.11.0, which both
+// parsers accept and which compares equal to wakilmesh/1.11.0).
+// The legacy prefix is dropped only after every live member
+// announces the new series.
 const (
 	CurrentSkillVersion      = "wakilmesh/1.11.0"
 	MinSensitiveSkillVersion = "wakilmesh/1.10.0"
@@ -34,8 +39,13 @@ const (
 // transition). Any other prefix is rejected.
 func ParseSkillVersion(v string) ([3]int, bool) {
 	v = strings.TrimSpace(v)
-	v = strings.TrimPrefix(v, skillVersionPrefix)
-	v = strings.TrimPrefix(v, legacySkillVersionPrefix)
+	// Strip at most one series prefix: a doubled prefix such as
+	// "wakilmesh/muse-bridge/1.10.0" must not parse.
+	if strings.HasPrefix(v, skillVersionPrefix) {
+		v = strings.TrimPrefix(v, skillVersionPrefix)
+	} else {
+		v = strings.TrimPrefix(v, legacySkillVersionPrefix)
+	}
 	parts := strings.Split(v, ".")
 	if len(parts) != 3 {
 		return [3]int{}, false
