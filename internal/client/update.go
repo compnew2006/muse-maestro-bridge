@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/update"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/update"
 )
 
 // Signed updates (Task 13, ADR-0006 §3): the update key is pinned

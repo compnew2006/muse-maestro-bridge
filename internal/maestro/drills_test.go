@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
+	"wakilmesh/internal/task"
 )
 
 // Task 13 failure drills. Each drill is a named test so the launch

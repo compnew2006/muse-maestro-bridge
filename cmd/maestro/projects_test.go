@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
 )
 
 // Project CLI: create from a strict spec (only roots activate),

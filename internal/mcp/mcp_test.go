@@ -15,13 +15,13 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"muse-maestro-bridge/internal/client"
-	"muse-maestro-bridge/internal/maestro"
-	bridgemcp "muse-maestro-bridge/internal/mcp"
-	"muse-maestro-bridge/internal/memory"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/client"
+	"wakilmesh/internal/maestro"
+	bridgemcp "wakilmesh/internal/mcp"
+	"wakilmesh/internal/memory"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
+	"wakilmesh/internal/task"
 )
 
 var t0 = time.Date(2026, 12, 13, 3, 0, 0, 0, time.UTC)

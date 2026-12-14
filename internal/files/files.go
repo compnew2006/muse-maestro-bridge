@@ -38,7 +38,7 @@ import (
 	"strings"
 	"unicode"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // ErrInvalidPayload marks a file payload that fails the strict

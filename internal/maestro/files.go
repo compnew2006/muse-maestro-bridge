@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"muse-maestro-bridge/internal/files"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
+	"wakilmesh/internal/files"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
 )
 
 // File direction is part of the record (Task 10): the maestro is

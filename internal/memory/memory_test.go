@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 var now = time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)

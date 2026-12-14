@@ -15,12 +15,12 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/chat"
-	"muse-maestro-bridge/internal/files"
-	"muse-maestro-bridge/internal/mailbox"
-	"muse-maestro-bridge/internal/memory"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/chat"
+	"wakilmesh/internal/files"
+	"wakilmesh/internal/mailbox"
+	"wakilmesh/internal/memory"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/task"
 )
 
 // MailboxMessageID derives the relay message ID for a client-sent
@@ -32,7 +32,7 @@ import (
 // with the maestro's forwarded copy of the same envelope.
 func MailboxMessageID(from, envelopeID string) string {
 	h := sha256.New()
-	h.Write([]byte("muse-maestro-bridge/mailbox-client/v1\n"))
+	h.Write([]byte("wakilmesh/mailbox-client/v1\n"))
 	for _, field := range []string{from, envelopeID} {
 		var lenBuf [8]byte
 		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(field)))

@@ -1,6 +1,6 @@
 # Example bridge task prompts
 
-Ready-to-use example task briefs for the Muse–Muse Bridge, in the shape the
+Ready-to-use example task briefs for the WakilMesh, in the shape the
 maestro assigns (`task.assign`): **goal / scope of work / deliverable /
 sensitivity**, with the side-effect class named. Copy one, replace the
 `{{...}}` placeholders, and hand it to the maestro (or paste it in the

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // chat.open flows maestro → member only, sealed, with the strict

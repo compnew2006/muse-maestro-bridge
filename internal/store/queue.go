@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // --- Invites (hash-only, one-time) ---
@@ -725,7 +725,7 @@ func (s *Store) AckQueue(member string, envelopeIDs []string, now time.Time) (in
 // which envelopes were acked without listing them.
 func ackedIDsHash(ids []string) string {
 	h := sha256.New()
-	h.Write([]byte("muse-maestro-bridge/queue-acked/v1\n"))
+	h.Write([]byte("wakilmesh/queue-acked/v1\n"))
 	var lenBuf [8]byte
 	for _, id := range ids {
 		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(id)))

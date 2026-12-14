@@ -1,16 +1,16 @@
 <div align="center">
 
-# 🎼 Muse–Muse Bridge
+# 🎼 WakilMesh
 
-### One owner. Several Muse accounts. One team.
+### One owner. Several AI assistants. One team.
 
 **A maestro leads, workers execute, reviewers judge — and the owner
 stops being the manual relay between chats.**
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
-[![Skill](https://img.shields.io/badge/skill-muse--bridge%2F1.10.0-6E56CF?style=flat-square)](skill/muse-bridge/SKILL.md)
-[![Stars](https://img.shields.io/github/stars/compnew2006/muse-maestro-bridge?style=flat-square&logo=github&label=Stars)](https://github.com/compnew2006/muse-maestro-bridge/stargazers)
-[![Last commit](https://img.shields.io/github/last-commit/compnew2006/muse-maestro-bridge?style=flat-square&logo=github)](https://github.com/compnew2006/muse-maestro-bridge/commits/main)
+[![Skill](https://img.shields.io/badge/skill-wakilmesh%2F1.11.0-6E56CF?style=flat-square)](skill/wakilmesh/SKILL.md)
+[![Stars](https://img.shields.io/github/stars/compnew2006/wakilmesh?style=flat-square&logo=github&label=Stars)](https://github.com/compnew2006/wakilmesh/stargazers)
+[![Last commit](https://img.shields.io/github/last-commit/compnew2006/wakilmesh?style=flat-square&logo=github)](https://github.com/compnew2006/wakilmesh/commits/main)
 
 [**Install**](#install-in-three-steps) ·
 [**How it works**](#how-it-works) ·
@@ -28,7 +28,10 @@ sends it to review — while you sleep, if you want. Anything sensitive stops an
 approval, even at 3 a.m.
 
 The bridge is infrastructure: it **transports, orders, records, and
-guards**. The intelligence stays in the Muse accounts. Every account
+guards**. The intelligence stays in the assistants themselves. WakilMesh
+works with any assistant that has an execution environment — a
+shell, durable files, and a way to wake on a schedule or hook
+(Muse accounts and Instinct are proven live). Every member
 belongs to the same owner; this is not a multi-tenant or public
 service.
 
@@ -72,15 +75,15 @@ service.
  │ hash-chained audit log  │        └───────────┬─────────────┘
  └───────────┬─────────────┘                    │ wakes
              │ signed, encrypted envelopes      ▼
-             ▼                            Muse worker agent
+             ▼                            member agent (any assistant)
  ┌──────────────────────────────────────────────────────────────┐
  │ Owner-owned Cloudflare Worker mailbox (relay only)           │
  │ Sees ciphertext + metadata. No inbound address is assumed    │
- │ on any Muse account; both sides poll the mailbox.             │
+ │ on any member; both sides poll the mailbox.             │
  └──────────────────────────────────────────────────────────────┘
 ```
 
-Muse accounts have no documented stable inbound address, so transport
+Member environments have no documented stable inbound address, so transport
 goes through a mailbox in the owner's own Cloudflare account. It is a
 relay, not a trust root: joining uses one-time invites, member
 fingerprints are confirmed by the owner from each member's own chat,
@@ -187,7 +190,7 @@ see [docs/adr/](docs/adr/).
 
 **Why Go?** The bridge is a long-lived coordination daemon: one static
 binary per role, light footprint, strong concurrency. Intelligence
-stays in the Muse accounts, so agent-framework ecosystems are not on
+stays in the member assistants, so agent-framework ecosystems are not on
 the critical path.
 
 ## Documentation
@@ -204,7 +207,7 @@ the critical path.
 | Repository layout, build, and test | [docs/development.md](docs/development.md) |
 | DSPy learning sidecar | [docs/dspy-learning.md](docs/dspy-learning.md) · [sidecar](sidecar/README.md) |
 | Architecture decisions | [docs/adr/](docs/adr/) |
-| Unified team skill | [skill/muse-bridge/SKILL.md](skill/muse-bridge/SKILL.md) |
+| Unified team skill | [skill/wakilmesh/SKILL.md](skill/wakilmesh/SKILL.md) |
 | Terminology | [GLOSSARY.md](GLOSSARY.md) |
 | Execution record | [HANDOFF.md](HANDOFF.md) |
 
@@ -213,7 +216,7 @@ the critical path.
 <div align="center">
 
 *The bridge transports, orders, records, and guards.
-The intelligence stays in the Muse accounts.*
+The intelligence stays in the member assistants.*
 
 ⭐ If this is useful, star the repo — it helps the next person find it.
 

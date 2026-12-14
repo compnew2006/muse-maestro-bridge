@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 func TestParseOpenStrict(t *testing.T) {

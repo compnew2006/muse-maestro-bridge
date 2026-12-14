@@ -3,7 +3,7 @@ package task
 import (
 	"testing"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // Task 8: sensitivity decides the reviewer quorum — normal one,

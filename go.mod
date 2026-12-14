@@ -1,4 +1,4 @@
-module muse-maestro-bridge
+module wakilmesh
 
 go 1.26.0
 

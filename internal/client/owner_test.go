@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"muse-maestro-bridge/internal/client"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/client"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/task"
 )
 
 // Owner-gate direction at the member end: a member never sends

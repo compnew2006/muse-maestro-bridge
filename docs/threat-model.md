@@ -1,4 +1,4 @@
-# Threat Model — Muse–Muse Bridge
+# Threat Model — WakilMesh
 
 - Status: Task 1B, 2026-12-12. The double gate (Task 1) closed live
   (ADR-0003/0005); this model governs the build of Task 2 and beyond.
@@ -20,7 +20,7 @@
   trust boundary: treated as a channel that may be read or disabled, not
   as a trusted party.
 - The bridge is infrastructure (transports, orders, records, guards); the
-  intelligence lives in the Muse accounts. Part of the protections are
+  intelligence lives in the member assistants. Part of the protections are
   therefore technical, enforced by the bridge, and part are a skill
   agreement the agent honors — and the separation between them is explicit
   at the end of this file.

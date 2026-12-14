@@ -51,7 +51,7 @@ type InviteRecord struct {
 }
 
 func hashInviteSecret(secret string) [32]byte {
-	return sha256.Sum256([]byte("muse-maestro-bridge/invite/v1:" + secret))
+	return sha256.Sum256([]byte("wakilmesh/invite/v1:" + secret))
 }
 
 // HashInviteSecret returns the stored hash form of an invite secret.

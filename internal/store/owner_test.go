@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/task"
 )
 
 func createOwnerTask(t *testing.T, st *Store, id string, sens task.Sensitivity, actions []task.SensitiveAction) Task {

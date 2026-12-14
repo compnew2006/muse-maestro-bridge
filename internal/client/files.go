@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"muse-maestro-bridge/internal/files"
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/files"
+	"wakilmesh/internal/protocol"
 )
 
 // ArtifactNotice is the maestro's allocation/completion notice for

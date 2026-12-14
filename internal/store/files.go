@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"muse-maestro-bridge/internal/files"
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/files"
+	"wakilmesh/internal/protocol"
 )
 
 // Artifact version states. A version is receiving while chunks

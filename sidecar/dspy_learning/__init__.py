@@ -1,4 +1,4 @@
-"""DSPy learning sidecar for the Muse–Muse bridge.
+"""DSPy learning sidecar for the WakilMesh bridge.
 
 Maestro-only, offline, batch. See ../README.md for architecture,
 operation, experiment limits, and the signed-update return path.

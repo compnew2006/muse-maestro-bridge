@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 func sealedTyped(t *testing.T, from *protocol.Identity, to protocol.PublicIdentity,

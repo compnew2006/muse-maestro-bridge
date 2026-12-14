@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // Inbound is one queued/rejected/refused inbound envelope. Payload

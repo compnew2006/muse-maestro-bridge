@@ -3,7 +3,7 @@ package maestro
 import (
 	"time"
 
-	"muse-maestro-bridge/internal/store"
+	"wakilmesh/internal/store"
 )
 
 // PresenceState is a member's freshness state for dispatch and

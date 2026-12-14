@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/client"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/update"
+	"wakilmesh/internal/client"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/update"
 )
 
 // Task 13 client hardening: pinned update key, signed-update

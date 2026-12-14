@@ -3,7 +3,7 @@ package task
 import (
 	"testing"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // Task 9 payload contract: classification is explicit (reason +

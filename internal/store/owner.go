@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/task"
 )
 
 // Owner gates and intervention (Task 9, ADR-0006). The approved

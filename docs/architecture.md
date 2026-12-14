@@ -17,14 +17,14 @@
  | - collaboration traces        |        +---------------+---------------+
  | - review rounds, owner gates  |                        | wake hook
  +---------------+---------------+                        v
-                 |                                Muse worker agent
+                 |                                member agent (any assistant)
                  |   signed, payload-encrypted envelopes,
                  |   relayed through the mailbox
                  v
  +---------------------------------------------------------------+
  | Owner-owned Cloudflare Worker mailbox (transport relay only)  |
  | Sees ciphertext + metadata. No inbound address is assumed     |
- | on any Muse account; both sides poll the mailbox.            |
+ | on any member; both sides poll the mailbox.            |
  +---------------------------------------------------------------+
 ```
 
@@ -37,7 +37,7 @@
   acknowledging them, deduplicates redelivery, re-announces on reconnect
   so missed mail is re-offered, and refuses new work visibly (never
   silently) when over its load cap or inside quiet hours.
-- **Owner-owned mailbox relay.** Muse accounts have no documented stable
+- **Owner-owned mailbox relay.** Member environments have no documented stable
   inbound address, so transport goes through a Cloudflare Worker mailbox
   in the owner's own Cloudflare account (ADR-0005). It is a relay, not a
   trust root: envelopes are Ed25519-signed and payload-encrypted to the
@@ -121,8 +121,8 @@
   restart mid-project, absent member returns, stale skill, revoked
   invite, end-to-end owner intervention).
 
-The unified team skill, `skill/muse-bridge/SKILL.md`
-(`muse-bridge/1.10.0`), is the full operating constitution every member
+The unified team skill, `skill/wakilmesh/SKILL.md`
+(`wakilmesh/1.11.0`), is the full operating constitution every member
 installs: roles, message shapes, task lifecycle and contracts, review,
 sensitivity,
 memory, owner intervention, secret ban, escalation, install/upgrade/
@@ -241,7 +241,7 @@ with independent review before merge. Evidence is recorded in
   200. Its platform has no wake hook and no durable background process,
   so wake is a scheduled check every 5 minutes (measured response
   ~5 minutes; 288 agent turns/day even when idle — a real cost note).
-  It joined, announced, and heartbeats on skill `muse-bridge/1.10.0`,
+  It joined, announced, and heartbeats on skill `wakilmesh/1.11.0`,
   then reviewed and accepted member-b's three waiting results: the
   first completed live review rounds. Limits: no topic side chats, no
   MCP, no persistent client. The owner confirmed its fingerprint on

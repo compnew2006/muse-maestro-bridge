@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"muse-maestro-bridge/internal/store"
+	"wakilmesh/internal/store"
 )
 
 // Task 13 CLI: update keygen/sign/verify round-trip, invite

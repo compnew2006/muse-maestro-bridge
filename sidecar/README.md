@@ -98,7 +98,7 @@ Python 3.11+ standard library for export/synth/measure/tests; DSPy
 only for `optimize`:
 
 ```sh
-cd ~/workspace/muse-maestro-bridge
+cd ~/workspace/wakilmesh
 python3 -m venv /tmp/dspy-venv && /tmp/dspy-venv/bin/pip install -r sidecar/requirements.txt
 
 # 1. Export a metadata-only sample from the maestro DB (read-only):

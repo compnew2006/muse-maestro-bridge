@@ -83,7 +83,7 @@ func (p PublicIdentity) Fingerprint() (string, error) {
 		return "", err
 	}
 	h := sha256.New()
-	h.Write([]byte("muse-maestro-bridge/identity-fingerprint/v1\n"))
+	h.Write([]byte("wakilmesh/identity-fingerprint/v1\n"))
 	for _, field := range [][]byte{
 		[]byte(p.Member), p.SigningPublicKey, p.EncryptionPublicKey,
 	} {
@@ -182,7 +182,7 @@ func (id *Identity) Public() PublicIdentity {
 // guessable about the sealed payload, unlike a plain content hash.
 func (id *Identity) IdempotencyEnvelopeID(to string, typ MessageType, taskID string, scope Scope, idempotencyKey string, payload []byte) string {
 	mac := hmac.New(sha256.New, id.signingKey.Seed())
-	mac.Write([]byte("muse-maestro-bridge/idempotency-envelope-id/v1\n"))
+	mac.Write([]byte("wakilmesh/idempotency-envelope-id/v1\n"))
 	for _, field := range [][]byte{
 		[]byte(id.member), []byte(to), []byte(typ), []byte(taskID),
 		[]byte(scope), []byte(idempotencyKey), payload,
@@ -224,7 +224,7 @@ type privateIdentityWire struct {
 // both sides derive the public halves from them.
 func (w privateIdentityWire) canonical(signingPublicKey, encryptionPublicKey []byte) []byte {
 	var buf bytes.Buffer
-	buf.WriteString("muse-maestro-bridge/private-identity/v1\n")
+	buf.WriteString("wakilmesh/private-identity/v1\n")
 	for _, field := range [][]byte{
 		[]byte(fmt.Sprint(w.Version)), []byte(w.Member), []byte(w.Role),
 		[]byte(w.Fingerprint), signingPublicKey, encryptionPublicKey,
@@ -433,7 +433,7 @@ type RotationStatement struct {
 
 func (s RotationStatement) canonical() []byte {
 	var buf bytes.Buffer
-	buf.WriteString("muse-maestro-bridge/rotation/v1\n")
+	buf.WriteString("wakilmesh/rotation/v1\n")
 	for _, field := range [][]byte{
 		[]byte(s.Member), []byte(s.PreviousFingerprint),
 		[]byte(s.Identity.Member), []byte(s.Identity.Role),

@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/task"
 )
 
 // Owner-gate member reports (Task 9, ADR-0006). Direct owner

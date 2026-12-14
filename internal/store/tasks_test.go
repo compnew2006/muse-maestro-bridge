@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/task"
 )
 
 func createNamed(t *testing.T, st *Store, id, member string, class task.SideEffectClass) Task {

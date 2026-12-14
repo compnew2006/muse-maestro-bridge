@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/task"
 )
 
 // Task lifecycle states (Task 7). The maestro store is the record:

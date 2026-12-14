@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 
 	_ "modernc.org/sqlite"
 )

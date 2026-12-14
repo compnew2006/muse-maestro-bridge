@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
+	"wakilmesh/internal/task"
 )
 
 // Review loop service (Task 8). A submitted result automatically

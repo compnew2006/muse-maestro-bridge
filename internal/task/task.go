@@ -24,7 +24,7 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // ErrInvalidPayload marks a task payload that fails its strict

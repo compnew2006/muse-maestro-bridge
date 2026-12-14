@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 const validAssign = `{"title":"Fix report","goal":"correct totals","scope_of_work":"read only audit","sensitivity":"normal","classification_reason":"routine audit","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"summary with evidence","assignment_mode":"named"}`

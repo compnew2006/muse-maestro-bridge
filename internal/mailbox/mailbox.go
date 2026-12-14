@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // Transport errors. Callers classify permanent failures

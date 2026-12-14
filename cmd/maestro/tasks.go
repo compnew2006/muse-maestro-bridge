@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/maestro"
-	"muse-maestro-bridge/internal/store"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/maestro"
+	"wakilmesh/internal/store"
+	"wakilmesh/internal/task"
 )
 
 // Task lifecycle CLI (Task 7): the maestro agent's surface for

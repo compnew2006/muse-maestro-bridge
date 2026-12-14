@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"muse-maestro-bridge/internal/client"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/client"
+	"wakilmesh/internal/task"
 )
 
 // Owner-gate member CLI (Task 9): report direct owner

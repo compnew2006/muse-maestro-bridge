@@ -41,9 +41,9 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"muse-maestro-bridge/internal/mailbox"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/update"
+	"wakilmesh/internal/mailbox"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/update"
 )
 
 var (

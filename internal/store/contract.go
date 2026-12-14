@@ -3,7 +3,7 @@ package store
 import (
 	"time"
 
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/task"
 )
 
 // Agent Contract Protocol record helpers (ADR-0008): the

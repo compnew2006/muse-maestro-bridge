@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"muse-maestro-bridge/internal/update"
+	"wakilmesh/internal/update"
 )
 
 // Task 13 client CLI: pin the separate update key and verify
