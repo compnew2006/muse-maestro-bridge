@@ -497,4 +497,17 @@ func TestLowerRefusedForSensitiveEffect(t *testing.T) {
 	if _, err := st.LowerSensitivity("task-eff", task.SensitivityNormal, "owner", "just send it", t0); err == nil {
 		t.Fatal("owner lowered a sensitive-effect task below sensitive")
 	}
+	// The direct-report path refuses too, with its own outcome.
+	out, err := st.recordTaskEvent("task-eff", "worker-a", "env-direct-lower", TaskEvent{
+		Kind: "owner_direct", OwnerAction: task.DirectLowerSensitivity,
+		Sensitivity: task.SensitivityNormal,
+		Detail:      "owner told me to lower it in my chat",
+	}, t0.Add(time.Hour))
+	if err != nil || out.Task.Sensitivity != task.SensitivitySensitive {
+		t.Fatalf("direct lower = %+v err=%v, want still sensitive", out, err)
+	}
+	events, err := st.OverrideEvents("task-eff")
+	if err != nil || len(events) != 1 || events[0].Outcome != "refused_sensitive_effects" {
+		t.Fatalf("override events = %+v err=%v", events, err)
+	}
 }

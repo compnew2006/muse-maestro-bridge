@@ -94,3 +94,16 @@ func TestTaskCLI(t *testing.T) {
 		t.Fatal("assign without member/available accepted via CLI")
 	}
 }
+
+// ADR-0009: --allowed-effects="" is an explicit empty declaration
+// and is refused, not silently widened to the default.
+func TestTaskAssignExplicitEmptyAllowedEffectsRefused(t *testing.T) {
+	c := newCLI(t)
+	c.init()
+	if code := c.run("task-assign", "--db", c.db, "--identity", c.ident,
+		"--title", "x", "--goal", "y", "--scope-of-work", "z",
+		"--deliverable", "d", "--classification-reason", "routine",
+		"--member", "worker-a", "--allowed-effects", ""); code == 0 {
+		t.Fatal("explicit empty --allowed-effects accepted via CLI")
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"strings"
 	"time"
@@ -127,9 +128,13 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 		evidence = append(evidence, task.EvidenceKind(kind))
 	}
 	var effects []task.EffectType
-	if *allowedEffects != "" {
-		effects = []task.EffectType{}
-	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "allowed-effects" {
+			// Flag present, even empty: an explicit declaration
+			// FillContract must judge, not silently widen.
+			effects = []task.EffectType{}
+		}
+	})
 	for _, effect := range split(*allowedEffects) {
 		effects = append(effects, task.EffectType(effect))
 	}
