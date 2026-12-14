@@ -1,6 +1,33 @@
-# HANDOFF — Muse–Muse Bridge execution record
+# HANDOFF — WakilMesh execution record
 
 ## Current status (English summary, 2026-12-14)
+
+- **Renamed to WakilMesh (2026-12-14, owner order 11:18 Cairo):**
+  the project works with any assistant that has an execution
+  environment, not only Muse (Instinct proved it live), so
+  Muse–Muse Bridge became **WakilMesh**. Repository renamed
+  `compnew2006/muse-maestro-bridge` -> `compnew2006/wakilmesh`
+  (GitHub 301-redirects the old URL; verified, so prompts already
+  handed out with the old clone URL keep working). Skill series
+  is now `wakilmesh/1.11.0`; PR #30 made the maestro accept both
+  series at the 1.10.0 sensitive floor during the transition
+  (legacy `muse-bridge/1.10.0` stays eligible, below-floor and
+  foreign/doubled prefixes rejected). Rollout sequencing: maestro
+  first, then member binaries, then wakilmesh-versioned signed
+  updates (pre-rename client binaries cannot parse a `wakilmesh/`
+  manifest; one transitional `muse-bridge/1.11.0` manifest is the
+  alternative). Compatibility decisions, deliberate: local state
+  stays `~/.muse-bridge/`, the mailbox Worker name/address, the
+  `muse-bridge-wake` hook name, and the cryptographic
+  domain-separator strings (`muse-maestro-bridge/…/v1` in
+  fingerprints, envelopes, invite hashes, audit chain, update
+  manifests) stay — renaming any of them would break live
+  members for no gain; golden vectors in
+  `internal/protocol/domain_separators_test.go` pin them. Historical records
+  (dated specs/plans, ADRs, this log's older entries, the
+  external-review prompt) keep the old name as history. The
+  legacy skill prefix is dropped only after every live member
+  announces the wakilmesh series.
 
 - **Instinct joined as first non-Muse member (2026-12-13 evening):**
   the owner's Instinct assistant (Telegram) joined the bridge as a

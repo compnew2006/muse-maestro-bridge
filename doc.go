@@ -1,4 +1,4 @@
-// Package bridge is the root of the Muse–Muse coordination bridge.
+// Package bridge is the root of the WakilMesh coordination bridge.
 //
 // Task 0 scaffolding only: this package carries documentation and no
 // logic, so that `go build ./...`, `go vet ./...`, and `go test ./...`

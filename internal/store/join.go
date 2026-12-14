@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // ErrJoinRejected marks a join refused for a claim/roster reason

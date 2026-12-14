@@ -15,12 +15,12 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/chat"
-	"muse-maestro-bridge/internal/files"
-	"muse-maestro-bridge/internal/mailbox"
-	"muse-maestro-bridge/internal/memory"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/chat"
+	"wakilmesh/internal/files"
+	"wakilmesh/internal/mailbox"
+	"wakilmesh/internal/memory"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/task"
 )
 
 // MailboxMessageID derives the relay message ID for a client-sent

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"muse-maestro-bridge/internal/maestro"
-	"muse-maestro-bridge/internal/store"
+	"wakilmesh/internal/maestro"
+	"wakilmesh/internal/store"
 )
 
 // Artifact commands (Task 10): the maestro is the canonical home.

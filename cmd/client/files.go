@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"muse-maestro-bridge/internal/files"
+	"wakilmesh/internal/files"
 )
 
 // Artifact commands (Task 10): upload to the maestro canonical

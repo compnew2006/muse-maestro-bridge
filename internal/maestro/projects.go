@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/store"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/store"
+	"wakilmesh/internal/task"
 )
 
 // Long multi-step projects (Task 11), service layer. The store

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"muse-maestro-bridge/internal/files"
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/files"
+	"wakilmesh/internal/protocol"
 )
 
 func TestManifestChunkRoundTripAndHashIntegrity(t *testing.T) {

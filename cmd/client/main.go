@@ -34,10 +34,10 @@ import (
 
 	_ "time/tzdata" // quiet-hours timezones on any member VM
 
-	"muse-maestro-bridge/internal/client"
-	"muse-maestro-bridge/internal/mailbox"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/update"
+	"wakilmesh/internal/client"
+	"wakilmesh/internal/mailbox"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/update"
 )
 
 func main() {

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // Minimal relay mirroring the Worker, for CLI tests.

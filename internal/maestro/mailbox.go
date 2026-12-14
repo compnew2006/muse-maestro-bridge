@@ -1,6 +1,6 @@
 package maestro
 
-import "muse-maestro-bridge/internal/mailbox"
+import "wakilmesh/internal/mailbox"
 
 // The mailbox transport lives in internal/mailbox, shared with the
 // member client (Task 4) so both sides speak one relay contract.

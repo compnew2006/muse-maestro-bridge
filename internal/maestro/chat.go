@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"muse-maestro-bridge/internal/chat"
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/chat"
+	"wakilmesh/internal/protocol"
 )
 
 // ChatOpen asks a member to open a new side chat in the member's

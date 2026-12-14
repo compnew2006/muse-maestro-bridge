@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/task"
 )
 
 // createContractTask records a running task whose assign payload

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
 )
 
 func TestPresenceAndChatOpenCLI(t *testing.T) {

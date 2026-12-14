@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/client"
-	"muse-maestro-bridge/internal/maestro"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/client"
+	"wakilmesh/internal/maestro"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
+	"wakilmesh/internal/task"
 )
 
 func issueInviteApproved(t *testing.T, st *store.Store, member string, role protocol.Role, ttl time.Duration, now time.Time) (protocol.IssuedInvite, error) {

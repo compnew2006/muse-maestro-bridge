@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/client"
-	"muse-maestro-bridge/internal/files"
-	"muse-maestro-bridge/internal/maestro"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
+	"wakilmesh/internal/client"
+	"wakilmesh/internal/files"
+	"wakilmesh/internal/maestro"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
 )
 
 // setupArtifactLoop joins worker-a to a real maestro service

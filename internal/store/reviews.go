@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/task"
 )
 
 // Review loop (Task 8). The maestro store is the record: a round

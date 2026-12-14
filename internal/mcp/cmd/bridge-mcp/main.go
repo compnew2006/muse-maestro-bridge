@@ -33,11 +33,11 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"muse-maestro-bridge/internal/client"
-	"muse-maestro-bridge/internal/maestro"
-	bridgemcp "muse-maestro-bridge/internal/mcp"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
+	"wakilmesh/internal/client"
+	"wakilmesh/internal/maestro"
+	bridgemcp "wakilmesh/internal/mcp"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
 )
 
 const usage = `usage: bridge-mcp --role maestro|member [flags]

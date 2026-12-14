@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // Announce and heartbeat freshness are recorded separately: presence

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/task"
 )
 
 // Task 11: long multi-step projects. A project is a durable DAG of

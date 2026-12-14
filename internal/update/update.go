@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 var (

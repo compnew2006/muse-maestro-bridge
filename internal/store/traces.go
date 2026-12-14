@@ -4,8 +4,8 @@ import (
 	"database/sql"
 	"time"
 
-	"muse-maestro-bridge/internal/memory"
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/memory"
+	"wakilmesh/internal/protocol"
 )
 
 // Trace is one collaboration-trace edge at the maestro (RoMem-lite,

@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"muse-maestro-bridge/internal/client"
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/client"
+	"wakilmesh/internal/protocol"
 )
 
 // chat.open is maestro-originated work: a valid request queues for

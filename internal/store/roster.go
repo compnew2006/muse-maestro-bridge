@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // Member is one roster row: identity keys and fingerprint, the role

@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"muse-maestro-bridge/internal/client"
-	"muse-maestro-bridge/internal/memory"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/client"
+	"wakilmesh/internal/memory"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/task"
 )
 
 // MemberBridge adapts one member client. Every tool goes through

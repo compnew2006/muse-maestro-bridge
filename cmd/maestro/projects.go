@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/maestro"
-	"muse-maestro-bridge/internal/store"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/maestro"
+	"wakilmesh/internal/store"
+	"wakilmesh/internal/task"
 )
 
 // Project CLI (Task 11): the maestro agent's surface for long

@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/task"
 )
 
 // addReviewer registers+confirms one more reviewer.

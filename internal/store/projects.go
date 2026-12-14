@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/task"
 )
 
 // Long multi-step projects (Task 11). A project is a durable DAG

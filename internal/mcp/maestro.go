@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"time"
 
-	"muse-maestro-bridge/internal/maestro"
-	"muse-maestro-bridge/internal/memory"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/maestro"
+	"wakilmesh/internal/memory"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
+	"wakilmesh/internal/task"
 )
 
 // MaestroBridge adapts the maestro service. send_task goes through

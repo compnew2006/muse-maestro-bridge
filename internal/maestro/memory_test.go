@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/protocol"
 )
 
 // First proof shape (owner's chosen test, local): a memory question

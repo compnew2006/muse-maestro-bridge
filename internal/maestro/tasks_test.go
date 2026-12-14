@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
+	"wakilmesh/internal/task"
 )
 
 func assignParams(id, member string, class task.SideEffectClass) AssignTaskParams {

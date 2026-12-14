@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/mailbox"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
+	"wakilmesh/internal/mailbox"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
 )
 
 var t0 = time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)

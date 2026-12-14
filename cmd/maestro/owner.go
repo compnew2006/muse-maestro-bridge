@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/maestro"
-	"muse-maestro-bridge/internal/store"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/maestro"
+	"wakilmesh/internal/store"
+	"wakilmesh/internal/task"
 )
 
 // Owner gate CLI (Task 9): list pending approvals, record the

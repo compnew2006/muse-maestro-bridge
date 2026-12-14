@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"muse-maestro-bridge/internal/chat"
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/chat"
+	"wakilmesh/internal/protocol"
 )
 
 // Side-chat replies (owner addition 2026-12-13). The maestro asks

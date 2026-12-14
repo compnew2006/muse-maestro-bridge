@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"muse-maestro-bridge/internal/mailbox"
+	"wakilmesh/internal/mailbox"
 )
 
 // The mailbox transport is shared by the maestro service and the

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"muse-maestro-bridge/internal/files"
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/files"
+	"wakilmesh/internal/protocol"
 )
 
 // fileEnvelope seals a file payload from a member to the maestro

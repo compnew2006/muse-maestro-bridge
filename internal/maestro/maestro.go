@@ -25,12 +25,12 @@ import (
 	"sync"
 	"time"
 
-	"muse-maestro-bridge/internal/chat"
-	"muse-maestro-bridge/internal/files"
-	"muse-maestro-bridge/internal/memory"
-	"muse-maestro-bridge/internal/protocol"
-	"muse-maestro-bridge/internal/store"
-	"muse-maestro-bridge/internal/task"
+	"wakilmesh/internal/chat"
+	"wakilmesh/internal/files"
+	"wakilmesh/internal/memory"
+	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
+	"wakilmesh/internal/task"
 )
 
 // AlertSink receives newly raised alerts for immediate surfacing in

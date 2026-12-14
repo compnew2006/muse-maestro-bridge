@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"muse-maestro-bridge/internal/maestro"
+	"wakilmesh/internal/maestro"
 )
 
 // Presence and side-chat CLI (owner addition 2026-12-13).

@@ -1,10 +1,10 @@
-module muse-maestro-bridge/internal/mcp
+module wakilmesh/internal/mcp
 
 go 1.26.0
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	muse-maestro-bridge v0.0.0
+	wakilmesh v0.0.0
 )
 
 require (
@@ -27,4 +27,4 @@ require (
 	modernc.org/sqlite v1.64.0 // indirect
 )
 
-replace muse-maestro-bridge => ../..
+replace wakilmesh => ../..

@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"muse-maestro-bridge/internal/client"
-	"muse-maestro-bridge/internal/protocol"
+	"wakilmesh/internal/client"
+	"wakilmesh/internal/protocol"
 )
 
 // Task lifecycle payloads are validated at both ends that can read

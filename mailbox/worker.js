@@ -1,4 +1,4 @@
-// Muse–Muse bridge mailbox Worker (production, Task 13 hardening).
+// WakilMesh bridge mailbox Worker (production, Task 13 hardening).
 // Owner-owned Cloudflare Worker mailbox: members join with a
 // one-time invite, send idempotent messages, pull unacked
 // messages, and ack them. Invites are seeded directly into D1

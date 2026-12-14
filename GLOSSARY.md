@@ -1,4 +1,4 @@
-# Glossary — Muse–Muse Bridge Terminology
+# Glossary — WakilMesh Terminology
 
 The project's official vocabulary. Each term has one precise meaning, and
 every later task uses it in that meaning only. Sources: the design document
@@ -8,8 +8,8 @@ record, in Arabic) and the implementation plan
 
 | Term | Precise meaning |
 | --- | --- |
-| **Maestro** | The Muse account that hosts the bridge service: team roster, durable queue, audit log, and collaboration traces. It assigns work and resolves review disagreements. It does not own any member's raw memory. |
-| **Member** | One Muse account belonging to the same owner, joined to the team (the maestro is also a member). No members from other people's accounts in v1. |
+| **Maestro** | The member assistant that hosts the maestro service: team roster, durable queue, audit log, and collaboration traces. It assigns work and resolves review disagreements. It does not own any member's raw memory. |
+| **Member** | One assistant with an execution environment, belonging to the same owner, joined to the team (the maestro is also a member). Any assistant platform qualifies — Muse and Instinct are proven live. |
 | **Owner** | The human who owns all the accounts. The highest authority in the team; intervenes directly with any member at any time. Not a technical member of the bridge, and the intervention does not have to pass through the maestro. |
 | **Role** | A member's current function in the team: `maestro`, `worker`, or `reviewer`. Each account has a default role; the maestro can change the current role, and every change is recorded with its reason. A role never grants the right to review work its holder executed, even if the role changed after execution. |
 | **Task** | One unit of work the maestro assigns to a specific member (by default) or places in the available queue. Lifecycle: new → assigned → running → awaiting review → accepted / returned for repair / rejected / paused by owner intervention. One running task per member in v1. |
@@ -22,7 +22,7 @@ record, in Arabic) and the implementation plan
 | **Memory ask** | A member's request to another member for information from that member's memory (`memory.ask`): who is asking, about what, and why it is needed. The reply is a scope-limited insight (`memory.answer`) or a refusal (`memory.refuse`) for sensitive or out-of-task-scope information. Every question, reply, and refusal is recorded as a trace. |
 | **Envelope** | The single message format on the bridge: id, idempotency key, sender, recipient, type, task id where needed, scope, payload, and send time. Everything that travels on the bridge travels inside an envelope. |
 | **Invite** | Per-member join data, one-time and short-lived, pasted by the owner with the client prompt. Revoking one member's invite does not affect the others. An invite is never shown in a public chat and never saved to memory or a text log. |
-| **Wake** | The mechanism that alerts the Muse on a member's account as soon as a message arrives, so it starts a turn and handles it without owner intervention. Implemented as a hook polling a durable local queue every 5 seconds, proven live on 2026-12-12 (ADR-0003). MCP is not a wake mechanism. |
+| **Wake** | The mechanism that alerts the assistant on a member's environment as soon as a message arrives, so it starts a turn and handles it without owner intervention. Implemented as a hook polling a durable local queue every 5 seconds where the platform supports hooks (proven live on Muse 2026-12-12, ADR-0003), or a scheduled wake where it does not (Instinct, 5 minutes). MCP is not a wake mechanism. |
 | **Double gate** | The Task 1 precondition before any full build: proving wake **and** proving cross-account transport. Closed live on 2026-12-12 (ADR-0003/0005); transport is an owner-owned Worker mailbox. |
 | **Skill** | The unified team constitution installed at every member, versioned: roles, message shapes, memory asks, review, escalation, owner intervention, and the secret ban. A member announces its version at every connection, and a stale version blocks sensitive work until updated. |
 | **Verdict** | A reviewer's decision on a task result (`review.verdict`): accept, repair, or reject, always with a reason. The two reviewers are independent: neither sees the other's verdict before recording their own. |
