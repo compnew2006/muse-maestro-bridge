@@ -3,8 +3,13 @@
 ## Current status (English summary, 2026-12-14)
 
 - **Finite evidence retention + participant expiry + signed
-  deletion + Instinct path implemented, PR open, not merged/live
-  (2026-12-14, owner approval 22:56 Cairo):** ADR-0013 supersedes
+  deletion + Instinct path merged and released as
+  [v1.18.0](https://github.com/compnew2006/wakilmesh/releases/tag/v1.18.0),
+  not yet live (2026-12-14, owner approval 22:56 Cairo):**
+  PR #44 merged at `e10277f` after re-review ACCEPT at head
+  `08af14c`; v1.18.0 tagged at the merge commit with Linux amd64
+  maestro+client binaries and `SHA256SUMS` (downloaded binaries
+  checksum-verified). ADR-0013 supersedes
   ADR-0012's keep-forever evidence default. Defaults: evidence/
   mail/results deleted **90 days** after task closure, owner
   warned **14 days** before (persisted alert + audit; export or
@@ -35,10 +40,12 @@
   stop/resume, update, rename to `instinct781`, pre-link
   checklist + acceptance criteria; not official Instinct
   support). **No invite sent, nothing messaged to any Instinct
-  account, Worker not deployed.** Rollout after merge/release:
-  maestro binary first (v14 migration, policy audited at
-  start), members to skill/client 1.18.0, then owner/operator
-  Worker deploy + `mailbox/retention-indexes.sql` + daily cron.
+  account, Worker not deployed, live D1 untouched.** Remaining
+  live rollout (operator steps): maestro binary first (v14
+  migration, policy audited at start), members to skill/client
+  1.18.0, then owner/operator Worker deploy +
+  `mailbox/retention-indexes.sql` + daily cron. No live
+  two-reviewer proof yet.
   Independent-review repairs on the same branch: a pre-emptive
   or mismatched `evidence.deleted` ack closes/creates nothing
   (audited + alerted; only a sent order named by the ack
