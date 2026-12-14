@@ -241,7 +241,8 @@ with independent review before merge. Evidence is recorded in
   200. Its platform has no wake hook and no durable background process,
   so wake is a scheduled check every 5 minutes (measured response
   ~5 minutes; 288 agent turns/day even when idle — a real cost note).
-  It joined, announced, and heartbeats on skill `wakilmesh/1.11.0`,
+  It joined, announced, and heartbeats on skill `muse-bridge/1.10.0`
+  (the series before the 2026-12-14 WakilMesh rename),
   then reviewed and accepted member-b's three waiting results: the
   first completed live review rounds. Limits: no topic side chats, no
   MCP, no persistent client. The owner confirmed its fingerprint on

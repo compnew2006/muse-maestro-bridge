@@ -708,7 +708,7 @@ var genesisHash = make([]byte, sha256.Size)
 
 func auditHash(seq, at int64, actor, kind, subject, detail string, prevHash []byte) []byte {
 	h := sha256.New()
-	h.Write([]byte("wakilmesh/audit/v1\n"))
+	h.Write([]byte("muse-maestro-bridge/audit/v1\n"))
 	writeField := func(b []byte) {
 		var lenBuf [8]byte
 		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(b)))

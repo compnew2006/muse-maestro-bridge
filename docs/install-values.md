@@ -86,7 +86,7 @@ install prompts and summarized in the skill (section 11).
    `skill/wakilmesh/SKILL.md` in the repository at the installed commit,
    unless the owner writes another version. *Delivery:* repository →
    installed skill file on each account; announced by every member at
-   connect. *Secrecy:* not secret; a member below `wakilmesh/1.11.0` is
+   connect. *Secrecy:* not secret; a member below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.11.0`) is
    blocked from sensitive work (execution and review) until updated.
 9. **Operating limits / quiet hours / load caps** — *Source/generator:*
    the owner's values, or "default". Maestro quotas are applied with

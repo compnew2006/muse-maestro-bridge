@@ -17,9 +17,13 @@
   updates (pre-rename client binaries cannot parse a `wakilmesh/`
   manifest; one transitional `muse-bridge/1.11.0` manifest is the
   alternative). Compatibility decisions, deliberate: local state
-  stays `~/.muse-bridge/`, the mailbox Worker name/address and
-  the `muse-bridge-wake` hook name stay — renaming any of them
-  would break live members for no gain. Historical records
+  stays `~/.muse-bridge/`, the mailbox Worker name/address, the
+  `muse-bridge-wake` hook name, and the cryptographic
+  domain-separator strings (`muse-maestro-bridge/…/v1` in
+  fingerprints, envelopes, invite hashes, audit chain, update
+  manifests) stay — renaming any of them would break live
+  members for no gain; golden vectors in
+  `internal/protocol/domain_separators_test.go` pin them. Historical records
   (dated specs/plans, ADRs, this log's older entries, the
   external-review prompt) keep the old name as history. The
   legacy skill prefix is dropped only after every live member

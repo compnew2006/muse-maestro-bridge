@@ -308,7 +308,7 @@ func (e Envelope) Validate() error {
 // ambiguity exists between two different envelopes.
 func (e Envelope) canonical() []byte {
 	var buf bytes.Buffer
-	buf.WriteString("wakilmesh/envelope/v1\n")
+	buf.WriteString("muse-maestro-bridge/envelope/v1\n")
 	writeField := func(b []byte) {
 		var lenBuf [8]byte
 		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(b)))
@@ -393,7 +393,7 @@ func (e Envelope) Verify(sender PublicIdentity) error {
 // envelopes, tasks, or recipients.
 func (e Envelope) associatedData() []byte {
 	var buf bytes.Buffer
-	buf.WriteString("wakilmesh/payload/v1\n")
+	buf.WriteString("muse-maestro-bridge/payload/v1\n")
 	for _, s := range []string{
 		e.ID, e.IdempotencyKey, e.From, e.To, string(e.Type), e.TaskID, string(e.Scope),
 		e.SentAt.UTC().Format(time.RFC3339Nano),
@@ -405,7 +405,7 @@ func (e Envelope) associatedData() []byte {
 }
 
 func payloadKey(shared []byte, e Envelope) ([]byte, error) {
-	info := "wakilmesh/payload-key/v1:" + e.From + "->" + e.To
+	info := "muse-maestro-bridge/payload-key/v1:" + e.From + "->" + e.To
 	return hkdf.Key(sha256.New, shared, e.EphemeralPublicKey, info, 32)
 }
 

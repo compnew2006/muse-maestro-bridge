@@ -66,7 +66,7 @@ func (p Public) Validate() error {
 // prompt, same presentation as identity fingerprints.
 func (p Public) Fingerprint() string {
 	h := sha256.New()
-	h.Write([]byte("wakilmesh/update-key-fingerprint/v1\n"))
+	h.Write([]byte("muse-maestro-bridge/update-key-fingerprint/v1\n"))
 	fmt.Fprintf(h, "%d:", len(p.PublicKey))
 	h.Write(p.PublicKey)
 	raw := strings.ToUpper(hex.EncodeToString(h.Sum(nil)))
@@ -176,7 +176,7 @@ func NewManifest(kind, version string, files map[string][]byte, issued, expires 
 
 func (m Manifest) canonical() []byte {
 	var b bytes.Buffer
-	b.WriteString("wakilmesh/update-manifest/v1\n")
+	b.WriteString("muse-maestro-bridge/update-manifest/v1\n")
 	field := func(s string) { fmt.Fprintf(&b, "%d:%s\n", len(s), s) }
 	field(m.Kind)
 	field(m.Version)

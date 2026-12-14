@@ -881,7 +881,7 @@ func (s *Service) duplicateSend(ctx context.Context, id, to string, typ protocol
 // only a SHA-256 collision could alias two forwarded envelopes.
 func mailboxID(env protocol.Envelope) string {
 	h := sha256.New()
-	h.Write([]byte("wakilmesh/mailbox-forward/v1\n"))
+	h.Write([]byte("muse-maestro-bridge/mailbox-forward/v1\n"))
 	for _, field := range []string{env.From, env.ID} {
 		var lenBuf [8]byte
 		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(field)))

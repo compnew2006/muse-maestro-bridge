@@ -652,7 +652,7 @@ only; there is no web dashboard.
     permissions.
   - *Skill version:* `wakilmesh/1.11.0` from the repository at the
     installed commit unless the owner writes another; announced at every
-    connect. Below `wakilmesh/1.11.0` means no sensitive work.
+    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.11.0`) means no sensitive work.
   - *Limits / quiet hours / load caps:* the owner's values or "default";
     maestro quotas applied with `maestro limits --set …`, member quiet
     hours/caps at `client init`. Not secret; refusals are visible and
