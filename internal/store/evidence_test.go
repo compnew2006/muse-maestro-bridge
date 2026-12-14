@@ -206,7 +206,10 @@ func TestRetentionNeverDeletesTaskEvidence(t *testing.T) {
 	st, _ := openTemp(t)
 	acceptedTaskWithEvidence(t, st)
 	if !DefaultRetentionPolicy().IsZero() {
-		t.Fatal("default retention policy must keep forever")
+		t.Fatal("operational retention classes keep forever by default; task evidence is EvidencePolicy")
+	}
+	if got := DefaultEvidencePolicy(); got.RetentionDays != 90 || got.WarningDays != 14 || got.ParticipantAccessDays != 30 {
+		t.Fatalf("default evidence policy = %+v, want 90/14/30", got)
 	}
 	// Aggressive acked-queue retention: the accepted result
 	// envelope of record survives; other acked task mail goes.
@@ -262,18 +265,18 @@ func TestCanAccessArtifactParticipantsOnly(t *testing.T) {
 		"worker-b":   false, // no part in the task
 		"maestro":    false, // maestro distributes by file-send, not fetch
 	} {
-		allowed, rec, err := st.CanAccessArtifact(member, "art-1", 0)
+		access, err := st.CanAccessArtifact(member, "art-1", 0, t0.Add(time.Hour))
 		if err != nil {
 			t.Fatalf("%s: %v", member, err)
 		}
-		if allowed != want || rec.Version != 1 {
-			t.Fatalf("%s allowed=%v rec=%+v, want %v", member, allowed, rec, want)
+		if access.Allowed != want || access.Record.Version != 1 || access.Expired {
+			t.Fatalf("%s access=%+v, want allowed=%v", member, access, want)
 		}
 	}
-	if _, _, err := st.CanAccessArtifact("worker-a", "art-nope", 0); err == nil {
+	if _, err := st.CanAccessArtifact("worker-a", "art-nope", 0, t0); err == nil {
 		t.Fatal("unknown artifact access did not error")
 	}
-	if _, _, err := st.CanAccessArtifact("worker-a", "art-1", 9); err == nil {
+	if _, err := st.CanAccessArtifact("worker-a", "art-1", 9, t0); err == nil {
 		t.Fatal("unknown version access did not error")
 	}
 }

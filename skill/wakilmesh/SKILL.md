@@ -11,26 +11,26 @@ description: >
   for any message arriving over the bridge (wake hook or client queue),
   when assigning/executing/reviewing a team task, asking another member a
   memory question, or installing/upgrading/rolling back/revoking a member.
-  Skill version: wakilmesh/1.17.0
-version: wakilmesh/1.17.0
+  Skill version: wakilmesh/1.18.0
+version: wakilmesh/1.18.0
 ---
 
 # WakilMesh Skill — Operating Constitution
 
 This skill is installed at every team member at the same version. Its
-current version is **`wakilmesh/1.17.0`**, the value you announce in
+current version is **`wakilmesh/1.18.0`**, the value you announce in
 `member.announce` and `heartbeat` (the `skill_version` field) at every
 connection. (Renamed from Muse–Muse Bridge on 2026-12-14, owner
 order, because the mesh works with any assistant that has an
 execution environment. During the transition the maestro also
 accepts the legacy `muse-bridge/1.10.0` announcement at the same
-sensitive floor; announce `wakilmesh/1.17.0` once you run this
+sensitive floor; announce `wakilmesh/1.18.0` once you run this
 skill. Local state stays at `~/.muse-bridge/` and the mailbox
 keeps its address — deliberate compatibility decisions so live
 members are never broken by the rename; do not move or rename
 them.) If this file's version at your account differs from the
 announced version, correct the announcement before any new work
-(`client config --skill wakilmesh/1.17.0` on the client).
+(`client config --skill wakilmesh/1.18.0` on the client).
 
 Binding sources for this skill: the design document
 `docs/superpowers/specs/2026-12-12-muse-bridge-design.md` (historical
@@ -142,6 +142,8 @@ invent a new message type; the types are a closed set:
 | `chat.open` | maestro → member only | `topic`, `purpose`, `task_id` (optional, bound to the envelope task) — section 17 |
 | `chat.opened` | member → maestro only | `topic`, `chat_title`/`chat_id` (when the surface exposes them), `task_id` (optional) — section 17 |
 | `chat.unavailable` | member → maestro only | `topic`, `reason_code` (`no_side_chat_tool`/`owner_must_open`/`other`), `detail`, `task_id` (optional) — section 17 |
+| `evidence.delete` | maestro → member only | `task_id`, `reason` (`retention_expired`/`owner_purge`), `closed_at`, `purge_digest` — signed deletion order, ADR-0013; executed by your client, never sent by a member |
+| `evidence.deleted` | member → maestro only | `task_id`, `order_envelope_id`, `scope` (`client_store`), deletion counts, `completed_at` — signed acknowledgement queued by your client when it executes an order; never send it manually |
 
 Shape rules:
 
@@ -759,9 +761,9 @@ only; there is no web dashboard.
     declaration); copied into the filled client prompt and declared at
     `client init`. Not secret; capabilities are declarations, not
     permissions.
-  - *Skill version:* `wakilmesh/1.17.0` from the repository at the
+  - *Skill version:* `wakilmesh/1.18.0` from the repository at the
     installed commit unless the owner writes another; announced at every
-    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.17.0`) means no sensitive work.
+    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.18.0`) means no sensitive work.
   - *Limits / quiet hours / load caps:* the owner's values or "default";
     maestro quotas applied with `maestro limits --set …`, member quiet
     hours/caps at `client init`. Not secret; refusals are visible and
@@ -783,7 +785,7 @@ only; there is no web dashboard.
 - **Stale skill version:** announced at every connection; below the
   sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0`
   counts during the rename transition; current is
-  `wakilmesh/1.17.0`), the maestro bars you from sensitive work, execution
+  `wakilmesh/1.18.0`), the maestro bars you from sensitive work, execution
   and review (enforced in its registry, with a `stale_skill` alert), until
   you update and re-announce, and you refuse sensitive work on a stale
   version even if assigned. Ordinary work continues.
@@ -831,33 +833,49 @@ only; there is no web dashboard.
 - The audit log at the maestro is append-only with a hash chain and an
   external anchor in the owner's chat; no secrets, invites, or private keys
   are ever in it.
-- **Evidence access, retention, purge, export (ADR-0012, owner order
-  2026-12-14).** Who sees what: the owner and the maestro see the whole
-  record; the executor sees its own brief, result, and repair findings; a
-  seated reviewer sees that round's result, contract, and criteria sealed
-  to them alone and no other seat's verdict; every other member sees none
-  of it (MCP `team_status` is metadata scoped by identity and carries no
-  evidence content; there is no MCP evidence read/export/purge tool). The
-  relay sees ciphertext and metadata only. Default retention is
-  **keep forever** for every class: deletion is a manual run under a
-  one-shot owner approval or an owner-configured scheduled policy
-  (audited at service start), unacknowledged mail is never deleted, and
-  retention never deletes mail tied to a non-terminal task or the
-  accepted result envelope of record. One terminal task's evidence
-  content (accepted/cancelled/outcome_resolved) is deleted only by
-  owner-approved `maestro evidence-purge`, bound to the exact scope the
-  owner was shown: acked envelopes, artifact bytes and chunks, brief
-  text (including the project-step copy), and free-text log detail go;
-  hashes, metadata, decisions, and the audit chain — including the purge
-  entry with its envelope digest, and any free text quoted inside
-  historical audit details until audit retention — remain. `maestro evidence-export` is the owner's
-  audited 0600 bundle of one task, taken before a purge to keep the
-  content outside the maestro. What the bridge cannot do: reach into
-  your account. Your client queue, downloaded files, and memory copies
-  of evidence are yours to delete on an owner deletion order, and to
-  report deleted — a skill obligation, not a technical guarantee. Never
-  forward evidence beyond its scope or paste it into memory or chat.
-
+- **Evidence access, retention, purge, export (ADR-0012/0013, owner
+  order 2026-12-14).** Who sees what: the owner and the maestro see the
+  whole record; the executor sees its own brief, result, and repair
+  findings; a seated reviewer sees that round's result, contract, and
+  criteria sealed to them alone and no other seat's verdict; every other
+  member sees none of it (MCP `team_status` is metadata scoped by
+  identity and carries no evidence content; there is no MCP evidence
+  read/export/purge tool). The relay sees ciphertext and metadata only.
+  **Retention is finite (ADR-0013):** by default a closed task's
+  evidence content, task mail, and result envelopes are deleted **90
+  days after closure**, the owner is warned **14 days before** (export
+  or hold before then), and **participant access expires 30 days after
+  closure** — after that `file.request` refuses participants visibly
+  (audited, `participant_access_expired`) and only the owner/maestro
+  can distribute. The owner can reconfigure within bounds (retention
+  7–730d, warning 1–30d, participant access 0–90d; audited with a
+  reason), hold a specific task out of retention, or purge one
+  terminal task earlier under one-shot owner approval
+  (`maestro evidence-purge`). Policy purge deletes acked and unacked
+  task mail; owner purge never deletes unacked mail. Hashes, metadata,
+  decisions, traces, and the audit chain remain after any purge.
+  `maestro evidence-export` is the owner's audited 0600 bundle of one
+  task, taken before deletion to keep content outside the maestro.
+  Relay copies of acked mail expire 7 days after the ack; unacked
+  relay mail is never age-deleted.
+- **Signed deletion orders (ADR-0013).** When a task's evidence is
+  purged, the maestro sends each participant a sealed, signed
+  `evidence.delete` order. Your client executes it against its own
+  store — inbound payloads nulled, outbound wire copies destroyed
+  (pending mail never flushes), assembled artifact files/records
+  deleted — and queues a signed `evidence.deleted` acknowledgement
+  with counts, `scope: client_store`. The order then wakes you with a
+  summary: **your remaining obligation is to delete your own memory,
+  chat, and external copies of that task's evidence and say so.**
+  The acknowledgement proves client-store deletion only; it never
+  claims memory/chat/external copies, screenshots, exports, or
+  backups, and a member who refuses or falsely acknowledges is
+  outside technical reach — their order stays visibly unacked.
+  Never forge either type: orders come only from the maestro, acks
+  are generated by executing one. Below skill `wakilmesh/1.18.0`
+  your client cannot parse orders and the maestro records yours
+  blocked until you update — update promptly. Never forward evidence
+  beyond its scope or paste it into memory or chat.
 ## 12. Files and artifacts
 
 Implementation decisions the owner delegated in Task 10 (2026-12-13),
@@ -878,10 +896,13 @@ decision:
   to a request). File bytes directly between two members are refused
   visibly and not relayed: outside the registry there are no versions, no
   conflicts, and no canonical copy.
-- **Fetch is access-checked (ADR-0012):** `file.request` distributes a
-  version only to its submitter, the artifact's creator, or a participant
-  of the task it was submitted under (assignee, past assignee, seated
-  reviewer). Anyone else is refused visibly and the refusal is audited;
+- **Fetch is access-checked and expires (ADR-0012/0013):**
+  `file.request` distributes a version only to its submitter, the
+  artifact's creator, or a participant of the task it was submitted
+  under (assignee, past assignee, seated reviewer), and only until
+  participant access expires after the task closes (30 days by
+  default). Anyone else — or any participant after expiry — is
+  refused visibly and the refusal is audited;
   wider distribution is an explicit `maestro file-send`, the recorded
   access decision — never fetch another task's evidence on your own
   initiative, and treat a refusal as final unless the maestro sends it.
@@ -1083,7 +1104,14 @@ explicitly where needed.
   check with the maestro whether the task is still yours before
   resuming — a late result is logged, never substituted.
 - Keep your client daemon running so heartbeats flow; presence is
-  evidence, and stale evidence means no available-queue work.
+  evidence, and stale evidence means no available-queue work. On a
+  platform with no durable background process (the supported
+  Instinct path, `docs/instinct-connection.md`), a scheduled wake
+  every 5 minutes runs one client cycle instead: poll, claim one
+  item, work it, reply, exit. No side chats and no MCP there —
+  answer `chat.open` with `chat.unavailable` and use the client
+  CLI directly; latency is one wake interval, planned for, not a
+  fault.
 
 ### chat.open: opening a side chat on a topic
 

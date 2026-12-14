@@ -394,6 +394,10 @@ func openDB(dbPath string, identity *protocol.Identity, identityPath, tokenPath,
 		`PRAGMA synchronous=FULL`,
 		`PRAGMA busy_timeout=5000`,
 		`PRAGMA foreign_keys=ON`,
+		// Deleted evidence payloads are overwritten, not just
+		// unlinked (ADR-0013); forensic recovery from the
+		// storage medium is still not guaranteed against.
+		`PRAGMA secure_delete=ON`,
 	} {
 		if _, err := db.Exec(pragma); err != nil {
 			db.Close()

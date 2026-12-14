@@ -1,6 +1,6 @@
 package maestro
 
-// Owner evidence export (ADR-0012): one JSON bundle per task for
+// Owner evidence export and deletion-order dispatch (ADR-0012/0013): one JSON bundle per task for
 // the owner, assembled on the maestro's local operator surface
 // only. There is deliberately no MCP or member path to it: the
 // bundle holds result/evidence content, and its only readers are
@@ -8,12 +8,14 @@ package maestro
 // overwrite, and audits the export with the bundle hash.
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"time"
 
+	"wakilmesh/internal/evidence"
 	"wakilmesh/internal/protocol"
 	"wakilmesh/internal/store"
 )
@@ -45,6 +47,7 @@ type EvidenceExport struct {
 		RepairRounds             int             `json:"repair_rounds"`
 		CreatedAt                time.Time       `json:"created_at"`
 		UpdatedAt                time.Time       `json:"updated_at"`
+		ClosedAt                 *time.Time      `json:"closed_at,omitempty"`
 		Brief                    json.RawMessage `json:"brief"`
 	} `json:"task"`
 	Envelopes []struct {
@@ -153,6 +156,32 @@ type EvidenceExport struct {
 		Scope         string    `json:"scope,omitempty"`
 		RefEnvelopeID string    `json:"ref_envelope_id,omitempty"`
 	} `json:"traces"`
+	Lifecycle *struct {
+		WarnedAt          *time.Time `json:"warned_at,omitempty"`
+		WarnedDeleteAfter *time.Time `json:"warned_delete_after,omitempty"`
+		HeldAt            *time.Time `json:"held_at,omitempty"`
+		HeldBy            string     `json:"held_by,omitempty"`
+		HoldReason        string     `json:"hold_reason,omitempty"`
+		PurgedAt          *time.Time `json:"purged_at,omitempty"`
+		PurgeReason       string     `json:"purge_reason,omitempty"`
+		PurgeDigest       string     `json:"purge_digest,omitempty"`
+		PurgeApprovalID   string     `json:"purge_approval_id,omitempty"`
+	} `json:"evidence_lifecycle,omitempty"`
+	DeletionOrders []struct {
+		Member                 string     `json:"member"`
+		State                  string     `json:"state"`
+		Reason                 string     `json:"reason"`
+		OrderEnvelopeID        string     `json:"order_envelope_id,omitempty"`
+		Attempts               int        `json:"attempts"`
+		RequestedAt            time.Time  `json:"requested_at"`
+		SentAt                 *time.Time `json:"sent_at,omitempty"`
+		AckedAt                *time.Time `json:"acked_at,omitempty"`
+		InboundDeleted         int        `json:"inbound_deleted"`
+		OutboundDeleted        int        `json:"outbound_deleted"`
+		ArtifactFilesDeleted   int        `json:"artifact_files_deleted"`
+		ArtifactRecordsDeleted int        `json:"artifact_records_deleted"`
+		Detail                 string     `json:"detail,omitempty"`
+	} `json:"evidence_deletion_orders,omitempty"`
 	Audit []struct {
 		Seq    int64           `json:"seq"`
 		At     time.Time       `json:"at"`
@@ -197,6 +226,48 @@ func (s *Service) ExportEvidence(taskID string, includeArtifactContent bool) (Ev
 	out.Task.RepairRounds = t.RepairRounds
 	out.Task.CreatedAt = t.CreatedAt
 	out.Task.UpdatedAt = t.UpdatedAt
+	out.Task.ClosedAt = t.ClosedAt
+	if lifecycle, found, err := s.store.EvidenceLifecycleFor(taskID); err != nil {
+		return out, err
+	} else if found {
+		out.Lifecycle = &struct {
+			WarnedAt          *time.Time `json:"warned_at,omitempty"`
+			WarnedDeleteAfter *time.Time `json:"warned_delete_after,omitempty"`
+			HeldAt            *time.Time `json:"held_at,omitempty"`
+			HeldBy            string     `json:"held_by,omitempty"`
+			HoldReason        string     `json:"hold_reason,omitempty"`
+			PurgedAt          *time.Time `json:"purged_at,omitempty"`
+			PurgeReason       string     `json:"purge_reason,omitempty"`
+			PurgeDigest       string     `json:"purge_digest,omitempty"`
+			PurgeApprovalID   string     `json:"purge_approval_id,omitempty"`
+		}{lifecycle.WarnedAt, lifecycle.WarnedDeleteAfter, lifecycle.HeldAt,
+			lifecycle.HeldBy, lifecycle.HoldReason, lifecycle.PurgedAt,
+			lifecycle.PurgeReason, lifecycle.PurgeDigest, lifecycle.PurgeApprovalID}
+	}
+	orders, err := s.store.EvidenceDeletionOrders(taskID)
+	if err != nil {
+		return out, err
+	}
+	for _, order := range orders {
+		out.DeletionOrders = append(out.DeletionOrders, struct {
+			Member                 string     `json:"member"`
+			State                  string     `json:"state"`
+			Reason                 string     `json:"reason"`
+			OrderEnvelopeID        string     `json:"order_envelope_id,omitempty"`
+			Attempts               int        `json:"attempts"`
+			RequestedAt            time.Time  `json:"requested_at"`
+			SentAt                 *time.Time `json:"sent_at,omitempty"`
+			AckedAt                *time.Time `json:"acked_at,omitempty"`
+			InboundDeleted         int        `json:"inbound_deleted"`
+			OutboundDeleted        int        `json:"outbound_deleted"`
+			ArtifactFilesDeleted   int        `json:"artifact_files_deleted"`
+			ArtifactRecordsDeleted int        `json:"artifact_records_deleted"`
+			Detail                 string     `json:"detail,omitempty"`
+		}{order.Member, order.State, order.Reason, order.OrderEnvelopeID,
+			order.Attempts, order.RequestedAt, order.SentAt, order.AckedAt,
+			order.InboundDeleted, order.OutboundDeleted,
+			order.ArtifactFilesDeleted, order.ArtifactRecordsDeleted, order.Detail})
+	}
 	if json.Valid(t.AssignPayload) {
 		out.Task.Brief = json.RawMessage(t.AssignPayload)
 	} else {
@@ -444,4 +515,156 @@ func (s *Service) ExportEvidence(taskID string, includeArtifactContent bool) (Ev
 		}{e.Seq, e.At, e.Actor, e.Kind, detail, hex.EncodeToString(e.Hash)})
 	}
 	return out, nil
+}
+
+// EvidenceDeletionSendResult reports one deletion-order dispatch
+// pass (ADR-0013).
+type EvidenceDeletionSendResult struct {
+	Sent    int
+	Blocked int
+	Failed  int
+}
+
+// SendEvidenceDeletionOrders dispatches signed evidence.delete
+// orders for every open deletion order that can go now. A member
+// announcing a skill below 1.18.0 cannot parse the order type, so
+// theirs stays recorded blocked_stale_skill (visible, alerted)
+// until they update — the order is never sent into a client that
+// would reject it as unknown, and never silently dropped.
+// Revoked/unknown members are likewise recorded blocked. The
+// member client's signed evidence.deleted acknowledgement closes
+// the order in the store accept transaction.
+func (s *Service) SendEvidenceDeletionOrders(ctx context.Context) (EvidenceDeletionSendResult, error) {
+	var result EvidenceDeletionSendResult
+	orders, err := s.store.PendingEvidenceDeletionOrders(s.now())
+	if err != nil {
+		return result, err
+	}
+	for _, order := range orders {
+		if order.Attempts > 0 && order.State == "sent" {
+			// A week without acknowledgement: alert the owner and
+			// re-send (deletion is idempotent). An order that
+			// stays unacked is the honest signal of a member
+			// whose copies are outside technical reach.
+			s.raiseAlert(ctx, "evidence_deletion_unacked", order.TaskID,
+				fmt.Sprintf("deletion order for task %s to %s unacknowledged after %d attempt(s); re-sending",
+					order.TaskID, order.Member, order.Attempts))
+		}
+		member, found, err := s.store.GetMember(order.Member)
+		if err != nil {
+			return result, err
+		}
+		if !found {
+			_ = s.store.MarkEvidenceOrderBlocked(order.TaskID, order.Member,
+				"blocked_unknown_member", "member is not on the roster", s.now())
+			result.Blocked++
+			continue
+		}
+		if member.Revoked {
+			_ = s.store.MarkEvidenceOrderBlocked(order.TaskID, order.Member,
+				"blocked_revoked", "member identity is revoked; local copies cannot be ordered deleted", s.now())
+			s.raiseAlert(ctx, "evidence_deletion_blocked", order.TaskID,
+				fmt.Sprintf("deletion order for task %s to %s is blocked: member revoked; "+
+					"their local evidence copies are outside technical reach (ADR-0013)",
+					order.TaskID, order.Member))
+			result.Blocked++
+			continue
+		}
+		if !protocol.SkillSupportsEvidenceDelete(member.SkillVersion) {
+			detail := fmt.Sprintf("member announced skill %q; evidence.delete needs %s",
+				member.SkillVersion, protocol.MinEvidenceDeleteSkillVersion)
+			_ = s.store.MarkEvidenceOrderBlocked(order.TaskID, order.Member,
+				"blocked_stale_skill", detail, s.now())
+			s.raiseAlert(ctx, "evidence_deletion_blocked", order.TaskID,
+				fmt.Sprintf("deletion order for task %s to %s is blocked: %s; "+
+					"it sends automatically once the member updates and re-announces",
+					order.TaskID, order.Member, detail))
+			result.Blocked++
+			continue
+		}
+		taskRecord, found, err := s.store.GetTask(order.TaskID)
+		if err != nil {
+			return result, err
+		}
+		if !found {
+			result.Failed++
+			continue
+		}
+		closedAt := taskRecord.UpdatedAt
+		if taskRecord.ClosedAt != nil {
+			closedAt = *taskRecord.ClosedAt
+		}
+		lifecycle, _, err := s.store.EvidenceLifecycleFor(order.TaskID)
+		if err != nil {
+			return result, err
+		}
+		digest := lifecycle.PurgeDigest
+		if digest == "" {
+			// An order without a recorded purge digest cannot be
+			// bound to a purge; refuse visibly instead of sending
+			// a free-floating deletion instruction.
+			s.cfg.Logger.Warn("deletion order without purge digest",
+				"task", order.TaskID, "member", order.Member)
+			result.Failed++
+			continue
+		}
+		payload, err := evidence.MarshalDelete(evidence.Delete{
+			TaskID: order.TaskID, Reason: order.Reason,
+			ClosedAt: closedAt, PurgeDigest: digest,
+		})
+		if err != nil {
+			return result, err
+		}
+		key := fmt.Sprintf("evidence-delete:%s:%s:%s:%d",
+			order.TaskID, order.Member, digest[:16], order.Attempts+1)
+		env, _, err := s.sendAsMaestro(ctx, order.Member, protocol.MessageEvidenceDelete,
+			order.TaskID, protocol.ScopePrivate, key, payload, true)
+		if err != nil {
+			s.cfg.Logger.Warn("send deletion order", "task", order.TaskID,
+				"member", order.Member, "error", err)
+			result.Failed++
+			continue
+		}
+		if err := s.store.MarkEvidenceOrderSent(order.TaskID, order.Member, env.ID, s.now()); err != nil {
+			s.cfg.Logger.Warn("mark deletion order sent", "task", order.TaskID,
+				"member", order.Member, "error", err)
+			result.Failed++
+			continue
+		}
+		result.Sent++
+	}
+	return result, nil
+}
+
+// RunEvidenceRetention runs one standing-policy retention pass
+// (warn, purge due tasks) and then dispatches deletion orders.
+// Newly persisted warning/purge alerts are pushed to the alert
+// sink so the owner hears before deletion, not only at the next
+// alert sweep.
+func (s *Service) RunEvidenceRetention(ctx context.Context) (store.EvidenceRetentionResult, EvidenceDeletionSendResult, error) {
+	before, _ := s.store.ListAlerts(true)
+	beforeIDs := map[int64]bool{}
+	for _, alert := range before {
+		beforeIDs[alert.ID] = true
+	}
+	result, err := s.store.ApplyEvidenceRetention("maestro", s.now())
+	if err != nil {
+		return result, EvidenceDeletionSendResult{}, err
+	}
+	if s.sink != nil {
+		after, _ := s.store.ListAlerts(true)
+		for _, alert := range after {
+			if beforeIDs[alert.ID] {
+				continue
+			}
+			if alert.Kind != "evidence_retention_warning" && alert.Kind != "evidence_retention_purged" {
+				continue
+			}
+			if err := s.sink.Notify(ctx, alert); err != nil {
+				s.cfg.Logger.Error("alert sink", "kind", alert.Kind, "error", err)
+			}
+		}
+	}
+	sent, err := s.SendEvidenceDeletionOrders(ctx)
+	return result, sent, err
 }

@@ -32,6 +32,9 @@ CREATE INDEX IF NOT EXISTS idx_messages_inbox
 -- Send rate limit counts one sender's last minute on every send.
 CREATE INDEX IF NOT EXISTS idx_messages_sender_created
   ON messages (sender, created_at);
+-- Relay retention cleanup (ADR-0013): acked copies expire.
+CREATE INDEX IF NOT EXISTS idx_messages_acked
+  ON messages (acked_at);
 CREATE TABLE IF NOT EXISTS auth_log (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   ts             TEXT NOT NULL,
@@ -46,3 +49,6 @@ CREATE TABLE IF NOT EXISTS auth_log (
 -- took every app on the account down with it).
 CREATE INDEX IF NOT EXISTS idx_auth_log_claimed_ts
   ON auth_log (claimed_member, ts);
+-- Retention cleanup deletes auth_log by age alone (ADR-0013).
+CREATE INDEX IF NOT EXISTS idx_auth_log_ts
+  ON auth_log (ts);

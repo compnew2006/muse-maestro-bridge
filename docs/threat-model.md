@@ -193,13 +193,18 @@ deduplication alone does not repair.
 The log collects task content, memory answers, and intervention reasons;
 its backups copy that sensitivity with them. Detail is in ADR-0006;
 mitigation is in Task 3 (append-only, restore-tested backup, deletion
-of retention-expired entries only) and, since ADR-0012 (owner order
-2026-12-14), explicit evidence rules: participant-only artifact fetch
-with audited refusals, keep-forever default retention with guards that
-protect non-terminal task mail and the accepted result envelope,
+of retention-expired entries only) and, since ADR-0012/0013 (owner
+order 2026-12-14), explicit evidence rules: participant-only artifact
+fetch expiring 30 days after task closure with audited refusals,
+finite retention (90 days after closure by default, owner warned 14
+days before, configurable within bounds, per-task hold/export),
 owner-approved per-task evidence purge that keeps hashes/metadata and
-the audit chain, and an audited owner export. The owner has set no
-retention duration, so the documented default stays keep-forever.
+the audit chain, signed member deletion orders with counted
+acknowledgements for client-store copies, relay acked-copy expiry
+(7 days), and an audited owner export. Residual risk, stated in
+ADR-0013: memory/chat/external copies, screenshots/exports/backups,
+and an uncooperative member cannot be technically deleted; their
+orders stay visibly unacked.
 
 ## Mitigations mapped to tasks
 

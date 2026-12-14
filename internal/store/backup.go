@@ -301,10 +301,12 @@ func RestoreBackup(backupPath, destDir string) (BackupManifest, error) {
 	return manifest, nil
 }
 
-// RetentionPolicy bounds how long records live. Zero for a class
-// means keep forever: retention duration is an owner decision
-// (ADR-0006) and until it is set nothing is deleted automatically.
-// Pending (unacknowledged) queue mail is never deleted at any age.
+// RetentionPolicy bounds how long operational records live. Zero
+// for a class means keep forever for that class. Task evidence
+// content/mail/results are governed separately by EvidencePolicy
+// (ADR-0013: finite by default, warned, owner-configurable);
+// pending (unacknowledged) non-evidence queue mail is never
+// deleted by this policy at any age.
 type RetentionPolicy struct {
 	AckedQueue time.Duration
 	Dedup      time.Duration
@@ -313,14 +315,15 @@ type RetentionPolicy struct {
 	Traces     time.Duration
 }
 
-// DefaultRetentionPolicy is the documented default (ADR-0012):
-// keep forever, every class. The owner has set no duration, so
-// nothing is deleted automatically; a manual run needs a one-shot
-// owner approval and a scheduled policy is owner-configured
-// standing approval, audited at service start. Tasks, results,
-// review rounds, approvals, overrides, effects, false-commits,
-// and artifact version records are never retention-deleted at
-// any policy.
+// DefaultRetentionPolicy is the default for the operational
+// classes below (acked non-task queue mail, dedup, invites,
+// audit prefix, traces): keep forever unless the owner configures
+// a scheduled policy or approves a manual run. Task evidence is
+// NOT in this policy: it has its own finite default with warning
+// (EvidencePolicy, ADR-0013), which supersedes ADR-0012's
+// keep-forever evidence default. Task/result/review/approval/
+// override/effect/false-commit/artifact records (metadata and
+// hashes) are never retention-deleted at any policy.
 func DefaultRetentionPolicy() RetentionPolicy { return RetentionPolicy{} }
 
 // IsZero reports whether the policy deletes nothing.

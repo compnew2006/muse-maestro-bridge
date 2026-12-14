@@ -100,6 +100,16 @@ const (
 	MessageChatOpen        MessageType = "chat.open"
 	MessageChatOpened      MessageType = "chat.opened"
 	MessageChatUnavailable MessageType = "chat.unavailable"
+	// Evidence deletion (ADR-0013): the maestro's signed order to
+	// delete one closed task's local evidence copies, and the
+	// member client's signed acknowledgement with deletion counts.
+	// Shapes live in internal/evidence; direction is enforced at
+	// both ends (delete maestro → member only, deleted member →
+	// maestro only). A pre-1.18 client cannot parse these types,
+	// so the maestro only sends an order to a member announcing
+	// skill >= 1.18.0 and records the rest as blocked, never sent.
+	MessageEvidenceDelete  MessageType = "evidence.delete"
+	MessageEvidenceDeleted MessageType = "evidence.deleted"
 )
 
 var allMessageTypes = []MessageType{
@@ -109,6 +119,7 @@ var allMessageTypes = []MessageType{
 	MessageHeartbeat, MessageFileManifest, MessageFileChunk, MessageFileRequest,
 	MessageChatOpen, MessageChatOpened, MessageChatUnavailable,
 	MessageEffectPropose, MessageEffectDecision, MessageEffectConfirm,
+	MessageEvidenceDelete, MessageEvidenceDeleted,
 }
 
 // AllMessageTypes returns every valid message type.
@@ -131,7 +142,8 @@ func (t MessageType) requiresTask() bool {
 	switch t {
 	case MessageTaskAssign, MessageTaskAccept, MessageTaskProgress, MessageTaskResult,
 		MessageReviewRequest, MessageReviewVerdict,
-		MessageEffectPropose, MessageEffectDecision, MessageEffectConfirm:
+		MessageEffectPropose, MessageEffectDecision, MessageEffectConfirm,
+		MessageEvidenceDelete, MessageEvidenceDeleted:
 		return true
 	}
 	return false

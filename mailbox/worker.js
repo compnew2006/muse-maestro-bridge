@@ -24,6 +24,16 @@
 // Deploying this file over the live muse-bridge-mailbox script is
 // an owner-approved step (see mailbox/README.md); bindings and D1
 // data are preserved by the deploy metadata.
+//
+// Relay retention (ADR-0013): acked message bodies are deleted
+// ACKED_MESSAGE_RETENTION_DAYS after the ack (default 7, clamped
+// 1..90) — the durable copies live in the maestro/member stores,
+// the relay copy is transport only. Unacked mail is never
+// age-deleted (delivery would silently break). Auth log rows and
+// dead (used/expired) invites go after 90 days. Cleanup runs on
+// the scheduled() cron trigger and, throttled to hourly,
+// opportunistically on authenticated traffic so deletion still
+// happens if the cron trigger was never configured.
 
 const json = (obj, status = 200) =>
   new Response(JSON.stringify(obj), {
@@ -52,6 +62,14 @@ const minutesAgo = (m) => new Date(Date.now() - m * 60_000).toISOString();
 const MEMBER_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+export const RETENTION = {
+  ackedMessageDaysDefault: 7,
+  ackedMessageDaysMin: 1,
+  ackedMessageDaysMax: 90,
+  authLogDays: 90,
+  deadInviteDays: 90,
+};
+
 export const LIMITS = {
   joinFailuresPerMember: 10,
   joinWindowMinutes: 10,
@@ -59,6 +77,58 @@ export const LIMITS = {
   authWindowMinutes: 10,
   sendsPerSenderPerMinute: 300,
 };
+
+// retentionDays reads an owner-configured day count from env,
+// clamped to bounds; anything unparsable falls back to the
+// default rather than disabling deletion.
+export function retentionDays(env, name, fallback, min, max) {
+  const raw = Number.parseInt(env?.[name], 10);
+  if (!Number.isFinite(raw)) return fallback;
+  return Math.min(max, Math.max(min, raw));
+}
+
+const daysBefore = (base, days) =>
+  new Date(base.getTime() - days * 86_400_000).toISOString();
+
+// cleanup deletes expired relay copies (ADR-0013). It never
+// touches unacked messages, live invites, or members.
+export async function cleanup(env, base = new Date()) {
+  const ackedDays = retentionDays(
+    env, "ACKED_MESSAGE_RETENTION_DAYS",
+    RETENTION.ackedMessageDaysDefault,
+    RETENTION.ackedMessageDaysMin, RETENTION.ackedMessageDaysMax,
+  );
+  const messages = await env.DB.prepare(
+    "DELETE FROM messages WHERE acked_at IS NOT NULL AND acked_at < ?1",
+  ).bind(daysBefore(base, ackedDays)).run();
+  const authLog = await env.DB.prepare(
+    "DELETE FROM auth_log WHERE ts < ?1",
+  ).bind(daysBefore(base, RETENTION.authLogDays)).run();
+  const invites = await env.DB.prepare(
+    `DELETE FROM invites
+     WHERE (used_at IS NOT NULL AND used_at < ?1)
+        OR (used_at IS NULL AND expires_at < ?1)`,
+  ).bind(daysBefore(base, RETENTION.deadInviteDays)).run();
+  return {
+    ackedMessagesDeleted: messages.meta.changes ?? 0,
+    authLogDeleted: authLog.meta.changes ?? 0,
+    deadInvitesDeleted: invites.meta.changes ?? 0,
+    ackedMessageDays: ackedDays,
+  };
+}
+
+let lastOpportunisticCleanup = 0;
+async function maybeCleanup(env) {
+  const t = Date.now();
+  if (t - lastOpportunisticCleanup < 3600_000) return;
+  lastOpportunisticCleanup = t;
+  try {
+    await cleanup(env);
+  } catch {
+    // Retention failure must not break mail flow; the scheduled
+    // trigger and the next hourly pass retry it.
+  }
+}
 
 function sanitizeClaimed(claimed) {
   return typeof claimed === "string" && MEMBER_RE.test(claimed)
@@ -255,6 +325,9 @@ async function handleAck(env, request, member) {
 }
 
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(cleanup(env));
+  },
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
     if (pathname === "/healthz" && request.method === "GET") {
@@ -264,6 +337,7 @@ export default {
       return handleJoin(env, request);
     }
     if (["/send", "/inbox", "/ack"].includes(pathname)) {
+      await maybeCleanup(env);
       const { member, rateLimited } = await authenticate(env, request, pathname);
       if (rateLimited) return json({ error: "rate_limited" }, 429);
       if (!member) return json({ error: "unauthenticated" }, 401);

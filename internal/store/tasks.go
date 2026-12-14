@@ -151,6 +151,12 @@ type Task struct {
 	PauseReason          string
 	NarrowedScope        string
 	PlanRevision         int
+	// ClosedAt is when the task entered a purgeable terminal
+	// state (accepted/cancelled/outcome_resolved), nil while it
+	// is still live work. Evidence retention and participant
+	// access expiry count from here (ADR-0013); leaving a
+	// terminal state (where the lifecycle allows it) clears it.
+	ClosedAt *time.Time
 }
 
 // TaskResultRecord is one submitted result envelope and what the
@@ -188,12 +194,12 @@ const taskColumns = `task_id, title, mode, sensitivity, side_effect_class,
 	result_envelope_id, accepted_result_envelope_id, outcome_resolution,
 	repair_rounds, classification_reason, sensitive_actions,
 	owner_approval_state, owner_approval_id, paused_from, pause_source,
-	pause_reason, narrowed_scope, plan_revision`
+	pause_reason, narrowed_scope, plan_revision, closed_at`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var candidates, excluded, past, sensitiveActions string
-	var deadline, assigned, accepted, progress, stuck sql.NullInt64
+	var deadline, assigned, accepted, progress, stuck, closed sql.NullInt64
 	var created, updated int64
 	err := row.Scan(&t.ID, &t.Title, &t.Mode, &t.Sensitivity, &t.SideEffectClass,
 		&t.State, &t.Assignee, &candidates, &excluded, &past, &t.Attempt,
@@ -202,7 +208,7 @@ func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 		&t.ResultEnvelopeID, &t.AcceptedResultEnvelopeID, &t.OutcomeResolution,
 		&t.RepairRounds, &t.ClassificationReason, &sensitiveActions,
 		&t.OwnerApprovalState, &t.OwnerApprovalID, &t.PausedFrom,
-		&t.PauseSource, &t.PauseReason, &t.NarrowedScope, &t.PlanRevision)
+		&t.PauseSource, &t.PauseReason, &t.NarrowedScope, &t.PlanRevision, &closed)
 	if err != nil {
 		return Task{}, err
 	}
@@ -233,6 +239,7 @@ func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	t.AcceptedAt = nullNanos(accepted)
 	t.LastProgressAt = nullNanos(progress)
 	t.StuckAt = nullNanos(stuck)
+	t.ClosedAt = nullNanos(closed)
 	return t, nil
 }
 
@@ -304,6 +311,18 @@ func timePtrNanos(t *time.Time) any {
 }
 
 func updateTaskTx(tx *sql.Tx, t Task, now time.Time) error {
+	// ClosedAt tracks entry into a purgeable terminal state
+	// (ADR-0013): stamped on entry, kept while terminal (later
+	// updates do not move the retention clock), cleared if the
+	// task leaves the terminal state.
+	if PurgeableTaskState(t.State) {
+		if t.ClosedAt == nil {
+			closedAt := now.UTC()
+			t.ClosedAt = &closedAt
+		}
+	} else {
+		t.ClosedAt = nil
+	}
 	_, err := tx.Exec(
 		`UPDATE tasks SET title = ?, mode = ?, sensitivity = ?, side_effect_class = ?,
 			state = ?, assignee = ?, candidates = ?, excluded = ?, past_assignees = ?,
@@ -314,7 +333,7 @@ func updateTaskTx(tx *sql.Tx, t Task, now time.Time) error {
 			repair_rounds = ?, classification_reason = ?,
 			sensitive_actions = ?, owner_approval_state = ?,
 			owner_approval_id = ?, paused_from = ?, pause_source = ?,
-			pause_reason = ?, narrowed_scope = ?, plan_revision = ?
+			pause_reason = ?, narrowed_scope = ?, plan_revision = ?, closed_at = ?
 		 WHERE task_id = ?`,
 		t.Title, t.Mode, t.Sensitivity, t.SideEffectClass, t.State, t.Assignee,
 		marshalNames(t.Candidates), marshalNames(t.Excluded), marshalNames(t.PastAssignees),
@@ -325,7 +344,8 @@ func updateTaskTx(tx *sql.Tx, t Task, now time.Time) error {
 		t.AcceptedResultEnvelopeID, t.OutcomeResolution, t.RepairRounds,
 		t.ClassificationReason, marshalSensitiveActions(t.SensitiveActions),
 		string(t.OwnerApprovalState), t.OwnerApprovalID, string(t.PausedFrom),
-		t.PauseSource, t.PauseReason, t.NarrowedScope, t.PlanRevision, t.ID)
+		t.PauseSource, t.PauseReason, t.NarrowedScope, t.PlanRevision,
+		timePtrNanos(t.ClosedAt), t.ID)
 	return err
 }
 
@@ -520,7 +540,7 @@ func createTaskTx(tx *sql.Tx, params CreateTaskParams, now time.Time) (Task, err
 	}
 	if _, err := tx.Exec(
 		`INSERT INTO tasks (`+taskColumns+`)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		created.ID, created.Title, created.Mode, created.Sensitivity,
 		created.SideEffectClass, created.State, created.Assignee,
 		marshalNames(created.Candidates), marshalNames(created.Excluded),
@@ -530,7 +550,7 @@ func createTaskTx(tx *sql.Tx, params CreateTaskParams, now time.Time) (Task, err
 		timePtrNanos(created.AssignedAt), nil, nil, nil, "", "", "", "", "", 0,
 		created.ClassificationReason, marshalSensitiveActions(created.SensitiveActions),
 		string(created.OwnerApprovalState), "", string(created.PausedFrom),
-		"", "", "", created.PlanRevision); err != nil {
+		"", "", "", created.PlanRevision, nil); err != nil {
 		return Task{}, err
 	}
 	if _, err := appendAuditTx(tx, params.Actor, "task.created", created.ID,

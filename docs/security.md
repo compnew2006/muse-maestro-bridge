@@ -37,24 +37,32 @@
   secrets), with an external anchor (chain head) the owner keeps in chat
   so a full-chain rewrite is detectable. Backups are restore-tested;
   restore verifies hash, integrity, chain, anchor, and counts.
-- **Evidence access, retention, purge, export (ADR-0012):** the owner
-  and maestro see the whole record; the executor its own brief, result,
-  and repair findings; a seated reviewer that round's result, contract,
-  and criteria sealed to them alone; other members none of it (MCP
-  `team_status` is identity-scoped metadata with no evidence content,
-  and there is no MCP evidence tool). Artifact fetch (`file.request`)
-  is access-checked to the submitter, creator, and task participants;
-  wider distribution is an explicit, recorded `maestro file-send`.
-  Default retention is keep-forever for every class; deletion is a
-  manual run under one-shot owner approval or an owner-configured
-  scheduled policy (audited at service start), unacknowledged mail is
-  never deleted, and retention never deletes mail tied to a
-  non-terminal task or the accepted result envelope. One terminal
-  task's evidence content is removed only by owner-approved
-  `evidence-purge` (hashes, metadata, decisions, and the audit chain
-  remain); `evidence-export` is the owner's audited 0600 bundle.
-  Member-side copies are outside the maestro's reach: deleting them on
-  an owner order is a skill obligation, not a technical guarantee.
+- **Evidence access, retention, purge, export (ADR-0012/0013):** the
+  owner and maestro see the whole record; the executor its own brief,
+  result, and repair findings; a seated reviewer that round's result,
+  contract, and criteria sealed to them alone; other members none of
+  it (MCP `team_status` is identity-scoped metadata with no evidence
+  content, and there is no MCP evidence tool). Artifact fetch
+  (`file.request`) is access-checked to the submitter, creator, and
+  task participants and **expires 30 days after task closure** by
+  default (visible audited refusal; owner/maestro distribution does
+  not expire); wider distribution is an explicit, recorded
+  `maestro file-send`. **Retention is finite:** closed-task evidence
+  content/mail/results are deleted 90 days after closure by default,
+  owner warned 14 days before (export or hold), owner-configurable
+  within bounds with an audited reason; the effective policy is
+  audited at service start and every warning/purge is alerted and
+  audited. Earlier one-task deletion is owner-approved
+  `evidence-purge`; `evidence-export` is the owner's audited 0600
+  bundle. Hashes, metadata, decisions, traces, and the audit chain
+  remain after any purge. Purges send signed `evidence.delete`
+  orders to participants; a cooperating client deletes its
+  client-store copies and returns a signed counted
+  `evidence.deleted` ack. Memory/chat/external copies, screenshots,
+  exports, backups, and an uncooperative member are outside technical
+  reach — skill obligation, stated plainly in ADR-0013. Relay copies
+  of acked mail expire 7 days after the ack; unacked relay mail is
+  never age-deleted.
 - **Contract verification gate (ADR-0008):** a result enters review
   only if it echoes its contract's context handle and carries
   well-formed evidence of every required kind (a `file_checksum`

@@ -3,7 +3,7 @@ package protocol
 import "testing"
 
 func TestSkillVersionSensitiveFloor(t *testing.T) {
-	if CurrentSkillVersion != "wakilmesh/1.17.0" {
+	if CurrentSkillVersion != "wakilmesh/1.18.0" {
 		t.Fatalf("current=%q", CurrentSkillVersion)
 	}
 	if MinSensitiveSkillVersion != "wakilmesh/1.10.0" {
@@ -56,5 +56,23 @@ func TestSkillVersionCompareAcrossRename(t *testing.T) {
 	}
 	if _, ok := CompareSkillVersions("evil/1.0.0", "wakilmesh/1.15.0"); ok {
 		t.Error("foreign prefix parsed as skill version")
+	}
+}
+
+func TestSkillSupportsEvidenceDelete(t *testing.T) {
+	for _, tc := range []struct {
+		v    string
+		want bool
+	}{
+		{"wakilmesh/1.18.0", true}, {"wakilmesh/1.19.0", true},
+		{"wakilmesh/1.17.0", false}, {"wakilmesh/1.10.0", false},
+		{"muse-bridge/1.18.0", true}, // legacy prefix compares by version, like the sensitive floor {"", false}, {"garbage", false},
+	} {
+		if got := SkillSupportsEvidenceDelete(tc.v); got != tc.want {
+			t.Errorf("SkillSupportsEvidenceDelete(%q)=%v want %v", tc.v, got, tc.want)
+		}
+	}
+	if MinEvidenceDeleteSkillVersion != "wakilmesh/1.18.0" {
+		t.Fatalf("min evidence delete=%q", MinEvidenceDeleteSkillVersion)
 	}
 }
