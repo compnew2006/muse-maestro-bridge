@@ -692,6 +692,12 @@ func ValidatePayload(typ protocol.MessageType, payload []byte) error {
 		_, err = ParseReviewVerdict(payload)
 	case protocol.MessageOwnerOverride:
 		_, err = ParseOwnerOverride(payload)
+	case protocol.MessageEffectPropose:
+		_, err = ParseEffectProposal(payload)
+	case protocol.MessageEffectDecision:
+		_, err = ParseEffectDecision(payload)
+	case protocol.MessageEffectConfirm:
+		_, err = ParseEffectConfirmation(payload)
 	case protocol.MessageEscalate:
 		// Owner-gate escalate kinds are strict; lifecycle notices
 		// keep their free-form shape.

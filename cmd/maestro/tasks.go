@@ -583,3 +583,37 @@ func (c *cliEnv) cmdTaskCheckStuck(args []string) error {
 	}
 	return nil
 }
+
+// cmdTaskEffects lists one task's effect log: every proposal, the
+// monitor's decision and rule, and confirmation state (ADR-0009).
+func (c *cliEnv) cmdTaskEffects(args []string) error {
+	fs := c.flags("task-effects")
+	dbPath := c.dbFlag(fs)
+	taskID := fs.String("task", "", "task id")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *taskID == "" {
+		return fmt.Errorf("--task is required")
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	effects, err := st.Effects(*taskID)
+	if err != nil {
+		return err
+	}
+	if len(effects) == 0 {
+		fmt.Fprintf(c.stdout, "no effects recorded for task %s\n", *taskID)
+		return nil
+	}
+	for _, e := range effects {
+		fmt.Fprintf(c.stdout, "effect %d type=%s decision=%s code=%s target=%q key=%s from=%s confirmed=%v at=%s rule=%q\n",
+			e.ID, e.EffectType, e.Decision, e.Code, e.Target,
+			e.IdempotencyKey, e.From, e.Confirmed,
+			e.At.Format(time.RFC3339), e.Rule)
+	}
+	return nil
+}

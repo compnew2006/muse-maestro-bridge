@@ -137,3 +137,28 @@ func (b *MemberBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatusO
 	}
 	return out, nil
 }
+
+func (b *MemberBridge) ProposeEffect(ctx context.Context, in ProposeEffectInput) (EnvelopeOutput, error) {
+	payload, err := json.Marshal(task.EffectProposal{
+		EffectType: task.EffectType(in.EffectType), ContextHandle: in.ContextHandle,
+		Description: in.Description, Target: in.Target,
+		IdempotencyKey: in.EffectKey, PlanRevision: in.PlanRevision,
+	})
+	if err != nil {
+		return EnvelopeOutput{}, err
+	}
+	return b.send(ctx, b.client.MaestroName(), protocol.MessageEffectPropose,
+		in.TaskID, "pairwise", payload, in.IdempotencyKey)
+}
+
+func (b *MemberBridge) ConfirmEffect(ctx context.Context, in ConfirmEffectInput) (EnvelopeOutput, error) {
+	payload, err := json.Marshal(task.EffectConfirmation{
+		EffectID: in.EffectID, IdempotencyKey: in.EffectKey,
+		Receipt: in.Receipt, PlanRevision: in.PlanRevision,
+	})
+	if err != nil {
+		return EnvelopeOutput{}, err
+	}
+	return b.send(ctx, b.client.MaestroName(), protocol.MessageEffectConfirm,
+		in.TaskID, "pairwise", payload, in.IdempotencyKey)
+}

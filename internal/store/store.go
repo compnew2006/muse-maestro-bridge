@@ -46,13 +46,16 @@ import (
 // the member next announces/heartbeats, never a fabricated stamp.
 // v9 adds the false-commit log (Agent Contract Protocol,
 // ADR-0008): results the verification gate returned, append-only.
+// v10 adds the effects log (ADR-0009 phase 2): proposed effects
+// with their deterministic decision, and execution confirmations,
+// both append-only.
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
 // version stamp advances; no older data is touched, except that a
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 9
+const schemaVersion = 10
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -319,6 +322,48 @@ func (s *Store) migrate() error {
 		`CREATE TRIGGER IF NOT EXISTS false_commits_no_delete
 			BEFORE DELETE ON false_commits
 			BEGIN SELECT RAISE(ABORT, 'false-commit log is append-only'); END`,
+		// Effects log (ADR-0009 phase 2): one row per proposed
+		// effect with the monitor's deterministic decision and
+		// the rule that decided; one confirmation row per allowed
+		// effect the member executed. Append-only like
+		// false_commits; UNIQUE(task_id, idempotency_key) makes a
+		// redelivered proposal the same effect, never a second.
+		`CREATE TABLE IF NOT EXISTS effects (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			task_id TEXT NOT NULL,
+			envelope_id TEXT NOT NULL,
+			from_member TEXT NOT NULL,
+			effect_type TEXT NOT NULL,
+			description TEXT NOT NULL,
+			target TEXT NOT NULL,
+			idempotency_key TEXT NOT NULL,
+			decision TEXT NOT NULL,
+			code TEXT NOT NULL DEFAULT '',
+			rule TEXT NOT NULL,
+			at INTEGER NOT NULL,
+			UNIQUE (task_id, idempotency_key))`,
+		`CREATE INDEX IF NOT EXISTS effects_task
+			ON effects (task_id, seq)`,
+		`CREATE TRIGGER IF NOT EXISTS effects_no_update
+			BEFORE UPDATE ON effects
+			BEGIN SELECT RAISE(ABORT, 'effects log is append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS effects_no_delete
+			BEFORE DELETE ON effects
+			BEGIN SELECT RAISE(ABORT, 'effects log is append-only'); END`,
+		`CREATE TABLE IF NOT EXISTS effect_confirmations (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			effect_seq INTEGER NOT NULL UNIQUE,
+			task_id TEXT NOT NULL,
+			envelope_id TEXT NOT NULL,
+			from_member TEXT NOT NULL,
+			receipt TEXT NOT NULL,
+			at INTEGER NOT NULL)`,
+		`CREATE TRIGGER IF NOT EXISTS effect_confirmations_no_update
+			BEFORE UPDATE ON effect_confirmations
+			BEGIN SELECT RAISE(ABORT, 'effect confirmations are append-only'); END`,
+		`CREATE TRIGGER IF NOT EXISTS effect_confirmations_no_delete
+			BEFORE DELETE ON effect_confirmations
+			BEGIN SELECT RAISE(ABORT, 'effect confirmations are append-only'); END`,
 		// Review loop (Task 8): one round per submitted result,
 		// assignments are the quorum seats. Metadata only — verdict
 		// findings stay in the sealed verdict envelope in the queue,

@@ -194,6 +194,10 @@ type AcceptResult struct {
 	// FileOutcome is set when a file manifest/chunk was applied
 	// in the accept transaction (AcceptOptions.FileEvent).
 	FileOutcome *FileOutcome
+	// EffectOutcome is set when an effect proposal/confirmation
+	// was decided in the accept transaction
+	// (AcceptOptions.EffectEvent).
+	EffectOutcome *EffectOutcome
 }
 
 func messageDetail(env protocol.Envelope) map[string]any {
@@ -233,6 +237,11 @@ type AcceptOptions struct {
 	// non-duplicate envelope, and a failure rolls the acceptance
 	// back so redelivery redoes the whole unit.
 	FileEvent *FileEvent
+	// EffectEvent is the parsed effect.propose/effect.confirm
+	// content of an envelope addressed to the maestro, decided
+	// and recorded in this transaction for the same exactly-once
+	// reason (ADR-0009).
+	EffectEvent *EffectEvent
 }
 
 // AcceptEnvelope is AcceptEnvelopeWithOptions with no side effects.
@@ -405,6 +414,13 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 				return err
 			}
 			result.FileOutcome = &outcome
+		}
+		if opts.EffectEvent != nil {
+			outcome, err := applyEffectEventTx(tx, env, *opts.EffectEvent, now)
+			if err != nil {
+				return err
+			}
+			result.EffectOutcome = &outcome
 		}
 		if queue {
 			status := QueueLocal

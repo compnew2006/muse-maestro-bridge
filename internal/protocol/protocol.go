@@ -90,6 +90,13 @@ const (
 	// the chat title/id when the surface exposes them) or
 	// unavailable (with a reason code). Shapes live in
 	// internal/chat; direction is enforced at both ends.
+	// Effects monitor (ADR-0009 phase 2): a member proposes an
+	// effect, the maestro decides deterministically, the member
+	// confirms execution with a receipt. Shapes live in
+	// internal/task; direction is enforced at both ends.
+	MessageEffectPropose   MessageType = "effect.propose"
+	MessageEffectDecision  MessageType = "effect.decision"
+	MessageEffectConfirm   MessageType = "effect.confirm"
 	MessageChatOpen        MessageType = "chat.open"
 	MessageChatOpened      MessageType = "chat.opened"
 	MessageChatUnavailable MessageType = "chat.unavailable"
@@ -101,6 +108,7 @@ var allMessageTypes = []MessageType{
 	MessageMemoryRefuse, MessageEscalate, MessageOwnerOverride, MessageMemberAnnounce,
 	MessageHeartbeat, MessageFileManifest, MessageFileChunk, MessageFileRequest,
 	MessageChatOpen, MessageChatOpened, MessageChatUnavailable,
+	MessageEffectPropose, MessageEffectDecision, MessageEffectConfirm,
 }
 
 // AllMessageTypes returns every valid message type.
@@ -122,7 +130,8 @@ func (t MessageType) Valid() bool {
 func (t MessageType) requiresTask() bool {
 	switch t {
 	case MessageTaskAssign, MessageTaskAccept, MessageTaskProgress, MessageTaskResult,
-		MessageReviewRequest, MessageReviewVerdict:
+		MessageReviewRequest, MessageReviewVerdict,
+		MessageEffectPropose, MessageEffectDecision, MessageEffectConfirm:
 		return true
 	}
 	return false

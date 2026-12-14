@@ -213,9 +213,12 @@ type SubmitResult struct {
 	TaskOutcome *store.TaskOutcome
 	// FileOutcome is set when a file manifest/chunk applied.
 	FileOutcome *store.FileOutcome
-	Forwarded   int   // items relayed to the mailbox by this submit
-	Redelivered int   // unacked items re-offered on announce
-	ForwardErr  error // relay failed; mail stays durably queued
+	// EffectOutcome is set when an effect proposal/confirmation
+	// was decided (ADR-0009).
+	EffectOutcome *store.EffectOutcome
+	Forwarded     int   // items relayed to the mailbox by this submit
+	Redelivered   int   // unacked items re-offered on announce
+	ForwardErr    error // relay failed; mail stays durably queued
 }
 
 // Submit routes one envelope: joins register, heartbeats touch
@@ -267,6 +270,21 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			_ = s.store.RejectUndecodable(env.From, "chat_reply_not_to_maestro", now)
 			return SubmitResult{}, fmt.Errorf("%w: %s from %q to %q; chat replies go to the maestro only",
 				chat.ErrInvalidPayload, env.Type, env.From, env.To)
+		}
+		// Effects-monitor direction (ADR-0009): proposals and
+		// confirmations come from members to the maestro;
+		// decisions are maestro-originated only. Anything else
+		// would move an effect decision off-record.
+		if (env.Type == protocol.MessageEffectPropose || env.Type == protocol.MessageEffectConfirm) &&
+			(env.To != s.cfg.Name || env.From == s.cfg.Name) {
+			_ = s.store.RejectUndecodable(env.From, "effect_not_to_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: %s from %q to %q; effect proposals go to the maestro",
+				task.ErrInvalidPayload, env.Type, env.From, env.To)
+		}
+		if env.Type == protocol.MessageEffectDecision && env.From != s.cfg.Name {
+			_ = s.store.RejectUndecodable(env.From, "effect_decision_not_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: effect.decision from %q; only the maestro decides effects",
+				task.ErrInvalidPayload, env.From)
 		}
 		if isTaskLifecycleReply(env.Type) && (env.To != s.cfg.Name || env.From == s.cfg.Name) {
 			_ = s.store.RejectUndecodable(env.From, "task_lifecycle_not_to_maestro", now)
@@ -338,7 +356,8 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			return SubmitResult{}, err
 		}
 		result := SubmitResult{Duplicate: accepted.Duplicate, QueueSeq: accepted.QueueSeq,
-			TaskOutcome: accepted.TaskOutcome, FileOutcome: accepted.FileOutcome}
+			TaskOutcome: accepted.TaskOutcome, FileOutcome: accepted.FileOutcome,
+			EffectOutcome: accepted.EffectOutcome}
 		if !accepted.Duplicate {
 			// Presence: any authenticated envelope from a member
 			// refreshes last-seen (never the announce/heartbeat
@@ -364,6 +383,7 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			}
 			s.afterTaskOutcome(ctx, env, accepted.TaskOutcome)
 			s.afterFileOutcome(ctx, env, accepted.FileOutcome)
+			s.afterEffectOutcome(ctx, env, accepted.EffectOutcome)
 			if env.Type == protocol.MessageFileRequest {
 				s.handleFileRequest(ctx, env)
 			}
@@ -639,6 +659,31 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 			return opts, fmt.Errorf("%w: %s envelope task %q != payload task %q",
 				chat.ErrInvalidPayload, env.Type, env.TaskID, bound)
 		}
+	case protocol.MessageEffectPropose, protocol.MessageEffectConfirm:
+		payload, err := env.OpenPayload(s.identity)
+		if err != nil {
+			_ = s.store.RejectUndecodable(env.From, "effect_undecryptable", now)
+			return opts, fmt.Errorf("%w: effect payload from %q does not open", task.ErrInvalidPayload, env.From)
+		}
+		if err := task.ValidatePayload(env.Type, payload); err != nil {
+			_ = s.store.RejectUndecodable(env.From, "invalid_effect_payload", now)
+			return opts, err
+		}
+		event := store.EffectEvent{}
+		if env.Type == protocol.MessageEffectPropose {
+			proposal, err := task.ParseEffectProposal(payload)
+			if err != nil {
+				return opts, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
+			}
+			event.Proposal = &proposal
+		} else {
+			confirmation, err := task.ParseEffectConfirmation(payload)
+			if err != nil {
+				return opts, fmt.Errorf("%w: %v", task.ErrInvalidPayload, err)
+			}
+			event.Confirmation = &confirmation
+		}
+		opts.EffectEvent = &event
 	case protocol.MessageEscalate:
 		// Owner-gate escalations carry strict shapes and apply
 		// in the accept transaction; other escalate notices
@@ -710,7 +755,8 @@ func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 	// sending them generically would move work off-record, so
 	// they go through AssignTask/DispatchReview only.
 	if typ == protocol.MessageTaskAssign || typ == protocol.MessageReviewRequest ||
-		typ == protocol.MessageOwnerOverride {
+		typ == protocol.MessageOwnerOverride || typ == protocol.MessageEffectDecision ||
+		typ == protocol.MessageEffectPropose || typ == protocol.MessageEffectConfirm {
 		return protocol.Envelope{}, false, fmt.Errorf(
 			"maestro: %s goes through the task/review/owner record (task-assign/review-open/owner-override), not generic send", typ)
 	}
