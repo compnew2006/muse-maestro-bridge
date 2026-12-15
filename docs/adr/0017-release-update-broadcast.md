@@ -17,8 +17,14 @@ The rollout order for every release is fixed:
    running cannot go out.
 2. **Then the team, over the bridge.** The maestro runs
    `maestro update-broadcast --source <official source>
+   --manifest-url <published manifest asset URL>
+   --update-key <update key file>
    --update-fingerprint <from maestro update-public>
-   [--relay-url <team relay>] [--respond-within 2h]`. Every
+   [--relay-url <team relay>] [--respond-within 2h]`. The command
+   fetches the published manifest and verifies its signature,
+   version, fingerprint, expiry beyond the accept window, and
+   exact artifact set before any task goes out; a release
+   published without its signed manifest cannot be broadcast. Every
    **present** member still announcing an older skill receives one
    update task carrying the official source, the update-key
    fingerprint to verify the signed manifest against, and the

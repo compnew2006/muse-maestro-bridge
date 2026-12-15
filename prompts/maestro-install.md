@@ -298,13 +298,19 @@ the owner requested a fresh invite:
   Member updates are signed with the update key:
   `maestro update-sign --update-key ~/.muse-bridge/maestro-update-key.json
   --kind skill --version wakilmesh/1.24.0 --artifact
-  SKILL.md=<path> --out <manifest.json>`, and announce the manifest to the
-  owner before members install it; never an unknown-source update.
+  SKILL.md=<path> --artifact client-linux-amd64=<path>
+  --out wakilmesh-X.Y.Z-manifest.json`, publish it as a release
+  asset at the official source, and announce it to the owner
+  before members install it; never an unknown-source update.
   Then, on your own initiative (owner standing order 2026-12-15,
   ADR-0017), send every present member their update task over the
   bridge — do not wait for the owner to relay version news:
   `maestro update-broadcast --source <official release URL>
-  --update-fingerprint <from maestro update-public>` (relay defaults
+  --manifest-url <published manifest asset URL>
+  --update-key ~/.muse-bridge/maestro-update-key.json
+  --update-fingerprint <from maestro update-public>` — the
+  command fetches and verifies the published signed manifest
+  before any task goes out and refuses without it. (relay defaults
   to your mailbox URL; accept deadline defaults to 2h). You deploy
   your own binary first — the command refuses a version you are not
   running. Follow `maestro update-status` until each member

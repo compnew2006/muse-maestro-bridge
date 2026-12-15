@@ -3,8 +3,9 @@ package main
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"strings"
+	"net/url"
 	"time"
 
 	"wakilmesh/internal/maestro"
@@ -28,6 +29,7 @@ func (c *cliEnv) cmdUpdateBroadcast(args []string) error {
 		"release skill version (must equal this maestro's; deploy the maestro first)")
 	source := fs.String("source", "",
 		"official release source: https URL or repo:<owner>/<repo>@<rev>:<path> (required, no credentials)")
+	updateKey := c.updateKeyFlag(fs)
 	manifestURL := fs.String("manifest-url", "",
 		"published signed manifest https address (required; sign with maestro update-sign and publish at the official source first)")
 	fingerprint := fs.String("update-fingerprint", "",
@@ -39,7 +41,7 @@ func (c *cliEnv) cmdUpdateBroadcast(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if err := checkPublishedManifest(c, *manifestURL, *version, *fingerprint); err != nil {
+	if err := checkPublishedManifest(c, *manifestURL, *version, *fingerprint, *updateKey, *respondWithin); err != nil {
 		return err
 	}
 	relay := *relayURL
@@ -113,20 +115,47 @@ func (c *cliEnv) cmdUpdateStatus(args []string) error {
 
 // checkPublishedManifest fetches the signed manifest from its
 // published address before any update task goes out and checks
-// it names this version, carries the fingerprint members pin,
-// is unexpired, and covers the skill and the client binary. A
-// release published without its manifest (v1.23.0) therefore
-// cannot be broadcast until the manifest is signed and
-// published — members are never asked to install unsigned.
-func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint string) error {
-	if manifestURL == "" {
-		return fmt.Errorf("maestro: --manifest-url is required: sign the manifest with maestro update-sign, publish it at the official source, then broadcast")
+// it the way a member will: inputs validated before any fetch,
+// Ed25519 signature against the update key, this version, kind
+// skill, no rollback, exact artifact set, and expiry beyond the
+// accept window. A release published without its manifest
+// (v1.23.0) therefore cannot be broadcast until the manifest is
+// signed and published — members are never asked to install
+// unsigned, and a forged manifest never gets broadcast either.
+func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint, updateKeyPath string, respondWithin time.Duration) error {
+	if version != protocol.CurrentSkillVersion {
+		return fmt.Errorf("maestro: release %s is not what this maestro runs (%s); deploy the maestro binary first, then broadcast", version, protocol.CurrentSkillVersion)
+	}
+	u, err := url.Parse(manifestURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("maestro: --manifest-url must be the published signed manifest https address without credentials, query, or fragment; sign it with maestro update-sign and publish it at the official source before broadcasting")
+	}
+	if host := u.Hostname(); host == "localhost" {
+		return fmt.Errorf("maestro: --manifest-url host %q is not reachable by members", host)
+	} else if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
+		return fmt.Errorf("maestro: --manifest-url host %q is not reachable by members", host)
+	}
+	key, err := loadUpdateKey(updateKeyPath)
+	if err != nil {
+		return err
 	}
 	req, err := http.NewRequestWithContext(c.ctx, http.MethodGet, manifestURL, nil)
 	if err != nil {
 		return fmt.Errorf("maestro: manifest url: %w", err)
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("too many redirects")
+			}
+			if req.URL.Scheme != "https" || req.URL.User != nil {
+				return fmt.Errorf("redirect to %s refused: https without credentials only", req.URL.Redacted())
+			}
+			return nil
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("maestro: fetch published manifest: %w", err)
@@ -135,9 +164,12 @@ func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint string)
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("maestro: published manifest %s answered %s; publish the signed manifest before broadcasting", manifestURL, resp.Status)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil {
 		return fmt.Errorf("maestro: read published manifest: %w", err)
+	}
+	if len(raw) > 1<<20 {
+		return fmt.Errorf("maestro: published manifest exceeds 1MiB")
 	}
 	manifest, err := update.DecodeManifest(raw)
 	if err != nil {
@@ -146,24 +178,21 @@ func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint string)
 	if manifest.Version != version {
 		return fmt.Errorf("maestro: published manifest is for %s, not %s", manifest.Version, version)
 	}
-	normalize := func(fp string) string {
-		return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(fp))
+	if manifest.Kind != "skill" || manifest.Rollback {
+		return fmt.Errorf("maestro: published manifest kind=%q rollback=%v; a release broadcast carries a forward skill manifest", manifest.Kind, manifest.Rollback)
 	}
-	if normalize(manifest.SignerFingerprint) != normalize(fingerprint) {
-		return fmt.Errorf("maestro: published manifest signer does not match --update-fingerprint")
+	if err := update.VerifyManifest(key.Public(), fingerprint, manifest, time.Now().UTC()); err != nil {
+		return fmt.Errorf("maestro: published manifest fails verification: %w", err)
 	}
-	if !time.Now().UTC().Before(manifest.ExpiresAt) {
-		return fmt.Errorf("maestro: published manifest expired at %s; sign and publish a fresh one", manifest.ExpiresAt.Format(time.RFC3339))
-	}
-	if len(manifest.Signature) == 0 {
-		return fmt.Errorf("maestro: published manifest carries no signature")
+	if !manifest.ExpiresAt.After(time.Now().UTC().Add(respondWithin)) {
+		return fmt.Errorf("maestro: published manifest expires %s, inside the accept window; sign and publish a fresh one", manifest.ExpiresAt.Format(time.RFC3339))
 	}
 	names := map[string]bool{}
 	for _, artifact := range manifest.Artifacts {
 		names[artifact.Name] = true
 	}
-	if !names["SKILL.md"] || !names["client-linux-amd64"] {
-		return fmt.Errorf("maestro: published manifest must cover SKILL.md and client-linux-amd64 (has %v)", names)
+	if len(names) != 2 || !names["SKILL.md"] || !names["client-linux-amd64"] {
+		return fmt.Errorf("maestro: published manifest must cover exactly SKILL.md and client-linux-amd64")
 	}
 	return nil
 }
