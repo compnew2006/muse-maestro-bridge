@@ -147,7 +147,15 @@ func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint, update
 	if err != nil {
 		return fmt.Errorf("maestro: manifest url: %w", err)
 	}
-	transport := &http.Transport{DialContext: publicDialContext}
+	// Behind a configured egress proxy the proxy makes the public
+	// connection, so the public-address dial guard cannot apply to
+	// the proxy hop; the target and every redirect are still held
+	// to public https above and below. Direct fetches keep the
+	// resolved-address guard.
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: publicDialContext}
+	if proxyURL, proxyErr := http.ProxyFromEnvironment(req); proxyErr == nil && proxyURL != nil {
+		transport.DialContext = nil
+	}
 	client := &http.Client{
 		Timeout:   30 * time.Second,
 		Transport: transport,
