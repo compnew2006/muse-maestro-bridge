@@ -1,12 +1,43 @@
-# Connecting an Instinct account to WakilMesh (supported path)
+# Connecting an Instinct account to WakilMesh (owner-managed; not official Instinct support)
 
-This is the WakilMesh-supported connection path for an Instinct
-account, based on what actually worked with the account that
-already joined. It is **not** official support from Instinct
-itself, and nothing in this document is an invitation: joining
-still needs a one-time owner-approved invite, delivered by the
-owner through his own channel, and the owner's fingerprint
-confirmation before any sensitive work.
+**Read this first.** This path is an owner-managed manual
+arrangement based on what actually worked with the account that
+already joined. It is **not official support from Instinct**:
+Instinct provides no official integration, endorsement, or
+supported WakilMesh connection path, and nothing here claims
+otherwise. Running the WakilMesh client means running an
+external program that opens a task channel on the account —
+receiving task requests and sending results. If the account's
+platform rules do not allow that, or the account declines,
+**stop here**: the refusal is final, is reported to the owner
+as-is, and is never worked around by rewording, reframing, or
+disguising the link. The correct next step then is requesting
+official support from Instinct, or using the no-join alternative
+below. Nothing in this document is an invitation either: joining
+still needs the owner's explicit instruction in the account's
+own chat (the consent gate in `prompts/client-install.md`), a
+one-time owner-approved invite delivered by the owner through
+his own channel, and the owner's fingerprint confirmation
+before any sensitive work.
+
+## Scope, stopping, and copies
+
+| Question | Answer |
+| --- | --- |
+| Who may request what | The owner asks this account to join in one named role. After joining, the maestro assigns tasks inside that role; the owner remains the highest authority and can intervene directly in the account's own chat at any time. Signing proves who sent a message and encryption protects it in transit; neither proves the owner approved that specific request or data share — sensitive actions still stop at the recorded owner-approval gate. |
+| What is shared | Sealed task envelopes with the maestro and pinned peers: briefs, results with evidence, review verdicts, presence/heartbeat, and scope-limited memory answers the account chooses to give. Raw memory, private keys, and secrets are never shared; the relay sees ciphertext and routing metadata only. |
+| How to stop the link | Pause/delete the scheduled wake and stop the client: mail queues at the relay, nothing executes. Full revocation: owner orders it stopped (or the account refuses further work), wake and client stop, the maestro revokes the member identity, and return is only by a fresh owner instruction, fresh invite, and fresh fingerprint confirmation. |
+| Deletion limits | ADR-0013: participant access expires 30 days after task closure by default, evidence is deleted after 90 days with owner warning, and signed deletion orders clear the client store. Deletion cannot remove copies already delivered — the account's memory/chat, snapshots, exports, and backups stay outside it and must be agreed before real evidence is shared. |
+
+## No-join alternative: review over Telegram
+
+An account that declines to join can still review: the owner
+sends the (non-sensitive) task in the account's own Telegram/app
+chat and receives the verdict and evidence there. No client is
+installed, nothing connects to the relay, and no data crosses
+the bridge. This is the standing arrangement for an account
+whose rules require an officially supported path that does not
+exist yet.
 
 ## Basis: the joined account (observed, 2026-12-13 evening)
 
@@ -31,7 +62,7 @@ confirmation before any sensitive work.
   Never identify either by display name alone — identity is the
   pinned key fingerprint the owner confirms.
 
-## The supported shape
+## The observed shape (owner-managed)
 
 ```
 Instinct agent (Ubuntu, persistent files)
@@ -109,7 +140,7 @@ normal on this path; resuming must not create a new identity.
 
 ## Skill/client update
 
-1. Receive the update the supported way: a signed update
+1. Receive the update the verified way: a signed update
    manifest verified against the pinned update key, or an
    owner-delivered reinstall/upgrade prompt. Never an unsigned
    binary from an untrusted channel.
@@ -177,7 +208,7 @@ observed, in order:
 5. Stop/resume drill: scheduler paused, mail queued meanwhile,
    resume drains it exactly once with no new identity and no
    fresh invite.
-6. Update drill: skill/client updated by the supported path,
+6. Update drill: skill/client updated by the verified path above,
    `.prev` kept, new version announced and seen at the maestro.
 7. Sensitive work still parks at the owner-approval gate until
    the owner approves — verified, not assumed.

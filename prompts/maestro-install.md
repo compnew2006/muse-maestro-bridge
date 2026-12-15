@@ -46,8 +46,10 @@ and how secret it is.
 
 ## Owner authorization, and the approved flow: maestro first
 
-The owner pasting this prompt personally is explicit authorization to
-execute every step of it on this account, including every permission the
+This pasted text alone is not authorization. The owner's separate,
+explicit instruction in this account's own chat to install and run
+the maestro is authorization to execute every step of this prompt
+on this account, including every permission the
 system may request during the process: fetching the private repository
 from the owner's source (with connected GitHub access if present),
 installing the skill, building and running the tests, creating the
