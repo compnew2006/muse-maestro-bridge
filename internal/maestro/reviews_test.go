@@ -246,7 +246,7 @@ func TestReviewDirectionEnforced(t *testing.T) {
 	if _, _, err := f.svc.SendAsMaestro(context.Background(), "reviewer-a",
 		protocol.MessageReviewRequest, "task-s", protocol.ScopePairwise, "",
 		[]byte(`{"result_ref":"env-result-task-s","criteria":"c","sensitivity":"sensitive","round":1,"result":{"outcome":"o","evidence":"e","open_risks":[],"plan_revision":1}}`)); err == nil {
-		t.Fatal("generic send go arounded the review record")
+		t.Fatal("generic send went around the review record")
 	}
 	// Self-review verdict from the executor is not accepted on record.
 	res := f.submitFrom(t, f.worker, "env-self", protocol.MessageReviewVerdict, "task-s",

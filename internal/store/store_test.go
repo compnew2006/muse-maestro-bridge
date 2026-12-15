@@ -467,7 +467,7 @@ func TestBackupRestoreToCleanDirectory(t *testing.T) {
 	if err := st2.VerifyAnchor(manifest.AuditAnchor); err != nil {
 		t.Fatal(err)
 	}
-	// Restore does not accept to overwrite an existing database.
+	// Restore keeps the existing file instead of overwriting an existing database.
 	if _, err := RestoreBackup(backupPath, destDir); err == nil {
 		t.Fatal("restore overwrote an existing database")
 	}

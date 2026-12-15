@@ -188,7 +188,7 @@ func (cfg config) quietNow(now time.Time) bool {
 }
 
 // Init creates the identity (0600), the local database, and pins
-// the maestro. It does not accept to overwrite anything: re-running init
+// the maestro. It keeps the existing file instead of overwriting anything: re-running init
 // on an initialized client is an error, never a silent reset.
 func Init(opts InitOptions) (*Client, error) {
 	if opts.DBPath == "" || opts.IdentityPath == "" || opts.TokenPath == "" {

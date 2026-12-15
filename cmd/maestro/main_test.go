@@ -76,7 +76,7 @@ func TestInitInviteMembersAnchorAuditVerify(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("identity file permissions: %v %v", info, err)
 	}
-	// Init does not accept to overwrite an existing identity.
+	// Init keeps the existing file instead of overwriting an existing identity.
 	if code := c.run("init", "--db", c.db, "--identity", c.ident); code == 0 {
 		t.Fatal("second init overwrote identity")
 	}

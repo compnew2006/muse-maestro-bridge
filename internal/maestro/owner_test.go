@@ -99,7 +99,7 @@ func TestRelayedAndDirectOverrideAuthority(t *testing.T) {
 	if _, _, err := f.svc.SendAsMaestro(ctx, "worker-a", protocol.MessageOwnerOverride,
 		"task-1", protocol.ScopePairwise, "",
 		[]byte(`{"action":"pause","detail":"stop"}`)); err == nil {
-		t.Fatal("generic send go arounded override record")
+		t.Fatal("generic send went around override record")
 	}
 	// Relayed approve is not representable.
 	if _, _, err := f.svc.RelayOwnerOverride(ctx, "task-1", "", "approve", "go", ""); err == nil {
@@ -191,7 +191,7 @@ func TestMemberApprovalRequestAndRaiseGate(t *testing.T) {
 		t.Fatalf("approval request = %+v", res.TaskOutcome)
 	}
 	if _, err := f.svc.ResumeOwnerPause(ctx, "task-1", "owner", "resume"); err == nil {
-		t.Fatal("resume go arounded pending gate")
+		t.Fatal("resume went around pending gate")
 	}
 	if _, _, err := f.svc.DecideOwnerApproval(ctx, res.TaskOutcome.ApprovalID, true, "owner approved send"); err != nil {
 		t.Fatal(err)

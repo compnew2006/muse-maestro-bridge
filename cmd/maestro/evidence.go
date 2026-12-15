@@ -22,7 +22,7 @@ import (
 )
 
 // cmdEvidenceExport writes one task's evidence bundle for the
-// owner: 0600, does not accept to overwrite, intent audited before
+// owner: 0600, keeps the existing file instead of overwriting, intent audited before
 // writing and completion audited with the bundle hash. If the
 // completion audit fails the file is removed.
 func (c *cliEnv) cmdEvidenceExport(args []string) error {

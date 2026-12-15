@@ -124,7 +124,7 @@ func TestAssignAcceptProgressResultLifecycle(t *testing.T) {
 	// with reviewer-a; their accept verdict wins it. Direct
 	// acceptance without a round is not accepted.
 	if _, err := f.svc.RecordAcceptedResult("task-1", "env-result-1", "maestro"); err == nil {
-		t.Fatal("direct acceptance go arounded the review quorum")
+		t.Fatal("direct acceptance went around the review quorum")
 	}
 	f.now = t0.Add(22 * time.Minute)
 	f.submitFrom(t, f.reviewer, "env-verdict-1", protocol.MessageReviewVerdict, "task-1",
@@ -321,6 +321,6 @@ func TestTaskPayloadAndDirectionGuards(t *testing.T) {
 	// goes through the lifecycle record, never around it.
 	if _, _, err := f.svc.SendAsMaestro(ctx, "worker-a", protocol.MessageTaskAssign,
 		"task-9", protocol.ScopePairwise, "", []byte(`{"title":"x"}`)); err == nil {
-		t.Fatal("generic send go arounded the task record")
+		t.Fatal("generic send went around the task record")
 	}
 }

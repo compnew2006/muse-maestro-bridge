@@ -59,7 +59,7 @@ func TestTaskLifecycleNamedAcceptProgressResultAccepted(t *testing.T) {
 	// Review acceptance (Task 8): no direct acceptance path — only
 	// a completed review round wins a result.
 	if _, err := st.RecordAcceptedResult("task-1", "env-r1", "maestro", t0.Add(22*time.Minute)); err == nil {
-		t.Fatal("direct acceptance go arounded the review quorum")
+		t.Fatal("direct acceptance went around the review quorum")
 	}
 	if _, err := st.OpenReview("task-1", []string{"reviewer-a"}, "maestro", t0.Add(22*time.Minute)); err != nil {
 		t.Fatal(err)

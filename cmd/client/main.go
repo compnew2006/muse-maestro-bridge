@@ -378,7 +378,7 @@ func (c *cliEnv) cmdPoll(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "received=%d accepted=%d duplicates=%d refused=%d rejected=%d noted to the maestro=%d\n",
+	fmt.Fprintf(c.stdout, "received=%d accepted=%d duplicates=%d refused=%d rejected=%d escalated=%d\n",
 		result.Received, result.Accepted, result.Duplicates, result.Refused,
 		result.Rejected, result.Escalated)
 	return nil

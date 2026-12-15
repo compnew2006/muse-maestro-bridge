@@ -128,7 +128,7 @@ normal on this path; resuming must not create a new identity.
 1. Confirm the persistent files are intact: client database,
    identity file, token file, skill, binary. If identity/state
    files are gone or the fingerprint does not match the pinned
-   one, **stop and note to the maestro to the owner** — never silently
+   one, **stop and raise it to the owner** — never silently
    rejoin, never consume a fresh invite to "fix" it.
 2. Run one wake cycle: poll, announce/heartbeat, claim one
    queued item. Missed mail redelivers from the relay and

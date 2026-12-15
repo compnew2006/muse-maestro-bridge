@@ -190,7 +190,7 @@ func TestTraversalAndExcludedTypesRejected(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(outside, "evil.txt")); !os.IsNotExist(err) {
 		t.Fatal("symlink write landed outside")
 	}
-	// Normal write is 0600 and does not accept to overwrite different content.
+	// Normal write is 0600 and keeps the existing file instead of overwriting different content.
 	if err := files.WriteAssembled(root, "a/b.txt", []byte("one")); err != nil {
 		t.Fatal(err)
 	}

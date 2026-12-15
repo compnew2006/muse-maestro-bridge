@@ -86,7 +86,7 @@
   is recorded in the same log but is not a false commit: excluded
   from the headline count, counted as `honest_errors`, alerted as
   `task_honest_error`. Declines, blockers, findings, and
-  note to the maestros carry structured codes from a closed, categorised
+  maestro notes carry structured codes from a closed, categorised
   set (each field only its own category) instead of free text
   alone; the note to the maestro code is carried into the audit record. The gate checks
   presence, shape, and handle; the truth of claimed evidence remains

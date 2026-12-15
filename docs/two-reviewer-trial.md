@@ -67,7 +67,7 @@ with a Cairo timestamp):
   for scenario B's nothing-received check.
 - Relay healthz ok; maestro push connected; no open alerts.
 - Owner approval recorded for the sensitive trial task (the
-  sensitive gate is part of what is being proven, not go arounded).
+  sensitive gate is part of what is being proven, not went around).
 
 Scenario A — accept after repair, with a real interruption
 (non-sensitive data only, e.g. review a README wording change;

@@ -4,8 +4,8 @@ package maestro
 // the owner, assembled on the maestro's local operator surface
 // only. There is deliberately no MCP or member path to it: the
 // bundle holds result/evidence content, and its only readers are
-// the owner and the maestro. The CLI writes it 0600, does not accept to
-// overwrite, and audits the export with the bundle hash.
+// the owner and the maestro. The CLI writes it 0600, keeps the existing file instead of
+// overwriting, and audits the export with the bundle hash.
 
 import (
 	"context"

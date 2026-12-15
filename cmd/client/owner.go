@@ -43,7 +43,7 @@ func (c *cliEnv) cmdOwnerDirectReport(args []string) error {
 	detail := fs.String("detail", "", "what the owner ordered in your chat (recorded with you as reporter)")
 	narrowed := fs.String("narrowed-scope", "", "narrowed scope (narrow only)")
 	to := fs.String("to", "", "lower target normal|large (lower_sensitivity only)")
-	code := fs.String("code", "", "structured maestro-note code (result-error/blocker category; default blocked for action note to the maestro)")
+	code := fs.String("code", "", "structured maestro-note code (result-error/blocker category; default blocked for action escalate)")
 	key := fs.String("idempotency-key", "", "retry-safe idempotency key")
 	if err := fs.Parse(args); err != nil {
 		return err

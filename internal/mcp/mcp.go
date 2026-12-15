@@ -300,7 +300,7 @@ func NewServer(bridge Bridge) *sdk.Server {
 
 // MinTokenBytes is the shortest bearer token the HTTP transport
 // accepts: the token is the only thing between a network caller
-// and the host identity, so a short one does not accept to start.
+// and the host identity, so a short one will not start.
 const MinTokenBytes = 32
 
 // HTTPHandler serves the MCP server over streamable HTTP behind a

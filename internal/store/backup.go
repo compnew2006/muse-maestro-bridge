@@ -223,7 +223,7 @@ func RestoreBackup(backupPath, destDir string) (BackupManifest, error) {
 	}
 	destPath := filepath.Join(destDir, "maestro.db")
 	if _, err := os.Stat(destPath); err == nil {
-		return BackupManifest{}, fmt.Errorf("store: %s already exists; restore does not accept to overwrite", destPath)
+		return BackupManifest{}, fmt.Errorf("store: %s already exists; restore keeps the existing file instead of overwriting", destPath)
 	}
 	src, err := os.Open(backupPath)
 	if err != nil {

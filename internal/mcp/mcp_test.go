@@ -388,7 +388,7 @@ func TestMaestroSendTaskAndAskMemoryProduceNativeEnvelopes(t *testing.T) {
 			"result_ref": "r1", "round": 1}
 		res := callTool(t, session, name, args)
 		if !res.IsError {
-			t.Fatalf("maestro %s must be not accepted, got %+v", name, res.StructuredContent)
+			t.Fatalf("maestro %s must not be accepted, got %+v", name, res.StructuredContent)
 		}
 	}
 }
