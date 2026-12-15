@@ -46,6 +46,10 @@ const usage = `usage: maestro <command> [flags]
   update-public print update public key + fingerprint for install prompts
   update-sign   sign a skill/client update manifest (announce to owner)
   update-verify verify a signed update against the pinned fingerprint
+  update-broadcast send the release update task to every present member
+                (--source --update-fingerprint [--relay-url]
+                [--respond-within 2h]; maestro deploys first, ADR-0016)
+  update-status follow member announcements for a release version
   members       list the roster
   presence      roster freshness: confirmed/role, last announce/heartbeat
                 with ages, present|stale|absent, running tasks
@@ -147,7 +151,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"init": c.cmdInit, "invite": c.cmdInvite, "invite-revoke": c.cmdInviteRevoke,
 		"limits": c.cmdLimits, "update-keygen": c.cmdUpdateKeygen,
 		"update-public": c.cmdUpdatePublic, "update-sign": c.cmdUpdateSign,
-		"update-verify": c.cmdUpdateVerify, "members": c.cmdMembers,
+		"update-verify":    c.cmdUpdateVerify,
+		"update-broadcast": c.cmdUpdateBroadcast, "update-status": c.cmdUpdateStatus,
+		"members":  c.cmdMembers,
 		"presence": c.cmdPresence, "chat-open": c.cmdChatOpen,
 		"confirm": c.cmdConfirm, "instant-expect": c.cmdInstantExpect, "role": c.cmdRole, "revoke": c.cmdRevoke,
 		"rename": c.cmdRename, "rename-release": c.cmdRenameRelease,

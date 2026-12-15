@@ -11,33 +11,33 @@ description: >
   for any message arriving over the bridge (wake hook or client queue),
   when assigning/executing/reviewing a team task, asking another member a
   memory question, or installing/upgrading/rolling back/revoking a member.
-  Skill version: wakilmesh/1.21.1
-version: wakilmesh/1.21.1
+  Skill version: wakilmesh/1.22.0
+version: wakilmesh/1.22.0
 ---
 
 # WakilMesh Skill — Operating Constitution
 
 This skill is installed at every team member at the same version. Its
-current version is **`wakilmesh/1.21.1`**, the value you announce in
+current version is **`wakilmesh/1.22.0`**, the value you announce in
 `member.announce` and `heartbeat` (the `skill_version` field) at every
 connection. (Renamed from Muse–Muse Bridge on 2026-12-14, owner
 order, because the mesh works with any assistant that has an
 execution environment. During the transition the maestro also
 accepts the legacy `muse-bridge/1.10.0` announcement at the same
-sensitive floor; announce `wakilmesh/1.21.1` once you run this
+sensitive floor; announce `wakilmesh/1.22.0` once you run this
 skill. Local state stays at `~/.muse-bridge/` and the mailbox
 keeps its address — deliberate compatibility decisions so live
 members are never broken by the rename; do not move or rename
 them.) If this file's version at your account differs from the
 announced version, correct the announcement before any new work
-(`client config --skill wakilmesh/1.21.1` on the client).
+(`client config --skill wakilmesh/1.22.0` on the client).
 
 Binding sources for this skill: the design document
 `docs/superpowers/specs/2026-12-12-muse-bridge-design.md` (historical
 record), `GLOSSARY.md` (one meaning per term), ADR-0002 (RoMem-lite),
 ADR-0006 (trust root and the sensitive-action list the owner approved on
-2026-12-12), ADR-0008 (Agent Contract Protocol), and
-`docs/threat-model.md`. On an apparent conflict between
+2026-12-12), ADR-0008 (Agent Contract Protocol), ADR-0016 (release
+updates: the maestro sends them), and `docs/threat-model.md`. On an apparent conflict between
 this skill and those documents: stop sensitive work, raise it with the
 maestro, and do not guess.
 
@@ -797,9 +797,9 @@ only; there is no web dashboard.
     declaration); copied into the filled client prompt and declared at
     `client init`. Not secret; capabilities are declarations, not
     permissions.
-  - *Skill version:* `wakilmesh/1.21.1` from the repository at the
+  - *Skill version:* `wakilmesh/1.22.0` from the repository at the
     installed commit unless the owner writes another; announced at every
-    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.21.1`) means no sensitive work.
+    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.22.0`) means no sensitive work.
   - *Limits / quiet hours / load caps:* the owner's values or "default";
     maestro quotas applied with `maestro limits --set …`, member quiet
     hours/caps at `client init`. Not secret; declined items are visible and
@@ -818,10 +818,36 @@ only; there is no web dashboard.
   installed, and every update is announced to the owner before or at
   applying it. The maestro signs with `maestro update-sign`, with a 0600
   key outside the repository that never travels over the bridge.
+- **Release updates — the maestro sends them (ADR-0016, owner order
+  2026-12-15):** with every new release the maestro updates the team on
+  its own initiative; the owner is not the relay for version news. The
+  order is fixed: the maestro deploys its own new binary first (the
+  broadcast command refuses a version the running maestro does not
+  carry), then sends one update task over the bridge to every present
+  member still announcing an older skill (`maestro update-broadcast`),
+  carrying the official source, the update-key fingerprint to verify
+  against your pin, and the team's relay address. Members not present
+  are reported skipped and get the task when they return and the
+  maestro re-runs the same command — deterministic task ids make that
+  a safe retry, never a second copy. As a member: accept the update
+  task by its deadline (default 2 hours from the broadcast; accepting
+  and noting your plan counts as responding), fetch only from the
+  official source in the brief, verify the signed manifest against
+  your pinned update key and the fingerprint in the brief before
+  installing, then announce the new skill version — your announcement
+  is how the maestro knows the update landed (`maestro update-status`),
+  not the review of your result. Stop and note to the maestro instead
+  of installing if the source differs, the fingerprint does not match
+  your pin, the manifest is unsigned or expired, or the update asks
+  for a new permission, role, or secret: the routine update inside
+  those bounds is covered by the owner's standing order, anything
+  outside them returns to the owner. A member who does not accept by
+  the deadline raises one `release_update_overdue` alert — the single
+  point where the owner is brought in.
 - **Stale skill version:** announced at every connection; below the
   sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0`
   counts during the rename transition; current is
-  `wakilmesh/1.21.1`), the maestro bars you from sensitive work, execution
+  `wakilmesh/1.22.0`), the maestro bars you from sensitive work, execution
   and review (enforced in its registry, with a `stale_skill` alert), until
   you update and re-announce, and you decline sensitive work on a stale
   version even if assigned. Ordinary work continues.

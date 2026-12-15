@@ -8,7 +8,7 @@
 stops being the manual relay between chats.**
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
-[![Skill](https://img.shields.io/badge/skill-wakilmesh%2F1.21.1-6E56CF?style=flat-square)](skill/wakilmesh/SKILL.md)
+[![Skill](https://img.shields.io/badge/skill-wakilmesh%2F1.22.0-6E56CF?style=flat-square)](skill/wakilmesh/SKILL.md)
 [![Stars](https://img.shields.io/github/stars/compnew2006/wakilmesh?style=flat-square&logo=github&label=Stars)](https://github.com/compnew2006/wakilmesh/stargazers)
 [![Last commit](https://img.shields.io/github/last-commit/compnew2006/wakilmesh?style=flat-square&logo=github)](https://github.com/compnew2006/wakilmesh/commits/main)
 

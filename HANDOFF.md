@@ -2,6 +2,34 @@
 
 ## Current status (English summary, 2026-12-15)
 
+- **Release update broadcast (2026-12-15, owner order 12:36 Cairo,
+  ADR-0016, skill `wakilmesh/1.22.0`):** with every new release the
+  maestro tells the team to update on its own initiative — the
+  owner is not the relay for version news. Fixed order: maestro
+  deploys its own binary first (`maestro update-broadcast` refuses
+  a version the running maestro does not carry), then sends one
+  update task over the bridge to every present member announcing
+  an older skill, carrying the official source, the update-key
+  fingerprint, and the relay address; members not present are
+  reported `skipped_not_present` and get the task when the maestro
+  re-runs the command on their return (deterministic task ids
+  `wakilmesh-update-<member>-<x>-<y>-<z>`, safe retry, original
+  deadline kept). Follow-up is by announcement
+  (`maestro update-status`): done means the member announces the
+  new skill, not that review accepted the result. Escalation to
+  the owner happens only when a member does not accept by the
+  deadline (default 2h from broadcast): the serve alert check
+  raises `release_update_overdue`, cleared by acceptance or the
+  new announcement. The routine update inside those bounds is
+  covered by the owner's standing order (normal sensitivity);
+  a different source, fingerprint mismatch, unsigned/expired
+  manifest, new permission/role/secret, rollback, or key change
+  stops and returns to the owner. No schema change. Rollout of
+  1.22.0 itself follows the same rule once merged and released:
+  maestro binary first, then `update-broadcast` to instinct781
+  and member-b (member-b's pending 1.19.0 update is superseded by
+  the 1.22.0 task), owner nudged only past the deadline.
+
 - **v1.21.1 live deploy (2026-12-15, owner order 12:11 Cairo):**
   maestro binary from the v1.21.1 release installed after download
   checksum verification (previous binary kept as
