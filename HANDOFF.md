@@ -2,6 +2,50 @@
 
 ## Current status (English summary, 2026-12-15)
 
+- **Cloudflare mailbox deleted by owner order (2026-12-15 04:01
+  Cairo, «احذف»):** pre-delete check confirmed the Contabo relay
+  `https://wakilmesh.alarkanlibrary.com/healthz` answering ok
+  and both members present on `wakilmesh/1.19.0` through it
+  (instinct781 heartbeat 01:59:55Z, member-b 02:01:03Z). The
+  Worker `muse-bridge-mailbox` (sole binding `DB` to the D1
+  below, no schedules, no secrets, no custom domains; no other
+  Worker bound that D1) was deleted at 02:02:27Z, then D1
+  `muse-bridge-mailbox`
+  (`89938550-ec61-4737-80f8-83257f130549`) at 02:02:30Z, both
+  API `success: true`. Verified after: neither name appears in
+  the account Worker list (10 remain) or D1 list (7 remain),
+  `https://muse-bridge-mailbox.noiemany.workers.dev/healthz`
+  returns 404 (error 1042), relay healthz still ok, and both
+  members still present. Nothing else on the Cloudflare
+  account was touched — the Arkan apps and their databases are
+  out of scope and remain. The relay on Contabo is the only
+  transport; there is no Cloudflare fallback anymore.
+
+- **Cloudflare mailbox stopped by owner order (2026-12-15 03:44
+  Cairo, to protect the daily quota):** the Contabo relay
+  `https://wakilmesh.alarkanlibrary.com` is now the only live
+  transport. The maestro has run against the relay since
+  00:28Z; the last local config still naming the old mailbox
+  (`~/.config/muse-bridge/maestro.json`) was switched to the
+  relay at ~03:45 Cairo, the wake hook reads only the local
+  store, and no local process or cron polls Cloudflare. Both
+  members were present on `wakilmesh/1.19.0` with heartbeats
+  arriving through the relay (member-b 01:45:09Z, instinct781
+  announce 01:44:14Z), and both were notified over the relay
+  (`cloudflare-stop-20261215-*`, forwarded, awaiting member
+  ack) to stop polling/sending to
+  `muse-bridge-mailbox.noiemany.workers.dev`. The maestro's
+  Cloudflare inbox was drained to zero unacked at 01:38:49Z;
+  anything a member sent to the old mailbox after that drain
+  would sit there unread until a deliberate, owner-approved
+  check — none is known, and both members' traffic since then
+  arrived via the relay. The Worker/D1 data was **not deleted**
+  at that point; the owner ordered deletion at 04:01 Cairo the
+  same day (recorded above). Expected Cloudflare/D1
+  consumption from WakilMesh after this stop: zero, unless a
+  member client still references the old mailbox (both were
+  told to remove any such reference and confirm relay-only).
+
 - **Owner exception close for a structurally unreviewable result
   (2026-12-15, owner order 03:31 Cairo; branch
   `feat/owner-exception-close`):** gap — a task in
