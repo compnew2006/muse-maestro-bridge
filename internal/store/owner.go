@@ -1407,10 +1407,10 @@ func (s *Store) ExecuteRoleChange(approvalID, actor string, now time.Time) (Memb
 }
 
 type inviteKey struct {
-	Member              string `json:"member"`
-	Role                string `json:"role"`
-	TTLSeconds          int64  `json:"ttl_seconds"`
-	Instant             bool   `json:"instant,omitempty"`
+	Member     string `json:"member"`
+	Role       string `json:"role"`
+	TTLSeconds int64  `json:"ttl_seconds"`
+	Instant    bool   `json:"instant,omitempty"`
 }
 
 // InviteOptions carries the instant-join binding recorded on an
