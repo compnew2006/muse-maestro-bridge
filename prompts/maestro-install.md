@@ -80,12 +80,17 @@ owner's values if given, otherwise "default"). The only placeholder left
 for the owner is the member's mailbox invite, because you do not generate
 those: leave it clearly marked `{{MAILBOX_INVITE}}` with a reminder to
 seed it in the relay (`relay seed-invite`, hash only, per the table above) and fill it in
-before pasting. Include in every client prompt the owner's authorization
-for every permission the client may request during installation, including
+before pasting. Include in every client prompt the consent-gated authorization
+section exactly as written there — it takes effect only after the
+owner's separate explicit instruction in that member's own chat,
+and a member refusal is final — covering every permission the
+client may request during installation, including
 installing the official Go toolchain when missing, stopping the gate-era
 client/hook after official join, and executing bridge task content under
 the skill and sensitivity limits (not receipts only) — exactly as written
-in the client prompt itself; do not shorten it. Deliver each prompt in
+in the client prompt itself; do not shorten it. When delivering, remind the owner explicitly: paste alone is not
+authorization — he must instruct each member separately in that
+member's own chat, and a refusal ends the matter. Deliver each prompt in
 its own copyable block in this chat only; invites are never saved to
 memory, a file, or a log, and warn the owner about the protocol invite's
 expiry (TTL) so it is pasted in time or reissued on request.

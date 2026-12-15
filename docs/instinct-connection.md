@@ -172,6 +172,12 @@ not rejoin (ADR-0011). Order matters:
 
 ## Pre-link checklist (before any invite is issued)
 
+- [ ] The account has been asked first whether its platform
+      rules allow running an external task client at all, and
+      the owner will give his explicit instruction separately
+      in the account's own chat (consent gate in
+      `prompts/client-install.md`). If the answer is no, stop:
+      Telegram review or an official-support request, no invite.
 - [ ] Owner has decided which account joins, under which member
       name and role, and that the two Instinct accounts are not
       being confused (fingerprint, not display name).
