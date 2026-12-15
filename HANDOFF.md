@@ -17,7 +17,10 @@
   credential checks unchanged). Broadcast with `--manifest-url`
   succeeded 13:52 Cairo: update tasks assigned to instinct781
   (announcing 1.23.0) and member-b (announcing 1.19.0),
-  deadline 15:52 Cairo, owner escalation only past it. The
+  deadline 15:52 Cairo, owner escalation only past it;
+  instinct781 announced wakilmesh/1.24.0 by 13:56 Cairo
+  (done=true, result awaiting review), member-b still assigned
+  within his deadline at that check. The
   Saudi-number Instinct account received the v1.24.0 update on
   Telegram as strict external reviewer (topic #23, message
   70423, read-only, no invite/keys/install request) and replied
