@@ -3,7 +3,7 @@
 ## Current status (English summary, 2026-12-15)
 
 - **Release update broadcast (2026-12-15, owner order 12:36 Cairo,
-  ADR-0016, skill `wakilmesh/1.22.0`):** with every new release the
+  ADR-0017, skill `wakilmesh/1.23.0`):** with every new release the
   maestro tells the team to update on its own initiative — the
   owner is not the relay for version news. Fixed order: maestro
   deploys its own binary first (`maestro update-broadcast` refuses
@@ -25,15 +25,47 @@
   a different source, fingerprint mismatch, unsigned/expired
   manifest, new permission/role/secret, rollback, or key change
   stops and returns to the owner. No schema change. Rollout of
-  1.22.0 itself follows the same rule once merged and released:
+  1.23.0 itself follows the same rule once merged and released:
   maestro binary first, then `update-broadcast` to instinct781
   and member-b, owner nudged only past the deadline. member-b's
   pending earlier update/migration tasks are NOT blindly
   superseded: where they carry steps beyond the version bump
   (relay URL switch, wake-hook check), the maestro either keeps
-  them until done or confirms the 1.22.0 brief covers the step —
+  them until done or confirms the 1.23.0 brief covers the step —
   the brief now names the relay to use and tells a member on a
   different mailbox URL to switch to it as part of the update.
+- **Team board (2026-12-15, owner order 12:24 Cairo):** every
+  confirmed member sees the team — names, roles, presence, and each
+  member's current task (title, state, start time) — over the
+  bridge. New closed-set types `team.board_request` (member →
+  maestro, empty payload) and `team.board` (maestro → asking member
+  only, sealed), strict shapes in `internal/teamboard`, direction
+  enforced at both ends, generic send carries neither. Sensitive
+  tasks show as a plain marker (state + start, no title, no task
+  id); results, evidence, briefs, classification reasons, sensitive
+  actions, fingerprints, and keys have no field to travel in.
+  Unconfirmed members get a clear refusal note (audited), revoked
+  requests are not accepted, pending/revoked members never appear
+  as rows. Duplicate request re-offers the original answer, no
+  second copy. Surfaces: `client team` / `client team --show`,
+  `maestro team`, MCP `team_status` at a member requests a fresh
+  board and shows the newest received (maestro scope carries the
+  same rows beside the full record). No push on change — that would
+  wake everyone for every state move; the board is fresh at each
+  request and stamped `generated_at` (ADR-0016). Skill
+  `wakilmesh/1.22.0` (section 18). Independent review 2026-12-15
+  returned REPAIR (silent truncation/false size claim, maestro
+  always absent, silent board failure + space-id poison, unscoped
+  answer dedup, seated reviewers looking free, pinned peers
+  dropped in MCP, no coalescing, ADR range typo); all eight
+  repaired on the same branch with tests: caps sized to the
+  sealed envelope with a hard byte budget and omitted-row counts,
+  maestro row present, withheld-marker degrade + visible failure
+  note/audit, requester-scoped answer keys, `reviewing` seat
+  rows, pinned peers merged in MCP with an honest conditional
+  note, 30s coalescing both ends. Independent re-review ACCEPT (merge-ready)
+  2026-12-15 12:43 Cairo; release v1.22.0, live deploy and member
+  update follow the merge — not yet live-tested at merge time.
 
 - **v1.21.1 live deploy (2026-12-15, owner order 12:11 Cairo):**
   maestro binary from the v1.21.1 release installed after download

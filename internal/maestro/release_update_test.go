@@ -14,7 +14,7 @@ const testUpdateFingerprint = "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-0000-1111-2222-3333
 
 func releaseParams() ReleaseUpdateParams {
 	return ReleaseUpdateParams{
-		Source:            "https://github.com/compnew2006/wakilmesh/releases/tag/v1.22.0",
+		Source:            "https://github.com/compnew2006/wakilmesh/releases/tag/v1.23.0",
 		UpdateFingerprint: testUpdateFingerprint,
 		RelayURL:          "https://relay.example.com",
 	}
@@ -23,13 +23,13 @@ func releaseParams() ReleaseUpdateParams {
 // The broadcast goes to present members announcing an older
 // skill, skips members already current and members not present
 // (visibly), and the brief carries the official source, the
-// update-key fingerprint, and the relay (ADR-0016).
+// update-key fingerprint, and the relay (ADR-0017).
 func TestBroadcastReleaseUpdateTargetsPresentStaleMembers(t *testing.T) {
 	f := newFixture(t, Config{})
 	f.registerDirect(t)
 	ctx := context.Background()
 	// worker-a: present, older skill. reviewer-a: present, current.
-	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.21.1", t0); err != nil {
+	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.22.0", t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.st.TouchHeartbeat("reviewer-a", protocol.CurrentSkillVersion, t0); err != nil {
@@ -65,7 +65,7 @@ func TestBroadcastReleaseUpdateTargetsPresentStaleMembers(t *testing.T) {
 		t.Fatalf("stored task = %+v, want assigned to worker-a", stored)
 	}
 	for _, want := range []string{
-		"https://github.com/compnew2006/wakilmesh/releases/tag/v1.22.0",
+		"https://github.com/compnew2006/wakilmesh/releases/tag/v1.23.0",
 		testUpdateFingerprint,
 		"https://relay.example.com",
 		protocol.CurrentSkillVersion,
@@ -78,7 +78,7 @@ func TestBroadcastReleaseUpdateTargetsPresentStaleMembers(t *testing.T) {
 	// Re-running the same broadcast is a safe retry: same task,
 	// same deadline, no second copy.
 	f.now = t0.Add(30 * time.Minute)
-	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.21.1", f.now); err != nil {
+	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.22.0", f.now); err != nil {
 		t.Fatal(err)
 	}
 	outcomes, err = f.svc.BroadcastReleaseUpdate(ctx, releaseParams())
@@ -103,7 +103,7 @@ func TestBroadcastReleaseUpdateTargetsPresentStaleMembers(t *testing.T) {
 func TestBroadcastReleaseUpdateSkipsAbsentMember(t *testing.T) {
 	f := newFixture(t, Config{})
 	f.registerDirect(t)
-	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.21.1", t0); err != nil {
+	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.22.0", t0); err != nil {
 		t.Fatal(err)
 	}
 	// 30m later worker-a is stale (past the 15m present window).
@@ -170,7 +170,7 @@ func TestReleaseUpdateOverdueEscalatesAndClears(t *testing.T) {
 	f := newFixture(t, Config{})
 	f.registerDirect(t)
 	ctx := context.Background()
-	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.21.1", t0); err != nil {
+	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.22.0", t0); err != nil {
 		t.Fatal(err)
 	}
 	params := releaseParams()
@@ -258,7 +258,7 @@ func TestReleaseUpdateAcceptWindowAndResend(t *testing.T) {
 	f := newFixture(t, Config{})
 	f.registerDirect(t)
 	ctx := context.Background()
-	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.21.1", t0); err != nil {
+	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.22.0", t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.BroadcastReleaseUpdate(ctx, releaseParams()); err != nil {
@@ -267,7 +267,7 @@ func TestReleaseUpdateAcceptWindowAndResend(t *testing.T) {
 	taskID := ReleaseUpdateTaskID("worker-a", protocol.CurrentSkillVersion)
 
 	f.now = t0.Add(30 * time.Minute)
-	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.21.1", f.now); err != nil {
+	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.22.0", f.now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.CheckAlerts(ctx); err != nil {
@@ -284,7 +284,7 @@ func TestReleaseUpdateAcceptWindowAndResend(t *testing.T) {
 	// Past the deadline: stuck + overdue. Rebroadcast resumes
 	// and re-offers.
 	f.now = t0.Add(2*time.Hour + time.Minute)
-	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.21.1", f.now); err != nil {
+	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.22.0", f.now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.CheckAlerts(ctx); err != nil {

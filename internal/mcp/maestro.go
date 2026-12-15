@@ -142,6 +142,31 @@ func (b *MaestroBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatus
 		TaskCounts: map[string]int{},
 		Note:       "Roster and task record at the maestro. " + noWake,
 	}
+	// Presence and current tasks come from the same team board
+	// members see (ADR-0016), so both scopes describe the team
+	// the same way; the full task record below stays maestro-only.
+	// A board build failure is surfaced in the note, never
+	// silently dropped rows.
+	board, boardErr := b.svc.TeamBoard()
+	type boardRow struct {
+		presence     string
+		tasks        []CurrentTaskStatus
+		omittedTasks int
+	}
+	boardRows := map[string]boardRow{}
+	if boardErr != nil {
+		out.Note += boardErrorNote(boardErr)
+	} else {
+		out.BoardGeneratedAt = board.GeneratedAt.UTC().Format(time.RFC3339)
+		out.OmittedMembers = board.OmittedMembers
+		for _, member := range board.Members {
+			boardRows[member.Name] = boardRow{
+				presence:     member.Presence,
+				tasks:        boardTaskStatuses(member),
+				omittedTasks: member.OmittedTasks,
+			}
+		}
+	}
 	for _, m := range members {
 		line := MemberStatus{
 			Name: m.Name, Role: string(m.CurrentRole), DefaultRole: string(m.DefaultRole),
@@ -149,6 +174,11 @@ func (b *MaestroBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatus
 		}
 		if m.LastSeenAt != nil {
 			line.LastSeenAt = m.LastSeenAt.UTC().Format(time.RFC3339)
+		}
+		if row, ok := boardRows[m.Name]; ok {
+			line.Presence = row.presence
+			line.CurrentTasks = row.tasks
+			line.OmittedTasks = row.omittedTasks
 		}
 		out.Members = append(out.Members, line)
 	}

@@ -48,13 +48,15 @@ const usage = `usage: maestro <command> [flags]
   update-verify verify a signed update against the pinned fingerprint
   update-broadcast send the release update task to every present member
                 (--source --update-fingerprint [--relay-url]
-                [--respond-within 2h]; maestro deploys first, ADR-0016)
+                [--respond-within 2h]; maestro deploys first, ADR-0017)
   update-status follow member announcements for a release version
   members       list the roster
   presence      roster freshness: confirmed/role, last announce/heartbeat
                 with ages, present|stale|absent, running tasks
   chat-open     ask a member to open a new side chat on a topic
                 (--member --topic --purpose [--task])
+  team          team board members see: names, roles, presence,
+                current tasks (sensitive tasks show no title or id)
   confirm       confirm a member fingerprint (owner channel)
   instant-expect record the fingerprint from the member's own reply on
                 its live instant invite; matching join auto-confirms
@@ -153,7 +155,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"update-public": c.cmdUpdatePublic, "update-sign": c.cmdUpdateSign,
 		"update-verify":    c.cmdUpdateVerify,
 		"update-broadcast": c.cmdUpdateBroadcast, "update-status": c.cmdUpdateStatus,
-		"members":  c.cmdMembers,
+		"members": c.cmdMembers, "team": c.cmdTeam,
 		"presence": c.cmdPresence, "chat-open": c.cmdChatOpen,
 		"confirm": c.cmdConfirm, "instant-expect": c.cmdInstantExpect, "role": c.cmdRole, "revoke": c.cmdRevoke,
 		"rename": c.cmdRename, "rename-release": c.cmdRenameRelease,

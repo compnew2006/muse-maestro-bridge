@@ -176,16 +176,40 @@ type EnvelopeOutput struct {
 	Note       string `json:"note"`
 }
 
+// CurrentTaskStatus is one current-task line from the team board
+// (ADR-0016): title, state, and start time for normal work; a
+// sensitive task carries only the sensitive marker, its state,
+// and its start — never its title or id, and never results or
+// evidence. Withheld is the same marker for a task record that
+// does not fit the board shape; Reviewing marks a review seat
+// still owed a verdict.
+type CurrentTaskStatus struct {
+	TaskID    string `json:"task_id,omitempty"`
+	Title     string `json:"title,omitempty"`
+	State     string `json:"state"`
+	StartedAt string `json:"started_at,omitempty"`
+	Sensitive bool   `json:"sensitive,omitempty"`
+	Withheld  bool   `json:"withheld,omitempty"`
+	Reviewing bool   `json:"reviewing,omitempty"`
+}
+
 // MemberStatus is one roster/peer line: identity metadata only, no
-// key material and no fingerprints.
+// key material and no fingerprints. Presence and CurrentTasks
+// come from the team board when one is available.
 type MemberStatus struct {
-	Name         string `json:"name"`
-	Role         string `json:"role"`
-	DefaultRole  string `json:"default_role,omitempty"`
-	Confirmed    bool   `json:"confirmed"`
-	Revoked      bool   `json:"revoked"`
-	SkillVersion string `json:"skill_version,omitempty"`
-	LastSeenAt   string `json:"last_seen_at,omitempty"`
+	Name         string              `json:"name"`
+	Role         string              `json:"role"`
+	DefaultRole  string              `json:"default_role,omitempty"`
+	Confirmed    bool                `json:"confirmed"`
+	Revoked      bool                `json:"revoked"`
+	SkillVersion string              `json:"skill_version,omitempty"`
+	LastSeenAt   string              `json:"last_seen_at,omitempty"`
+	Presence     string              `json:"presence,omitempty"`
+	CurrentTasks []CurrentTaskStatus `json:"current_tasks,omitempty"`
+	// OmittedTasks counts current tasks the board size limit
+	// left off this row; the row is not the whole picture when
+	// it is non-zero.
+	OmittedTasks int `json:"omitted_tasks,omitempty"`
 }
 
 // TaskStatus is one task line from the maestro record.
@@ -205,16 +229,24 @@ type TaskStatus struct {
 
 // TeamStatusOutput is scoped by host identity: the maestro sees
 // the roster and task record; a member sees itself, its pinned
-// peers, and its own queue counts.
+// peers, its own queue counts, and the team board (names, roles,
+// presence, current tasks) from the newest board it received,
+// with a fresh board requested for the next look (ADR-0016).
 type TeamStatusOutput struct {
-	Scope      string         `json:"scope"`
-	Self       string         `json:"self"`
-	Role       string         `json:"role"`
-	Members    []MemberStatus `json:"members"`
-	Tasks      []TaskStatus   `json:"tasks,omitempty"`
-	TaskCounts map[string]int `json:"task_counts,omitempty"`
-	Queue      map[string]int `json:"queue,omitempty"`
-	Note       string         `json:"note"`
+	Scope            string         `json:"scope"`
+	Self             string         `json:"self"`
+	Role             string         `json:"role"`
+	Members          []MemberStatus `json:"members"`
+	Tasks            []TaskStatus   `json:"tasks,omitempty"`
+	TaskCounts       map[string]int `json:"task_counts,omitempty"`
+	Queue            map[string]int `json:"queue,omitempty"`
+	BoardGeneratedAt string         `json:"board_generated_at,omitempty"`
+	BoardRequested   bool           `json:"board_requested,omitempty"`
+	// OmittedMembers counts confirmed members the board size
+	// limit left off; the roster shown is not whole when it is
+	// non-zero.
+	OmittedMembers int    `json:"omitted_members,omitempty"`
+	Note           string `json:"note"`
 }
 
 // Bridge is the port the MCP tools call. Two adapters implement it
@@ -237,7 +269,7 @@ const noWake = "MCP does not wake anyone: the envelope travels the bridge and th
 // tools over the given host identity.
 func NewServer(bridge Bridge) *sdk.Server {
 	server := sdk.NewServer(&sdk.Implementation{
-		Name: "wakilmesh", Version: "1.22.0",
+		Name: "wakilmesh", Version: "1.23.0",
 	}, &sdk.ServerOptions{
 		Instructions: "Bridge tools for an awake agent. " + noWake +
 			" You act only as the host identity; sensitive work still waits for owner approval.",
@@ -290,7 +322,7 @@ func NewServer(bridge Bridge) *sdk.Server {
 	})
 	sdk.AddTool(server, &sdk.Tool{
 		Name:        "team_status",
-		Description: "Team status scoped by your host identity: roster and tasks at the maestro, self/peers/queue at a member.",
+		Description: "Team status scoped by your host identity: roster and tasks at the maestro; at a member, self/peers/queue plus the team board (names, roles, presence, current tasks; sensitive tasks show no title or id), requesting a fresh board for the next look unless the newest is seconds old (coalesced; the note says which).",
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in TeamStatusInput) (*sdk.CallToolResult, TeamStatusOutput, error) {
 		out, err := bridge.TeamStatus(ctx, in)
 		return nil, out, err

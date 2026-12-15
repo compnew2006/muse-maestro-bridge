@@ -26,8 +26,8 @@ internal/mcp/         MCP interface for an awake agent (separate module;
 mailbox/              hardened Cloudflare Worker mailbox (legacy/rollback) +
                       node tests + deploy/rollback guide
 prompts/              the two fixed install prompts (canonical copies)
-skill/wakilmesh/    the unified team skill (wakilmesh/1.22.0)
-docs/adr/             architecture decision records 0001-0016
+skill/wakilmesh/    the unified team skill (wakilmesh/1.23.0)
+docs/adr/             architecture decision records 0001-0017
 docs/examples/        ready-to-use example task prompts (software, video,
                       YouTube channels, e-commerce) with sensitivity gates
 sidecar/              DSPy learning sidecar (maestro-only, offline
@@ -85,7 +85,7 @@ Secrets come from 0600 files and environment variables only — never from
 flags, the database, memory, or this repository. In practice, install
 through the install prompts rather than by hand.
 
-## Cutting a release and rolling it out (ADR-0016)
+## Cutting a release and rolling it out (ADR-0017)
 
 Every release bumps the skill version (even a wording-only one), so
 each member's announcement proves the rollout. The maestro rolls it

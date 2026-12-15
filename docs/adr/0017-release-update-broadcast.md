@@ -1,4 +1,4 @@
-# ADR-0016 — Release updates: the maestro sends them, the owner hears only about silence
+# ADR-0017 — Release updates: the maestro sends them, the owner hears only about silence
 
 Date: 2026-12-15. Owner order: with every new release, the maestro
 itself tells the team to update. The owner is not the relay for

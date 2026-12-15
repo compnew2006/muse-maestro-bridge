@@ -8,7 +8,7 @@ import (
 	"wakilmesh/internal/protocol"
 )
 
-// Release update broadcast CLI (ADR-0016, owner order
+// Release update broadcast CLI (ADR-0017, owner order
 // 2026-12-15): after deploying its own new binary, the maestro
 // sends the update task to every present member itself and
 // follows their announcements; the owner is brought in only by

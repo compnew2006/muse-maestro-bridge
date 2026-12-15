@@ -82,6 +82,8 @@ const usage = `usage: client <command> [flags]
   chat-opened   answer chat.open: side chat opened (--topic [--chat-title] [--chat-id])
   chat-unavailable  answer chat.open: could not open (--topic --reason
                 no_side_chat_tool|owner_must_open|other [--detail])
+  team          ask the maestro for the team board (names, roles,
+                presence, current tasks); --show prints the newest received
 
 common flags: --db (env CLIENT_DB), --identity (env CLIENT_IDENTITY),
 --token-file (env CLIENT_TOKEN_FILE), --mailbox-url (env CLIENT_MAILBOX_URL);
@@ -120,6 +122,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"file-request": c.cmdFileRequest, "file-list": c.cmdFileList,
 		"chat-opened": c.cmdChatOpened, "chat-unavailable": c.cmdChatUnavailable,
 		"effect-propose": c.cmdEffectPropose, "effect-confirm": c.cmdEffectConfirm,
+		"team": c.cmdTeam,
 	}
 	fn, ok := commands[args[0]]
 	if !ok {

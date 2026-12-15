@@ -13,7 +13,7 @@ import (
 	"wakilmesh/internal/task"
 )
 
-// Release update broadcast (owner order 2026-12-15, ADR-0016):
+// Release update broadcast (owner order 2026-12-15, ADR-0017):
 // with every new release the maestro updates the team on its own
 // initiative — the owner is not the relay for version news. The
 // order of operations is fixed and partly enforced here:
@@ -98,7 +98,7 @@ type ReleaseUpdateOutcome struct {
 }
 
 // ReleaseUpdateTaskID is the deterministic update task id for a
-// member and version, e.g. wakilmesh-update-member-b-1-22-0.
+// member and version, e.g. wakilmesh-update-member-b-1-23-0.
 func ReleaseUpdateTaskID(member, version string) string {
 	parts, ok := protocol.ParseSkillVersion(version)
 	if !ok {
@@ -283,7 +283,7 @@ func (s *Service) findReleaseUpdateTask(member, version string) (store.Task, boo
 // releaseUpdateAcceptWindowOpen reports whether a task is a
 // release update still inside its advertised accept deadline.
 // CheckStuck skips those so the task stays acceptable for the
-// whole window the brief promised (ADR-0016).
+// whole window the brief promised (ADR-0017).
 func releaseUpdateAcceptWindowOpen(t store.Task, now time.Time) bool {
 	_, _, ok := parseReleaseUpdateTaskID(t.ID)
 	return ok && unaccepted(t) && t.Deadline != nil && !now.After(*t.Deadline)
