@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -41,23 +42,27 @@ func (c *cliEnv) cmdUpdateBroadcast(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if err := checkPublishedManifest(c, *manifestURL, *version, *fingerprint, *updateKey, *respondWithin); err != nil {
-		return err
-	}
 	relay := *relayURL
 	if relay == "" {
 		relay = *mailboxURL
+	}
+	params := maestro.ReleaseUpdateParams{
+		Version: *version, Source: *source, ManifestURL: *manifestURL,
+		UpdateFingerprint: *fingerprint, RelayURL: relay,
+		RespondWithin: *respondWithin,
+	}
+	if err := params.Validate(); err != nil {
+		return err
+	}
+	if err := checkPublishedManifest(c, *manifestURL, *version, *fingerprint, *updateKey, *respondWithin); err != nil {
+		return err
 	}
 	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	outcomes, err := svc.BroadcastReleaseUpdate(c.ctx, maestro.ReleaseUpdateParams{
-		Version: *version, Source: *source, ManifestURL: *manifestURL,
-		UpdateFingerprint: *fingerprint, RelayURL: relay,
-		RespondWithin: *respondWithin,
-	})
+	outcomes, err := svc.BroadcastReleaseUpdate(c.ctx, params)
 	for _, outcome := range outcomes {
 		deadline := "-"
 		if outcome.Deadline != nil {
@@ -131,10 +136,8 @@ func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint, update
 		u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("maestro: --manifest-url must be the published signed manifest https address without credentials, query, or fragment; sign it with maestro update-sign and publish it at the official source before broadcasting")
 	}
-	if host := u.Hostname(); host == "localhost" {
-		return fmt.Errorf("maestro: --manifest-url host %q is not reachable by members", host)
-	} else if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
-		return fmt.Errorf("maestro: --manifest-url host %q is not reachable by members", host)
+	if !maestro.PublicHost(u.Hostname()) {
+		return fmt.Errorf("maestro: --manifest-url host %q is not reachable by members", u.Hostname())
 	}
 	key, err := loadUpdateKey(updateKeyPath)
 	if err != nil {
@@ -144,14 +147,18 @@ func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint, update
 	if err != nil {
 		return fmt.Errorf("maestro: manifest url: %w", err)
 	}
+	transport := &http.Transport{DialContext: publicDialContext}
 	client := &http.Client{
-		Timeout: 30 * time.Second,
+		Timeout:   30 * time.Second,
+		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return fmt.Errorf("too many redirects")
 			}
-			if req.URL.Scheme != "https" || req.URL.User != nil {
-				return fmt.Errorf("redirect to %s refused: https without credentials only", req.URL.Redacted())
+			if req.URL.Scheme != "https" || req.URL.User != nil ||
+				req.URL.RawQuery != "" || req.URL.Fragment != "" ||
+				!maestro.PublicHost(req.URL.Hostname()) {
+				return fmt.Errorf("redirect to %s refused: public https without credentials only", req.URL.Redacted())
 			}
 			return nil
 		},
@@ -195,4 +202,35 @@ func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint, update
 		return fmt.Errorf("maestro: published manifest must cover exactly SKILL.md and client-linux-amd64")
 	}
 	return nil
+}
+
+// publicDialContext resolves the host and dials only a public
+// address, so a name resolving into private space cannot be
+// fetched even when the literal host looked public.
+func publicDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	var lastErr error
+	for _, ip := range ips {
+		if !maestro.PublicHost(ip.IP.String()) {
+			lastErr = fmt.Errorf("host %q resolves to non-public address %s", host, ip.IP)
+			continue
+		}
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("host %q resolved to no addresses", host)
+	}
+	return nil, lastErr
 }

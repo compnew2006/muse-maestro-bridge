@@ -109,11 +109,13 @@ out on its own initiative — the owner is not the relay:
 4. Send the team their update tasks over the bridge:
    `maestro update-broadcast --source <official release URL>
    --manifest-url <published manifest asset URL>
+   --update-key ~/.muse-bridge/maestro-update-key.json
    --update-fingerprint <from maestro update-public>` — the
    command fetches the published manifest and refuses to
-   broadcast unless it names this version, carries that
-   fingerprint, is unexpired, and covers SKILL.md and
-   client-linux-amd64, so a release published without its
+   broadcast unless its Ed25519 signature verifies against the
+   update key, it names this version, carries that fingerprint,
+   is unexpired beyond the accept window, and covers exactly
+   SKILL.md and client-linux-amd64, so a release published without its
    manifest cannot reach members (v1.23.0 lesson). (the relay
    address defaults to `--mailbox-url`; `--respond-within` defaults
    to 2h). The command refuses a version the running maestro does

@@ -334,3 +334,28 @@ func TestBroadcastReleaseUpdateRequiresManifestURL(t *testing.T) {
 		t.Fatalf("err = %v, want manifest-url refusal", err)
 	}
 }
+
+func TestPublicHostAndManifestURLGuard(t *testing.T) {
+	for _, host := range []string{"localhost", "localhost.", "x.localhost",
+		"127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.1.1",
+		"0.0.0.0", "::", "::1", "100.64.0.1", "224.0.0.1", ""} {
+		if PublicHost(host) {
+			t.Fatalf("PublicHost(%q) = true, want false", host)
+		}
+	}
+	for _, host := range []string{"github.com", "8.8.8.8", "100.128.0.1"} {
+		if !PublicHost(host) {
+			t.Fatalf("PublicHost(%q) = false, want true", host)
+		}
+	}
+	params := releaseParams()
+	params.ManifestURL = "https://127.0.0.1/manifest.json"
+	if err := params.Validate(); err == nil {
+		t.Fatal("loopback manifest URL validated")
+	}
+	params = releaseParams()
+	params.Source = "http://example.com/release"
+	if err := params.Validate(); err == nil {
+		t.Fatal("bad source validated")
+	}
+}

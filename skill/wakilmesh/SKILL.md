@@ -827,8 +827,9 @@ only; there is no web dashboard.
   broadcast command refuses a version the running maestro does not
   carry), then sends one update task over the bridge to every present
   member still announcing an older skill (`maestro update-broadcast`),
-  carrying the official source, the update-key fingerprint to verify
-  against your pin, and the team's relay address. Members not present
+  carrying the official source, the published signed-manifest
+  address, the update-key fingerprint to verify against your pin,
+  and the team's relay address. Members not present
   are reported skipped and get the task when they return and the
   maestro re-runs the same command — deterministic task ids make that
   a safe retry, never a second copy. As a member: accept the update

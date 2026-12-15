@@ -3,6 +3,7 @@ package maestro
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -167,13 +168,43 @@ func validReleaseSource(source string) error {
 // without one sent members to a release they rightly refused
 // to install (v1.23.0, 2026-12-15).
 func validManifestURL(manifest string) error {
+	if len(manifest) > 512 {
+		return fmt.Errorf("maestro: --manifest-url is too long")
+	}
 	u, err := url.Parse(manifest)
 	if err != nil || u.Scheme != "https" || u.Host == "" ||
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("maestro: --manifest-url must be the published signed manifest https address without credentials, query, or fragment; sign it with maestro update-sign and publish it at the official source before broadcasting")
 	}
+	if !PublicHost(u.Hostname()) {
+		return fmt.Errorf("maestro: --manifest-url host %q is not reachable by members", u.Hostname())
+	}
 	return nil
 }
+
+// PublicHost reports whether a host literal is a public name or
+// address members could fetch: no localhost names, loopback,
+// private, link-local, multicast, unspecified, or CGNAT space.
+func PublicHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+			ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+			return false
+		}
+		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1]&0xc0 == 0x40 {
+			return false // CGNAT 100.64.0.0/10
+		}
+	}
+	return true
+}
+
+// Validate checks every broadcast input without fetching
+// anything, so callers validate before any network use.
+func (p *ReleaseUpdateParams) Validate() error { return p.validate() }
 
 func validRelayURL(relay string) error {
 	u, err := url.Parse(relay)
