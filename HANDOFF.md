@@ -2,6 +2,31 @@
 
 ## Current status (English summary, 2026-12-15)
 
+- **v1.24.0 released and broadcast (2026-12-15):** release
+  published from main `897af4e` with maestro/client linux/amd64,
+  SHA256SUMS, and the signed `wakilmesh-1.24.0-manifest.json`
+  (SKILL.md + client-linux-amd64) as release assets. Maestro
+  binary deployed from the release (checksum verified, previous
+  kept), serve restarted on the Contabo relay. The first
+  broadcast attempts exposed two fetch defects, both fixed,
+  independently reviewed, and merged before the successful
+  broadcast: PR #62 (manifest fetch now uses the configured
+  egress proxy, path chosen per request so NO_PROXY redirects
+  keep the public-address dial guard) and PR #63 (redirect hops
+  may carry GitHub's signed download query; public-https and
+  credential checks unchanged). Broadcast with `--manifest-url`
+  succeeded 13:52 Cairo: update tasks assigned to instinct781
+  (announcing 1.23.0) and member-b (announcing 1.19.0),
+  deadline 15:52 Cairo, owner escalation only past it. The
+  Saudi-number Instinct account received the v1.24.0 update on
+  Telegram as strict external reviewer (topic #23, message
+  70423, read-only, no invite/keys/install request) and replied
+  13:48 Cairo (70424-70428): the manifest note from topic #22
+  is closed in file/code scope; still open there are the
+  broadcast filter not requiring member confirmation, no public
+  CI on tags, and a documented multi-member live trial on
+  v1.24.0 including overdue-alert lifecycle.
+
 - **Signed-manifest gate (2026-12-15, skill `wakilmesh/1.24.0`):**
   v1.23.0 was published with binaries and SHA256SUMS only — the
   signed manifest step existed in the release checklist but
