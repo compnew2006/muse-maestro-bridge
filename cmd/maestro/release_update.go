@@ -147,7 +147,7 @@ func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint, update
 	if err != nil {
 		return fmt.Errorf("maestro: manifest url: %w", err)
 	}
-	transport := &http.Transport{DialContext: publicDialContext}
+	transport := newManifestTransport(http.ProxyFromEnvironment)
 	client := &http.Client{
 		Timeout:   30 * time.Second,
 		Transport: transport,
@@ -202,6 +202,38 @@ func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint, update
 		return fmt.Errorf("maestro: published manifest must cover exactly SKILL.md and client-linux-amd64")
 	}
 	return nil
+}
+
+// manifestTransport picks the fetch path per request, redirects
+// included: behind a configured egress proxy the proxy makes the
+// public connection, so the public-address dial guard cannot
+// apply to the proxy hop; a request the proxy rules send direct
+// (NO_PROXY) keeps the resolved-address guard. The target and
+// every redirect stay held to public https by the checks in
+// checkPublishedManifest either way.
+type manifestTransport struct {
+	proxy   func(*http.Request) (*url.URL, error)
+	proxied http.RoundTripper
+	direct  http.RoundTripper
+}
+
+func newManifestTransport(proxy func(*http.Request) (*url.URL, error)) *manifestTransport {
+	return &manifestTransport{
+		proxy:   proxy,
+		proxied: &http.Transport{Proxy: proxy},
+		direct:  &http.Transport{DialContext: publicDialContext},
+	}
+}
+
+func (t *manifestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	proxyURL, err := t.proxy(req)
+	if err != nil {
+		return nil, err
+	}
+	if proxyURL != nil {
+		return t.proxied.RoundTrip(req)
+	}
+	return t.direct.RoundTrip(req)
 }
 
 // publicDialContext resolves the host and dials only a public
