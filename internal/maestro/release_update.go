@@ -26,7 +26,7 @@ import (
 //  2. The maestro then sends one update task to every present
 //     member still announcing an older skill, over the bridge,
 //     carrying the official source, the published
-   signed-manifest address, the update-key fingerprint
+//     signed-manifest address, the update-key fingerprint
 //     to verify against, and the relay address the member
 //     already uses. Task ids are deterministic per member and
 //     version, so re-running the broadcast is a safe retry that
