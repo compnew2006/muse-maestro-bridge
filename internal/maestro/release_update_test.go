@@ -247,6 +247,68 @@ func TestReleaseUpdateOverdueEscalatesAndClears(t *testing.T) {
 	}
 }
 
+// The update task stays acceptable for its whole advertised
+// window: the generic 15-minute accept timeout must not move it
+// to stuck at 30 minutes when the brief promised 2 hours, or a
+// member accepting inside the window would be refused. Past the
+// deadline it goes stuck, and a rebroadcast resumes and
+// re-offers the brief (action resent) instead of reporting
+// already_sent for a brief that may never have arrived.
+func TestReleaseUpdateAcceptWindowAndResend(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	ctx := context.Background()
+	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.21.1", t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.BroadcastReleaseUpdate(ctx, releaseParams()); err != nil {
+		t.Fatal(err)
+	}
+	taskID := ReleaseUpdateTaskID("worker-a", protocol.CurrentSkillVersion)
+
+	f.now = t0.Add(30 * time.Minute)
+	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.21.1", f.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CheckAlerts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stored, found, err := f.st.GetTask(taskID)
+	if err != nil || !found {
+		t.Fatalf("task found=%v err=%v", found, err)
+	}
+	if stored.State != store.TaskAssigned {
+		t.Fatalf("state at +30m = %s, want assigned (accept window open until +2h)", stored.State)
+	}
+
+	// Past the deadline: stuck + overdue. Rebroadcast resumes
+	// and re-offers.
+	f.now = t0.Add(2*time.Hour + time.Minute)
+	if err := f.st.TouchHeartbeat("worker-a", "wakilmesh/1.21.1", f.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CheckAlerts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stored, _, _ = f.st.GetTask(taskID)
+	if stored.State != store.TaskStuck {
+		t.Fatalf("state past deadline = %s, want stuck", stored.State)
+	}
+	outcomes, err := f.svc.BroadcastReleaseUpdate(ctx, releaseParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, outcome := range outcomes {
+		if outcome.Member == "worker-a" && outcome.Action != "resent" {
+			t.Fatalf("rebroadcast action = %s, want resent", outcome.Action)
+		}
+	}
+	stored, _, _ = f.st.GetTask(taskID)
+	if stored.State != store.TaskAssigned {
+		t.Fatalf("state after rebroadcast = %s, want assigned again", stored.State)
+	}
+}
+
 func TestParseReleaseUpdateTaskID(t *testing.T) {
 	member, version, ok := parseReleaseUpdateTaskID("wakilmesh-update-member-b-1-22-0")
 	if !ok || member != "member-b" || version != "wakilmesh/1.22.0" {

@@ -58,9 +58,15 @@ differs, the fingerprint does not match their pin, the manifest
 is unsigned or expired, or the update asks for anything new.
 Those cases, rollbacks, and key changes are outside the standing
 approval and return to the owner. No secret travels in the task:
-the source, fingerprint, and relay address are public material,
-and the source/relay values are refused if they carry credentials,
-a query, or a fragment.
+the source, fingerprint, and relay address are public material.
+The validators refuse source/relay values carrying credentials in
+the userinfo, a query, or a fragment; a secret embedded in the URL
+path itself is not detectable that way, so the operator must keep
+path-embedded secrets out of the values they broadcast — the brief
+repeats them to every recipient. The signed manifest is published
+at the official source before broadcasting, so members can fetch
+it for `client update-verify`; announcing it to the owner alone
+does not put it in members' hands.
 
 ## Limits, stated plainly
 
@@ -72,6 +78,11 @@ a query, or a fragment.
   in every broadcast report until then.
 - The deadline judges acceptance, not completion: a member who
   accepts and then stalls is handled by the stuck-task rules and
-  review, not by this alert.
+  review, not by this alert. Until the deadline the task stays
+  acceptable — the generic 15-minute accept timeout does not move
+  an update task to stuck inside its promised window; past the
+  deadline it goes stuck as usual, and a rebroadcast resumes and
+  re-offers the brief rather than reporting `already_sent` for a
+  brief that may never have arrived.
 - Each release bumps the skill version, even a wording-only one,
   so the announcement can prove the rollout member by member.

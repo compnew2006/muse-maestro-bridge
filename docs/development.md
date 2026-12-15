@@ -96,8 +96,14 @@ out on its own initiative — the owner is not the relay:
 2. **Deploy the maestro binary first** (keep the previous binary as
    `.prev`, verify the download checksum, restart `maestro serve`,
    check relay health and presence).
-3. Sign the update manifest (`maestro update-sign`) and announce it
-   to the owner.
+3. Sign the update manifest and **publish it at the official
+   source** (release asset next to the binaries), so members can
+   fetch it for `client update-verify`; announce it to the owner.
+   Complete invocation:
+   `maestro update-sign --update-key ~/.muse-bridge/maestro-update-key.json
+   --kind skill --version wakilmesh/X.Y.Z --artifact
+   SKILL.md=<path> --out <manifest.json>` (add one `--artifact
+   name=path` per signed file).
 4. Send the team their update tasks over the bridge:
    `maestro update-broadcast --source <official release URL>
    --update-fingerprint <from maestro update-public>` (the relay

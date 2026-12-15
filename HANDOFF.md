@@ -27,8 +27,13 @@
   stops and returns to the owner. No schema change. Rollout of
   1.22.0 itself follows the same rule once merged and released:
   maestro binary first, then `update-broadcast` to instinct781
-  and member-b (member-b's pending 1.19.0 update is superseded by
-  the 1.22.0 task), owner nudged only past the deadline.
+  and member-b, owner nudged only past the deadline. member-b's
+  pending earlier update/migration tasks are NOT blindly
+  superseded: where they carry steps beyond the version bump
+  (relay URL switch, wake-hook check), the maestro either keeps
+  them until done or confirms the 1.22.0 brief covers the step —
+  the brief now names the relay to use and tells a member on a
+  different mailbox URL to switch to it as part of the update.
 
 - **v1.21.1 live deploy (2026-12-15, owner order 12:11 Cairo):**
   maestro binary from the v1.21.1 release installed after download

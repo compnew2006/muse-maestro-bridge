@@ -68,8 +68,10 @@ const (
 // ReleaseUpdateParams is one broadcast. Version defaults to the
 // running maestro's skill version and must equal it (maestro
 // first). Source is the official release source: an https URL
-// or a repo:<owner>/<repo>@<rev>:<path> locator, never carrying
-// credentials. UpdateFingerprint is the update-key fingerprint
+// or a repo:<owner>/<repo>@<rev>:<path> locator. The validators
+// refuse credentials in the userinfo, query, and fragment; a
+// secret embedded in the path itself is the operator's to keep
+// out — the brief repeats the source to every recipient. UpdateFingerprint is the update-key fingerprint
 // members verify the signed manifest against (public material,
 // from `maestro update-public`). RelayURL is the team's relay
 // address, repeated in the brief so the member can confirm it
@@ -224,10 +226,10 @@ func releaseUpdateBrief(p ReleaseUpdateParams, deadline time.Time) task.Assign {
 
 - Official source: %s
 - Update-key fingerprint to verify against your pin: %s
-- Team relay (unchanged): %s
+- Team relay to use: %s
 - Please accept by %s; if you are finishing other work first, accept and note your plan in progress.
 
-Steps: fetch only from the official source above; verify the signed update manifest with your pinned update key (client update-verify) and check the signer fingerprint matches the one above before installing anything; install the new client and skill; restart your client if it needs it; announce %s (client config --skill %s if the announcement lags the installed skill); confirm you can still reach the relay above.
+Steps: fetch only from the official source above; verify the signed update manifest with your pinned update key (client update-verify) and check the signer fingerprint matches the one above before installing anything; install the new client and skill; restart your client if it needs it; announce %s (client config --skill %s if the announcement lags the installed skill); confirm you can reach the relay above — if your client is configured with a different mailbox URL, switch it to the relay above as part of this update and verify your heartbeat arrives.
 
 Stop and note to the maestro instead of installing if the source differs, the fingerprint does not match your pin, the manifest is unsigned or expired, or the update asks for a new permission, role, or secret — those are outside this routine update and go back to the owner. No secret travels in this task or your result.`,
 			p.Source, p.UpdateFingerprint, p.RelayURL,
@@ -248,6 +250,43 @@ Stop and note to the maestro instead of installing if the source differs, the fi
 			AllowedEffects:    []task.EffectType{task.EffectReadOnly, task.EffectInternalWrite},
 		},
 	}
+}
+
+// findReleaseUpdateTask locates a member's update task for a
+// version by assignee, not only by the deterministic id: a
+// member rename keeps the task (and its old-name id) and moves
+// the assignee, so id-only lookup would lose tracking and a
+// rebroadcast would create a second task under the new name.
+func (s *Service) findReleaseUpdateTask(member, version string) (store.Task, bool, error) {
+	tasks, err := s.store.ListTasks("")
+	if err != nil {
+		return store.Task{}, false, err
+	}
+	wantID := ReleaseUpdateTaskID(member, version)
+	var found *store.Task
+	for i := range tasks {
+		_, taskVersion, ok := parseReleaseUpdateTaskID(tasks[i].ID)
+		if !ok || taskVersion != version || tasks[i].Assignee != member {
+			continue
+		}
+		if tasks[i].ID == wantID {
+			return tasks[i], true, nil
+		}
+		found = &tasks[i]
+	}
+	if found != nil {
+		return *found, true, nil
+	}
+	return store.Task{}, false, nil
+}
+
+// releaseUpdateAcceptWindowOpen reports whether a task is a
+// release update still inside its advertised accept deadline.
+// CheckStuck skips those so the task stays acceptable for the
+// whole window the brief promised (ADR-0016).
+func releaseUpdateAcceptWindowOpen(t store.Task, now time.Time) bool {
+	_, _, ok := parseReleaseUpdateTaskID(t.ID)
+	return ok && unaccepted(t) && t.Deadline != nil && !now.After(*t.Deadline)
 }
 
 // BroadcastReleaseUpdate sends the update task to every present
@@ -288,13 +327,26 @@ func (s *Service) BroadcastReleaseUpdate(ctx context.Context, params ReleaseUpda
 		// A retry keeps the original deadline so the brief is
 		// byte-identical and AssignTask treats it as the same
 		// task, not conflicting work.
-		if existing, found, err := s.store.GetTask(outcome.TaskID); err != nil {
+		if existing, found, err := s.findReleaseUpdateTask(member.Name, params.Version); err != nil {
 			return outcomes, err
 		} else if found {
 			outcome.Action = "already_sent"
+			outcome.TaskID = existing.ID
 			outcome.Deadline = existing.Deadline
 			if existing.Deadline != nil {
 				deadline = *existing.Deadline
+			}
+			// A first send that failed (or a member who went
+			// absent) can leave the task stuck before the brief
+			// ever arrived. Resume it so the AssignTask retry
+			// below re-offers the envelope instead of reporting
+			// already_sent for a brief nobody received.
+			if existing.State == store.TaskStuck && unaccepted(existing) {
+				if _, err := s.ResumeTask(existing.ID,
+					"release update broadcast retry: re-offer the update brief"); err != nil {
+					return outcomes, fmt.Errorf("maestro: resume update task for %s: %w", member.Name, err)
+				}
+				outcome.Action = "resent"
 			}
 		}
 		created, err := s.AssignTask(ctx, AssignTaskParams{
@@ -359,9 +411,10 @@ func (s *Service) ReleaseUpdateStatus(version string) ([]ReleaseUpdateStatusRow,
 		if cmp, ok := protocol.CompareSkillVersions(member.SkillVersion, version); ok && cmp >= 0 {
 			status.Done = true
 		}
-		if t, found, err := s.store.GetTask(status.TaskID); err != nil {
+		if t, found, err := s.findReleaseUpdateTask(member.Name, version); err != nil {
 			return out, err
 		} else if found {
+			status.TaskID = t.ID
 			status.TaskState = string(t.State)
 			status.Deadline = t.Deadline
 			status.Overdue = !status.Done && unaccepted(t) &&
@@ -400,9 +453,13 @@ func (s *Service) checkReleaseUpdates(raise func(kind, member, detail string)) {
 		tasks = append(tasks, rows...)
 	}
 	now := s.now()
+	overdueMembers := make(map[string]bool)
 	for _, t := range tasks {
-		member, version, ok := parseReleaseUpdateTaskID(t.ID)
-		if !ok || t.Deadline == nil || !unaccepted(t) {
+		// The assignee, not the name baked into the task id: a
+		// rename moves the assignee and keeps the id.
+		_, version, ok := parseReleaseUpdateTaskID(t.ID)
+		member := t.Assignee
+		if !ok || member == "" || t.Deadline == nil || !unaccepted(t) {
 			continue
 		}
 		m, found, err := s.store.GetMember(member)
@@ -410,23 +467,23 @@ func (s *Service) checkReleaseUpdates(raise func(kind, member, detail string)) {
 			continue
 		}
 		if cmp, ok := protocol.CompareSkillVersions(m.SkillVersion, version); ok && cmp >= 0 {
-			_, _ = s.store.ClearAlerts(releaseUpdateOverdueAlert, member, now)
 			continue
 		}
 		if now.After(*t.Deadline) {
+			overdueMembers[member] = true
 			raise(releaseUpdateOverdueAlert, member, fmt.Sprintf(
 				"member %s has not accepted the %s update task %s by its deadline %s and still announces %q; a nudge in their own chat is the next step",
 				member, version, t.ID, t.Deadline.Format(time.RFC3339), m.SkillVersion))
 		}
 	}
-	// Clear the alert for members who announced the new version
-	// or accepted after it was raised: their task left the
-	// assigned state, so the loop above no longer sees it.
+	// Clear alerts for members no longer overdue on ANY release
+	// task, evaluated across every version in the scan above —
+	// not only the running version, or an older task's alert
+	// would clear and re-raise (re-notifying) every cycle while
+	// the member is still silent. A member who announced,
+	// accepted, was revoked, or was renamed since the alert was
+	// raised is not in the overdue set, so their alert clears.
 	alerts, err := s.store.ListAlerts(true)
-	if err != nil {
-		return
-	}
-	rows, err := s.ReleaseUpdateStatus("")
 	if err != nil {
 		return
 	}
@@ -434,17 +491,7 @@ func (s *Service) checkReleaseUpdates(raise func(kind, member, detail string)) {
 		if alert.Kind != releaseUpdateOverdueAlert {
 			continue
 		}
-		// Clear when the member is no longer overdue, and also
-		// when they no longer appear in the status at all
-		// (revoked or renamed since the alert was raised) so a
-		// stale alert never outlives its member.
-		overdue := false
-		for _, row := range rows {
-			if row.Member == alert.Member && row.Overdue {
-				overdue = true
-			}
-		}
-		if !overdue {
+		if !overdueMembers[alert.Member] {
 			_, _ = s.store.ClearAlerts(releaseUpdateOverdueAlert, alert.Member, now)
 		}
 	}

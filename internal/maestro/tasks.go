@@ -357,6 +357,15 @@ func (s *Service) CheckStuck(ctx context.Context) ([]store.Task, error) {
 	}
 	var escalated []store.Task
 	for _, candidate := range candidates {
+		// A release update task stays acceptable until its
+		// advertised accept deadline (ADR-0016): the generic
+		// accept timeout must not move it to stuck first, or a
+		// member accepting inside the promised window would be
+		// refused. Past the deadline it goes stuck as usual and
+		// the overdue alert escalates to the owner.
+		if releaseUpdateAcceptWindowOpen(candidate.Task, s.now()) {
+			continue
+		}
 		updated, changed, err := s.store.MarkStuck(candidate.Task.ID, candidate.Reason, s.now())
 		if err != nil {
 			return escalated, err
