@@ -96,7 +96,13 @@
 - **Sensitivity and owner-approval gates.** The maestro classifies every
   task `normal` / `large` / `sensitive` with a recorded reason. Review
   quorum follows sensitivity (one reviewer for normal, two independent
-  reviewers for large/sensitive; no self-review). Sensitive actions —
+  reviewers for large/sensitive; no self-review). A pending result
+  that structurally cannot seat its quorum (fewer eligible reviewers
+  than required, ignoring temporary occupation; no decidable
+  tie-break/escalated round; no recorded verdict) can be closed only
+  by the owner's recorded exception (`review-owner-close`,
+  accept/reject with a mandatory reason, audited with its basis);
+  when a quorum is structurally available that path refuses. Sensitive actions —
   money; secrets/permissions, inviting a member, changing roles;
   irreversible deletion; external sending/publishing in the owner's name;
   production configuration changes; disclosing personal/financial data or
@@ -130,7 +136,7 @@
   invite, end-to-end owner intervention).
 
 The unified team skill, `skill/wakilmesh/SKILL.md`
-(`wakilmesh/1.19.0`), is the full operating constitution every member
+(`wakilmesh/1.20.0`), is the full operating constitution every member
 installs: roles, message shapes, task lifecycle and contracts, review,
 sensitivity,
 memory, owner intervention, secret ban, escalation, install/upgrade/

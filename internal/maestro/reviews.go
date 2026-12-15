@@ -75,7 +75,7 @@ func (s *Service) DispatchReview(ctx context.Context, taskID string, reviewers [
 			}
 		}
 		if missing > 0 {
-			s.raiseAlert(ctx, "review_unassigned", t.Assignee,
+			s.raiseAlert(ctx, "review_unassigned:"+t.ID, t.Assignee,
 				fmt.Sprintf("task %s (%s, %s) awaits review of %s: needs %d reviewers, only %d eligible (role reviewer, confirmed for sensitive, not the executor)",
 					t.ID, t.Title, t.Sensitivity, t.ResultEnvelopeID,
 					t.Sensitivity.RequiredReviewers(), len(eligible)))
@@ -118,7 +118,7 @@ func (s *Service) DispatchReview(ctx context.Context, taskID string, reviewers [
 			return detail, err
 		}
 	}
-	_, _ = s.store.ClearAlerts("review_unassigned", t.Assignee, s.now())
+	_, _ = s.store.ClearAlerts("review_unassigned:"+taskID, t.Assignee, s.now())
 	return detail, nil
 }
 
@@ -204,7 +204,7 @@ func (s *Service) RaiseSensitivityWithActions(ctx context.Context, taskID, actor
 		if _, err := s.DispatchReview(ctx, taskID, nil, ""); err != nil {
 			s.cfg.Logger.Warn("review top-up after sensitivity raise",
 				"task", taskID, "error", err)
-			s.raiseAlert(ctx, "review_unassigned", updated.Assignee,
+			s.raiseAlert(ctx, "review_unassigned:"+updated.ID, updated.Assignee,
 				fmt.Sprintf("task %s (%s) raised to sensitive; review round widened but top-up failed: %v",
 					updated.ID, updated.Title, err))
 		}
@@ -362,4 +362,50 @@ func (s *Service) ReplaceReviewer(ctx context.Context, taskID, old, new, reason 
 		return store.ReviewDetail{}, err
 	}
 	return s.DispatchReview(ctx, taskID, []string{new}, "")
+}
+
+// OwnerExceptionClose closes a structurally unreviewable pending
+// result by the owner's recorded exception (accept/reject only;
+// the store refuses when a quorum is structurally available, when
+// a decidable round exists, or when a verdict is already
+// recorded). The executor is notified, the stale review_unassigned
+// alert is cleared, and a fresh owner alert records the exception
+// with its basis — the owner sees the close on the alert surface
+// and acknowledges it like any other summary.
+func (s *Service) OwnerExceptionClose(ctx context.Context, taskID string, decision task.Verdict, reason string) (store.Task, error) {
+	updated, detail, err := s.store.OwnerExceptionClose(taskID, decision, reason, s.now())
+	if err != nil {
+		return store.Task{}, err
+	}
+	_, _ = s.store.ClearAlerts("review_unassigned:"+updated.ID, updated.Assignee, s.now())
+	verb := "accepted"
+	kind := "task_accepted"
+	if decision == task.VerdictReject {
+		verb = "rejected"
+		kind = "task_rejected"
+	}
+	alertDetail := fmt.Sprintf("task %s (%s) %s by owner exception close: result %s, %d structurally eligible reviewers for a quorum of %d, round state before %s; reason: %s",
+		updated.ID, updated.Title, verb, detail.ResultEnvelopeID,
+		detail.EligibleReviewers, detail.RequiredReviewers,
+		detail.RoundStateBefore, reason)
+	if decision == task.VerdictAccept {
+		// The accepted output reaches the owner on this alert too,
+		// exactly as a quorum acceptance's summary does.
+		alertDetail += "\n" + s.acceptedSummary(updated, store.ReviewRound{
+			TaskID: updated.ID, Round: detail.Round,
+			ResultEnvelopeID: detail.ResultEnvelopeID,
+			Executor:         updated.Assignee,
+			Decision:         decision, DecidedBy: "owner",
+		})
+	}
+	s.raiseAlert(ctx, "review_owner_exception_closed:"+updated.ID, updated.Assignee, alertDetail)
+	if updated.Assignee != "" {
+		s.notifyMember(ctx, updated.Assignee, kind, updated.ID,
+			fmt.Sprintf("task %s result %s was %s by the owner's recorded exception close (no structurally eligible reviewer quorum: %d eligible, %d required). Reason: %s",
+				updated.ID, detail.ResultEnvelopeID, verb,
+				detail.EligibleReviewers, detail.RequiredReviewers, reason),
+			fmt.Sprintf("task-notice:owner-exception-close:%s:%s", updated.ID, detail.ResultEnvelopeID))
+	}
+	s.reconcileProjectForTask(ctx, updated.ID)
+	return updated, nil
 }

@@ -207,7 +207,7 @@ func TestSensitiveReviewInsufficientReviewersAlerts(t *testing.T) {
 	alerts, _ := f.st.ListAlerts(true)
 	found := false
 	for _, alert := range alerts {
-		if alert.Kind == "review_unassigned" {
+		if strings.HasPrefix(alert.Kind, "review_unassigned") {
 			found = true
 		}
 	}
@@ -253,5 +253,50 @@ func TestReviewDirectionEnforced(t *testing.T) {
 		[]byte(`{"verdict":"accept","reason":"mine is great","findings":[],"result_ref":"env-result-task-s","round":1}`))
 	if res.TaskOutcome == nil || res.TaskOutcome.Refusal != "self_review" {
 		t.Fatalf("self verdict outcome = %+v", res.TaskOutcome)
+	}
+}
+
+// Owner exception close at the service surface: a sensitive result
+// with one eligible reviewer for a quorum of two waits with a
+// review_unassigned alert; the owner's recorded exception accepts
+// it, clears that alert, raises the exception alert, and notifies
+// the executor.
+func TestOwnerExceptionCloseServiceNotifiesAndAlerts(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t) // only reviewer-a
+	f.driveToResult(t, "task-s", task.SensitivitySensitive)
+	workerBefore := f.mailbox.inboxCount("worker-a")
+	f.now = t0.Add(time.Hour)
+	updated, err := f.svc.OwnerExceptionClose(context.Background(), "task-s",
+		task.VerdictAccept, "only one reviewer exists; owner accepts the evidence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.State != store.TaskAccepted ||
+		updated.AcceptedResultEnvelopeID != "env-result-task-s" {
+		t.Fatalf("updated = %+v", updated)
+	}
+	if got := f.mailbox.inboxCount("worker-a"); got != workerBefore+1 {
+		t.Fatalf("executor inbox=%d, want one owner-exception notice", got)
+	}
+	alerts, err := f.st.ListAlerts(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exceptionAlert, staleAlert bool
+	for _, alert := range alerts {
+		if alert.Kind == "review_owner_exception_closed:task-s" &&
+			strings.Contains(alert.Detail, "task-s") &&
+			strings.Contains(alert.Detail, "1 structurally eligible") &&
+			strings.Contains(alert.Detail, "outcome: done") {
+			exceptionAlert = true
+		}
+		if strings.HasPrefix(alert.Kind, "review_unassigned") {
+			staleAlert = true
+		}
+	}
+	if !exceptionAlert || staleAlert {
+		t.Fatalf("alerts = %+v (exception=%v stale_unassigned=%v)",
+			alerts, exceptionAlert, staleAlert)
 	}
 }

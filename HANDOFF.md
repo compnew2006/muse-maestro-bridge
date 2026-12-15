@@ -46,6 +46,33 @@
   member client still references the old mailbox (both were
   told to remove any such reference and confirm relay-only).
 
+- **Owner exception close for a structurally unreviewable result
+  (2026-12-15, owner order 03:31 Cairo; branch
+  `feat/owner-exception-close`):** gap — a task in
+  `awaiting_review` whose executor is the only reviewer (the live
+  `wakilmesh-update-instinct-20261214`, superseded by the 1.19.0
+  update) had no exit: `DecideReview` refuses without a decidable
+  round and `CancelTask` refuses `awaiting_review`. New store
+  `OwnerExceptionClose` + service + `maestro review-owner-close
+  --task --decision accept|reject --reason`: accept/reject only
+  (never repair), mandatory recorded reason, pending result
+  required, tie-break/escalated rounds refused toward
+  `review-decide`, an open round with a recorded verdict refused,
+  and structurally eligible reviewers (role reviewer, unrevoked,
+  not executor/past assignee, sensitive = confirmed + skill floor;
+  temporary occupation ignored so a busy reviewer still counts
+  toward an available quorum) must number fewer than the quorum —
+  otherwise refused outright as a shortcut around review. Accept
+  sets `accepted` + `AcceptedResultEnvelopeID`, reject sets
+  `rejected`/`review_rejected`; an open verdict-free round closes
+  by the owner's decision, no round is fabricated; audit
+  `review.owner_exception_close` carries decision, reason,
+  eligible count, quorum, and round state. Service notifies the
+  executor, clears `review_unassigned`, raises
+  `review_owner_exception_closed`. Skill `wakilmesh/1.20.0`
+  (floors unchanged: sensitive 1.10.0, evidence-delete 1.18.0);
+  MCP version follows to 1.20.0.
+
 - **Relay migration follow-up: rename complete everywhere,
   instinct781 on 1.19.0 blocked at owner gate for the URL
   switch, member-b still unaccepted (2026-12-15 ~01:18Z):**

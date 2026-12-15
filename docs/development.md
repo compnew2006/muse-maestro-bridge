@@ -26,7 +26,7 @@ internal/mcp/         MCP interface for an awake agent (separate module;
 mailbox/              hardened Cloudflare Worker mailbox (legacy/rollback) +
                       node tests + deploy/rollback guide
 prompts/              the two fixed install prompts (canonical copies)
-skill/wakilmesh/    the unified team skill (wakilmesh/1.19.0)
+skill/wakilmesh/    the unified team skill (wakilmesh/1.20.0)
 docs/adr/             architecture decision records 0001-0014
 docs/examples/        ready-to-use example task prompts (software, video,
                       YouTube channels, e-commerce) with sensitivity gates

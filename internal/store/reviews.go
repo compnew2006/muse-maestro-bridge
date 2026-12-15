@@ -1082,3 +1082,236 @@ func (s *Store) ReplaceReviewer(taskID, old, new string, actor, reason string, n
 	})
 	return detail, err
 }
+
+// OwnerExceptionCloseDetail reports the structural facts the
+// owner-exception close was judged on, so the service surface can
+// alert/notify with the same numbers the audit record carries.
+type OwnerExceptionCloseDetail struct {
+	Decision          task.Verdict
+	Reason            string
+	EligibleReviewers int
+	RequiredReviewers int
+	Round             int    // 0 when no round existed for the pending result
+	RoundStateBefore  string // "none" or ReviewOpen
+	ResultEnvelopeID  string
+}
+
+// structurallyEligibleReviewersTx counts reviewers who could take
+// a seat for t's pending result on structural grounds alone:
+// current role reviewer, unrevoked, never the executor or a past
+// assignee, and — for sensitive work — fingerprint-confirmed with
+// a skill version at or above the sensitive floor. Temporary
+// occupation by another task is deliberately ignored: a busy
+// reviewer is still part of an available quorum that will free
+// up, so their busyness must never let an owner exception bypass
+// a quorum that structurally exists.
+func structurallyEligibleReviewersTx(tx *sql.Tx, t Task) (int, error) {
+	rows, err := tx.Query(`SELECT ` + memberColumns + ` FROM members ORDER BY name`)
+	if err != nil {
+		return 0, err
+	}
+	var members []Member
+	for rows.Next() {
+		member, err := scanMember(rows)
+		if err != nil {
+			rows.Close()
+			return 0, err
+		}
+		members = append(members, member)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, member := range members {
+		if member.Name == t.Assignee || containsName(t.PastAssignees, member.Name) {
+			continue
+		}
+		if member.Revoked || member.CurrentRole != protocol.RoleReviewer {
+			continue
+		}
+		if t.Sensitivity == task.SensitivitySensitive &&
+			(!member.Confirmed || !protocol.SkillAllowsSensitive(member.SkillVersion)) {
+			continue
+		}
+		count++
+	}
+	return count, nil
+}
+
+// OwnerExceptionClose is the owner's recorded exception for a
+// result that structurally cannot be reviewed: the task awaits
+// review with a pending result, no decidable round exists
+// (tie-break/escalated rounds are refused and directed to
+// DecideReview), no open round carries a recorded verdict, and
+// the structurally eligible reviewers (see
+// structurallyEligibleReviewersTx — temporary occupation ignored)
+// number fewer than the required quorum. When a quorum is
+// structurally available the close is refused outright: this
+// path exists for a missing quorum, never as a shortcut around
+// one. Only accept/reject are allowed — repair would order work
+// no reviewer judged — and a recorded reason is mandatory. An
+// open round with no verdicts is closed by the owner's decision;
+// with no round, no round is fabricated. The full basis
+// (decision, reason, eligible count, quorum, round state) is
+// audited in the same transaction as the transition.
+func (s *Store) OwnerExceptionClose(taskID string, decision task.Verdict, reason string, now time.Time) (Task, OwnerExceptionCloseDetail, error) {
+	if err := requireNow(now); err != nil {
+		return Task{}, OwnerExceptionCloseDetail{}, err
+	}
+	if decision != task.VerdictAccept && decision != task.VerdictReject {
+		return Task{}, OwnerExceptionCloseDetail{}, fmt.Errorf(
+			"store: owner exception close decision must be accept or reject, got %q (repair is not an owner exception)", decision)
+	}
+	if strings.TrimSpace(reason) == "" || len(reason) > 512 {
+		return Task{}, OwnerExceptionCloseDetail{}, fmt.Errorf(
+			"store: owner exception close requires a recorded reason of at most 512 bytes")
+	}
+	var updated Task
+	detail := OwnerExceptionCloseDetail{Decision: decision, Reason: reason, RoundStateBefore: "none"}
+	err := s.withTxAudited(func(tx *sql.Tx) error {
+		t, found, err := getTaskTx(tx, taskID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return &rejection{fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)}
+		}
+		updated = t
+		round, exists, err := latestRoundTx(tx, taskID)
+		if err != nil {
+			return err
+		}
+		// A decidable round is DecideReview's, whatever the task
+		// state says: check it before the awaiting_review gate so
+		// the refusal names the right path.
+		if exists && (round.State == ReviewTieBreak || round.State == ReviewEscalatedOwner) {
+			return &rejection{fmt.Errorf(
+				"%w: task %s round %d is %s and decidable; use review-decide, not the owner exception close",
+				ErrTaskTransition, taskID, round.Round, round.State)}
+		}
+		if t.State != TaskAwaitingReview || t.ResultEnvelopeID == "" {
+			return &rejection{fmt.Errorf("%w: task %s is %s, no result awaiting review",
+				ErrTaskTransition, taskID, t.State)}
+		}
+		if t.OwnerApprovalState == task.OwnerApprovalPending {
+			return &rejection{fmt.Errorf(
+				"%w: task %s awaits owner approval %s; the owner exception close does not bypass the gate",
+				ErrOwnerGate, taskID, t.OwnerApprovalID)}
+		}
+		var disposition string
+		err = tx.QueryRow(
+			`SELECT disposition FROM task_results WHERE envelope_id = ?`,
+			t.ResultEnvelopeID).Scan(&disposition)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && disposition != ResultPendingReview) {
+			return &rejection{fmt.Errorf(
+				"%w: task %s result %s is not pending review (disposition %q)",
+				ErrTaskTransition, taskID, t.ResultEnvelopeID, disposition)}
+		}
+		if err != nil {
+			return err
+		}
+		detail.ResultEnvelopeID = t.ResultEnvelopeID
+		required := t.Sensitivity.RequiredReviewers()
+		var openRound *ReviewRound
+		if exists {
+			switch {
+			case round.ResultEnvelopeID != t.ResultEnvelopeID &&
+				round.State == ReviewOpen:
+				return &rejection{fmt.Errorf(
+					"%w: task %s round %d is open for a different result %s; resolve that round first",
+					ErrTaskTransition, taskID, round.Round, round.ResultEnvelopeID)}
+			case round.ResultEnvelopeID == t.ResultEnvelopeID &&
+				round.State == ReviewOpen:
+				assignments, err := assignmentsTx(tx, round.ID)
+				if err != nil {
+					return err
+				}
+				for _, a := range assignments {
+					if a.Verdict != "" {
+						return &rejection{fmt.Errorf(
+							"%w: task %s round %d already carries a recorded verdict from %q; the owner exception close never overrides a recorded verdict",
+							ErrTaskTransition, taskID, round.Round, a.Reviewer)}
+					}
+				}
+				r := round
+				openRound = &r
+				detail.Round = round.Round
+				detail.RoundStateBefore = round.State
+				if round.Required > required {
+					required = round.Required
+				}
+			case round.ResultEnvelopeID == t.ResultEnvelopeID:
+				return &rejection{fmt.Errorf(
+					"%w: task %s round %d is %s for the pending result, nothing for the owner exception to close",
+					ErrTaskTransition, taskID, round.Round, round.State)}
+			}
+		}
+		eligible, err := structurallyEligibleReviewersTx(tx, t)
+		if err != nil {
+			return err
+		}
+		detail.EligibleReviewers = eligible
+		detail.RequiredReviewers = required
+		if eligible >= required {
+			return &rejection{fmt.Errorf(
+				"%w: task %s has %d structurally eligible reviewers for a quorum of %d; the quorum is available, use review-open, not the owner exception close",
+				ErrTaskTransition, taskID, eligible, required)}
+		}
+		if _, err := appendAuditTx(tx, "owner", "review.owner_exception_close", taskID,
+			map[string]any{
+				"decision": string(decision), "reason": reason,
+				"result_envelope_id": t.ResultEnvelopeID,
+				"eligible_reviewers": eligible,
+				"required_reviewers": required,
+				"round":              detail.Round,
+				"round_state_before": detail.RoundStateBefore,
+				"sensitivity":        string(t.Sensitivity),
+				"executor":           t.Assignee,
+			}, now); err != nil {
+			return err
+		}
+		if openRound != nil {
+			openRound.Decision = decision
+			openRound.DecidedBy = "owner"
+			if _, err := applyReviewDecisionTx(tx, &t, openRound, decision, "owner", now, true); err != nil {
+				return err
+			}
+			updated = t
+			return nil
+		}
+		// No round existed: apply the outcome directly, fabricating
+		// no review round that never sat.
+		if decision == task.VerdictAccept {
+			t.State = TaskAccepted
+			t.AcceptedResultEnvelopeID = t.ResultEnvelopeID
+			if _, err := tx.Exec(
+				`UPDATE task_results SET disposition = ? WHERE envelope_id = ?`,
+				ResultAccepted, t.ResultEnvelopeID); err != nil {
+				return err
+			}
+			if err := updateTaskTx(tx, t, now); err != nil {
+				return err
+			}
+			if _, err := appendAuditTx(tx, "owner", "task.result_accepted", t.ID,
+				map[string]any{"envelope_id": t.ResultEnvelopeID, "assignee": t.Assignee,
+					"owner_exception": true}, now); err != nil {
+				return err
+			}
+		} else {
+			t.State = TaskRejected
+			if _, err := tx.Exec(
+				`UPDATE task_results SET disposition = ? WHERE envelope_id = ?`,
+				ResultReviewRejected, t.ResultEnvelopeID); err != nil {
+				return err
+			}
+			if err := updateTaskTx(tx, t, now); err != nil {
+				return err
+			}
+		}
+		updated = t
+		return nil
+	})
+	return updated, detail, err
+}
