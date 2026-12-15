@@ -11,7 +11,10 @@
   `maestro update-broadcast` sent the 1.23.0 update task to both
   present members (instinct781 announcing 1.22.0, member-b
   announcing 1.19.0) with deadline 15:06 Cairo; escalation to the
-  owner only past that deadline. The Saudi-number Instinct
+  owner only past that deadline. instinct781 announced
+  wakilmesh/1.23.0 at 13:24 Cairo (done=true, result awaiting
+  review); member-b had not accepted yet at that check. The
+  Saudi-number Instinct
   account received the v1.22.0/v1.23.0 update on Telegram as
   strict external reviewer (topic #22, message 70408, read-only,
   no invite/keys/install request) and replied 13:09 Cairo
