@@ -2,6 +2,34 @@
 
 ## Current status (English summary, 2026-12-15)
 
+- **Evaluating Instinct account refusal — account limit, not a
+  code defect (2026-12-15):** the Saudi-number Instinct account
+  declined to join, including a bounded non-sensitive trial
+  under an explicit owner order. Its stated reason: no single
+  line and no finding that WakilMesh is unsafe; running an
+  external client that opens a task channel on the account is
+  a limit of that account absent an officially supported
+  Instinct linking path, which does not exist. Files that
+  shaped the evaluation: `docs/instinct-connection.md`
+  (described the manual path and stated it is not official
+  support), `prompts/client-install.md` at `a6116ae` (its
+  authorization section treated the pasted install text itself
+  as operating permission), and ADR-0013 (deletion cannot
+  remove already-delivered copies). No rewording changes its
+  decision on the current path; re-evaluation needs a
+  supported, verified path with clear request/data scope and
+  link revocation. Fixes landed from this lesson: the client
+  install prompt now has a consent gate separating the install
+  text from the owner's explicit instruction in the account's
+  own chat (network content is never authorization; refusal is
+  final), and the Instinct guide leads with the unofficial
+  status, stop conditions, scope/stop/deletion table, and the
+  Telegram no-join review alternative. **Lesson for similar
+  accounts:** do not open with a read-only evaluation frame and
+  then switch to a join order — ask first whether the account's
+  rules allow an external task client at all; if not, use
+  Telegram review or request official platform support. No
+  invite was sent to the evaluating account.
 - **Cloudflare mailbox deleted by owner order (2026-12-15 04:01
   Cairo, «احذف»):** pre-delete check confirmed the Contabo relay
   `https://wakilmesh.alarkanlibrary.com/healthz` answering ok
