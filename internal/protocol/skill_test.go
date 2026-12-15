@@ -3,7 +3,7 @@ package protocol
 import "testing"
 
 func TestSkillVersionSensitiveFloor(t *testing.T) {
-	if CurrentSkillVersion != "wakilmesh/1.23.0" {
+	if CurrentSkillVersion != "wakilmesh/1.24.0" {
 		t.Fatalf("current=%q", CurrentSkillVersion)
 	}
 	if MinSensitiveSkillVersion != "wakilmesh/1.10.0" {
@@ -64,7 +64,7 @@ func TestSkillSupportsEvidenceDelete(t *testing.T) {
 		v    string
 		want bool
 	}{
-		{"wakilmesh/1.18.0", true}, {"wakilmesh/1.19.0", true}, {"wakilmesh/1.20.0", true}, {"wakilmesh/1.21.1", true}, {"wakilmesh/1.22.0", true}, {"wakilmesh/1.23.0", true},
+		{"wakilmesh/1.18.0", true}, {"wakilmesh/1.19.0", true}, {"wakilmesh/1.20.0", true}, {"wakilmesh/1.21.1", true}, {"wakilmesh/1.22.0", true}, {"wakilmesh/1.24.0", true},
 		{"wakilmesh/1.17.0", false}, {"wakilmesh/1.10.0", false},
 		{"muse-bridge/1.18.0", true}, // legacy prefix compares by version, like the sensitive floor {"", false}, {"garbage", false},
 	} {
@@ -82,7 +82,7 @@ func TestSkillSupportsTeamBoard(t *testing.T) {
 		v    string
 		want bool
 	}{
-		{"wakilmesh/1.22.0", true}, {"wakilmesh/1.23.0", true},
+		{"wakilmesh/1.22.0", true}, {"wakilmesh/1.24.0", true},
 		{"wakilmesh/1.21.1", false}, {"wakilmesh/1.10.0", false},
 		{"", false}, {"garbage", false},
 	} {

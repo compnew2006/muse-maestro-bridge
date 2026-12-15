@@ -223,6 +223,55 @@ func DecodeManifest(raw []byte) (Manifest, error) {
 	return m, nil
 }
 
+// VerifyManifest checks a manifest without artifact files:
+// pinned signer, shape, Ed25519 signature, expiry, and issue
+// time. The maestro broadcast gate uses it on the published
+// manifest before any update task goes out, so a manifest a
+// member would refuse never gets broadcast.
+func VerifyManifest(pub Public, pinnedFingerprint string, m Manifest, now time.Time) error {
+	if err := pub.Validate(); err != nil {
+		return err
+	}
+	if pinnedFingerprint == "" || normalizeFP(pinnedFingerprint) != normalizeFP(pub.Fingerprint()) ||
+		normalizeFP(m.SignerFingerprint) != normalizeFP(pub.Fingerprint()) {
+		return ErrPinMismatch
+	}
+	if !validKind(m.Kind) {
+		return fmt.Errorf("%w: kind %q", ErrInvalidManifest, m.Kind)
+	}
+	if _, ok := protocol.ParseSkillVersion(m.Version); !ok {
+		return fmt.Errorf("%w: version %q", ErrInvalidManifest, m.Version)
+	}
+	if len(m.Artifacts) == 0 || len(m.Artifacts) > 64 {
+		return fmt.Errorf("%w: %d artifacts", ErrInvalidManifest, len(m.Artifacts))
+	}
+	seen := map[string]bool{}
+	for _, a := range m.Artifacts {
+		if !validArtifactName(a.Name) || seen[a.Name] || a.Size <= 0 ||
+			len(a.SHA256) != 64 {
+			return fmt.Errorf("%w: artifact %q", ErrInvalidManifest, a.Name)
+		}
+		if _, err := hex.DecodeString(a.SHA256); err != nil {
+			return fmt.Errorf("%w: artifact %q hash", ErrInvalidManifest, a.Name)
+		}
+		seen[a.Name] = true
+	}
+	if m.ExpiresAt.IsZero() {
+		return fmt.Errorf("%w: no expiry (a manifest must expire)", ErrInvalidManifest)
+	}
+	if len(m.Signature) != ed25519.SignatureSize ||
+		!ed25519.Verify(ed25519.PublicKey(pub.PublicKey), m.canonical(), m.Signature) {
+		return ErrBadSignature
+	}
+	if !now.UTC().Before(m.ExpiresAt) {
+		return ErrExpired
+	}
+	if m.IssuedAt.After(now.UTC().Add(24 * time.Hour)) {
+		return fmt.Errorf("%w: issued in the future", ErrInvalidManifest)
+	}
+	return nil
+}
+
 func normalizeFP(fp string) string {
 	return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(fp))
 }

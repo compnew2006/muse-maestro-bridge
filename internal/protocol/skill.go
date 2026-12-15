@@ -17,7 +17,7 @@ import (
 // Rename transition (owner order 2026-12-14): the project is now
 // WakilMesh, because it works with any assistant that has an
 // execution environment, not only Muse. The current skill series
-// is wakilmesh/1.23.0 (1.11.0 was the rename series; 1.12.0 adds
+// is wakilmesh/1.24.0 (1.11.0 was the rename series; 1.12.0 adds
 // the ADR-0009 allowed_effects contract declaration; 1.13.0 adds
 // the effects monitor proposal/decision/confirmation flow; 1.14.0
 // adds per-effect one-effect-once owner approval and the owner
@@ -36,7 +36,9 @@ import (
 // board, ADR-0016; 1.23.0 adds the release update broadcast —
 // with every release the maestro deploys first, then sends the
 // update task to every present member and escalates to the
-// owner only past the accept deadline, ADR-0017),
+// owner only past the accept deadline, ADR-0017; 1.24.0 gates
+// that broadcast on a published signed manifest — the command
+// fetches and checks it before any update task goes out),
 // but the
 // legacy muse-bridge/ prefix stays
 // parseable and comparable during the transition so members still
@@ -49,7 +51,7 @@ import (
 // The legacy prefix is dropped only after every live member
 // announces the new series.
 const (
-	CurrentSkillVersion      = "wakilmesh/1.23.0"
+	CurrentSkillVersion      = "wakilmesh/1.24.0"
 	MinSensitiveSkillVersion = "wakilmesh/1.10.0"
 	// MinEvidenceDeleteSkillVersion is the first skill whose
 	// client parses evidence.delete/evidence.deleted (ADR-0013).

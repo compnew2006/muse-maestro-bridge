@@ -1,11 +1,17 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"time"
 
 	"wakilmesh/internal/maestro"
 	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/update"
 )
 
 // Release update broadcast CLI (ADR-0017, owner order
@@ -24,6 +30,9 @@ func (c *cliEnv) cmdUpdateBroadcast(args []string) error {
 		"release skill version (must equal this maestro's; deploy the maestro first)")
 	source := fs.String("source", "",
 		"official release source: https URL or repo:<owner>/<repo>@<rev>:<path> (required, no credentials)")
+	updateKey := c.updateKeyFlag(fs)
+	manifestURL := fs.String("manifest-url", "",
+		"published signed manifest https address (required; sign with maestro update-sign and publish at the official source first)")
 	fingerprint := fs.String("update-fingerprint", "",
 		"update-key fingerprint from `maestro update-public` (required, public material)")
 	relayURL := fs.String("relay-url", "",
@@ -37,16 +46,23 @@ func (c *cliEnv) cmdUpdateBroadcast(args []string) error {
 	if relay == "" {
 		relay = *mailboxURL
 	}
+	params := maestro.ReleaseUpdateParams{
+		Version: *version, Source: *source, ManifestURL: *manifestURL,
+		UpdateFingerprint: *fingerprint, RelayURL: relay,
+		RespondWithin: *respondWithin,
+	}
+	if err := params.Validate(); err != nil {
+		return err
+	}
+	if err := checkPublishedManifest(c, *manifestURL, *version, *fingerprint, *updateKey, *respondWithin); err != nil {
+		return err
+	}
 	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	outcomes, err := svc.BroadcastReleaseUpdate(c.ctx, maestro.ReleaseUpdateParams{
-		Version: *version, Source: *source,
-		UpdateFingerprint: *fingerprint, RelayURL: relay,
-		RespondWithin: *respondWithin,
-	})
+	outcomes, err := svc.BroadcastReleaseUpdate(c.ctx, params)
 	for _, outcome := range outcomes {
 		deadline := "-"
 		if outcome.Deadline != nil {
@@ -100,4 +116,121 @@ func (c *cliEnv) cmdUpdateStatus(args []string) error {
 			state, deadline, row.Done, row.Overdue)
 	}
 	return nil
+}
+
+// checkPublishedManifest fetches the signed manifest from its
+// published address before any update task goes out and checks
+// it the way a member will: inputs validated before any fetch,
+// Ed25519 signature against the update key, this version, kind
+// skill, no rollback, exact artifact set, and expiry beyond the
+// accept window. A release published without its manifest
+// (v1.23.0) therefore cannot be broadcast until the manifest is
+// signed and published — members are never asked to install
+// unsigned, and a forged manifest never gets broadcast either.
+func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint, updateKeyPath string, respondWithin time.Duration) error {
+	if version != protocol.CurrentSkillVersion {
+		return fmt.Errorf("maestro: release %s is not what this maestro runs (%s); deploy the maestro binary first, then broadcast", version, protocol.CurrentSkillVersion)
+	}
+	u, err := url.Parse(manifestURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("maestro: --manifest-url must be the published signed manifest https address without credentials, query, or fragment; sign it with maestro update-sign and publish it at the official source before broadcasting")
+	}
+	if !maestro.PublicHost(u.Hostname()) {
+		return fmt.Errorf("maestro: --manifest-url host %q is not reachable by members", u.Hostname())
+	}
+	key, err := loadUpdateKey(updateKeyPath)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(c.ctx, http.MethodGet, manifestURL, nil)
+	if err != nil {
+		return fmt.Errorf("maestro: manifest url: %w", err)
+	}
+	transport := &http.Transport{DialContext: publicDialContext}
+	client := &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("too many redirects")
+			}
+			if req.URL.Scheme != "https" || req.URL.User != nil ||
+				req.URL.RawQuery != "" || req.URL.Fragment != "" ||
+				!maestro.PublicHost(req.URL.Hostname()) {
+				return fmt.Errorf("redirect to %s refused: public https without credentials only", req.URL.Redacted())
+			}
+			return nil
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("maestro: fetch published manifest: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("maestro: published manifest %s answered %s; publish the signed manifest before broadcasting", manifestURL, resp.Status)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil {
+		return fmt.Errorf("maestro: read published manifest: %w", err)
+	}
+	if len(raw) > 1<<20 {
+		return fmt.Errorf("maestro: published manifest exceeds 1MiB")
+	}
+	manifest, err := update.DecodeManifest(raw)
+	if err != nil {
+		return fmt.Errorf("maestro: published manifest does not decode: %w", err)
+	}
+	if manifest.Version != version {
+		return fmt.Errorf("maestro: published manifest is for %s, not %s", manifest.Version, version)
+	}
+	if manifest.Kind != "skill" || manifest.Rollback {
+		return fmt.Errorf("maestro: published manifest kind=%q rollback=%v; a release broadcast carries a forward skill manifest", manifest.Kind, manifest.Rollback)
+	}
+	if err := update.VerifyManifest(key.Public(), fingerprint, manifest, time.Now().UTC()); err != nil {
+		return fmt.Errorf("maestro: published manifest fails verification: %w", err)
+	}
+	if !manifest.ExpiresAt.After(time.Now().UTC().Add(respondWithin)) {
+		return fmt.Errorf("maestro: published manifest expires %s, inside the accept window; sign and publish a fresh one", manifest.ExpiresAt.Format(time.RFC3339))
+	}
+	names := map[string]bool{}
+	for _, artifact := range manifest.Artifacts {
+		names[artifact.Name] = true
+	}
+	if len(names) != 2 || !names["SKILL.md"] || !names["client-linux-amd64"] {
+		return fmt.Errorf("maestro: published manifest must cover exactly SKILL.md and client-linux-amd64")
+	}
+	return nil
+}
+
+// publicDialContext resolves the host and dials only a public
+// address, so a name resolving into private space cannot be
+// fetched even when the literal host looked public.
+func publicDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	var lastErr error
+	for _, ip := range ips {
+		if !maestro.PublicHost(ip.IP.String()) {
+			lastErr = fmt.Errorf("host %q resolves to non-public address %s", host, ip.IP)
+			continue
+		}
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("host %q resolved to no addresses", host)
+	}
+	return nil, lastErr
 }

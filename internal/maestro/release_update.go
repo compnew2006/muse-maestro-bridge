@@ -3,6 +3,7 @@ package maestro
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -24,7 +25,8 @@ import (
 //     maestro itself is not running yet cannot go out.
 //  2. The maestro then sends one update task to every present
 //     member still announcing an older skill, over the bridge,
-//     carrying the official source, the update-key fingerprint
+//     carrying the official source, the published
+//     signed-manifest address, the update-key fingerprint
 //     to verify against, and the relay address the member
 //     already uses. Task ids are deterministic per member and
 //     version, so re-running the broadcast is a safe retry that
@@ -79,6 +81,7 @@ const (
 type ReleaseUpdateParams struct {
 	Version           string
 	Source            string
+	ManifestURL       string
 	UpdateFingerprint string
 	RelayURL          string
 	RespondWithin     time.Duration
@@ -155,17 +158,80 @@ func validReleaseSource(source string) error {
 	}
 	u, err := url.Parse(source)
 	if err != nil || u.Scheme != "https" || u.Host == "" ||
-		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("maestro: --source must be an https URL without credentials, query, or fragment (or a repo: locator)")
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		!PublicHost(u.Hostname()) {
+		return fmt.Errorf("maestro: --source must be a public https URL without credentials, query, or fragment (or a repo: locator)")
 	}
 	return nil
 }
 
+// validManifestURL: the signed manifest must already be
+// published at an https address members can fetch; a broadcast
+// without one sent members to a release they rightly refused
+// to install (v1.23.0, 2026-12-15).
+func validManifestURL(manifest string) error {
+	if len(manifest) > 512 {
+		return fmt.Errorf("maestro: --manifest-url is too long")
+	}
+	u, err := url.Parse(manifest)
+	if err != nil || u.Scheme != "https" || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("maestro: --manifest-url must be the published signed manifest https address without credentials, query, or fragment; sign it with maestro update-sign and publish it at the official source before broadcasting")
+	}
+	if !PublicHost(u.Hostname()) {
+		return fmt.Errorf("maestro: --manifest-url host %q is not reachable by members", u.Hostname())
+	}
+	return nil
+}
+
+// PublicHost reports whether a host literal is a public name or
+// address members could fetch: no localhost names, loopback,
+// private, link-local, multicast, unspecified, or CGNAT space.
+func PublicHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.Contains(host, "%") {
+		return false
+	}
+	// Numeric host forms other than dotted-quad (2130706433,
+	// 127.1, 0177.0.0.1, 0x7f000001) resolve as loopback in
+	// member-side tools even though Go's resolver refuses them.
+	if ip := net.ParseIP(host); ip == nil {
+		numeric := true
+		for _, r := range host {
+			if (r < '0' || r > '9') && r != '.' && r != 'x' &&
+				(r < 'a' || r > 'f') {
+				numeric = false
+				break
+			}
+		}
+		if numeric {
+			return false
+		}
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+			ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+			return false
+		}
+		if ip4 := ip.To4(); ip4 != nil &&
+			(ip4[0] == 0 || (ip4[0] == 100 && ip4[1]&0xc0 == 0x40)) {
+			return false // 0.0.0.0/8 and CGNAT 100.64.0.0/10
+		}
+	}
+	return true
+}
+
+// Validate checks every broadcast input without fetching
+// anything, so callers validate before any network use.
+func (p *ReleaseUpdateParams) Validate() error { return p.validate() }
+
 func validRelayURL(relay string) error {
 	u, err := url.Parse(relay)
 	if err != nil || u.Scheme != "https" || u.Host == "" ||
-		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("maestro: --relay-url must be the team's https relay address without credentials, query, or fragment")
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		!PublicHost(u.Hostname()) {
+		return fmt.Errorf("maestro: --relay-url must be the team's public https relay address without credentials, query, or fragment")
 	}
 	return nil
 }
@@ -200,6 +266,9 @@ func (p *ReleaseUpdateParams) validate() error {
 	if err := validReleaseSource(p.Source); err != nil {
 		return err
 	}
+	if err := validManifestURL(p.ManifestURL); err != nil {
+		return err
+	}
 	if !validUpdateFingerprint(p.UpdateFingerprint) {
 		return fmt.Errorf("maestro: --update-fingerprint must be the update-key fingerprint from `maestro update-public`")
 	}
@@ -225,6 +294,7 @@ func releaseUpdateBrief(p ReleaseUpdateParams, deadline time.Time) task.Assign {
 		ScopeOfWork: fmt.Sprintf(`A new WakilMesh release is out and the maestro is already running it; this task is the team's routine update (owner standing order 2026-12-15).
 
 - Official source: %s
+- Signed update manifest: %s
 - Update-key fingerprint to verify against your pin: %s
 - Team relay to use: %s
 - Please accept by %s; if you are finishing other work first, accept and note your plan in progress.
@@ -232,7 +302,7 @@ func releaseUpdateBrief(p ReleaseUpdateParams, deadline time.Time) task.Assign {
 Steps: fetch only from the official source above; verify the signed update manifest with your pinned update key (client update-verify) and check the signer fingerprint matches the one above before installing anything; install the new client and skill; restart your client if it needs it; announce %s (client config --skill %s if the announcement lags the installed skill); confirm you can reach the relay above — if your client is configured with a different mailbox URL, switch it to the relay above as part of this update and verify your heartbeat arrives.
 
 Stop and note to the maestro instead of installing if the source differs, the fingerprint does not match your pin, the manifest is unsigned or expired, or the update asks for a new permission, role, or secret — those are outside this routine update and go back to the owner. No secret travels in this task or your result.`,
-			p.Source, p.UpdateFingerprint, p.RelayURL,
+			p.Source, p.ManifestURL, p.UpdateFingerprint, p.RelayURL,
 			deadline.Format(time.RFC3339), p.Version, p.Version),
 		Sensitivity: task.SensitivityNormal,
 		ClassificationReason: "routine release update from the official source with signed-manifest verification, " +

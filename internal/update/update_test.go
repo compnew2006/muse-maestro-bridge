@@ -162,3 +162,27 @@ func TestSignedUpdateCrossesRename(t *testing.T) {
 		t.Fatalf("transitional manifest rejected: %v", err)
 	}
 }
+
+// The broadcast gate verifies the published manifest without
+// artifact files; a forged manifest with a copied fingerprint
+// and a junk signature must fail there, not at the member.
+func TestVerifyManifestRejectsForged(t *testing.T) {
+	key, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := signedManifest(t, key, "wakilmesh/1.24.0", false)
+	if err := VerifyManifest(key.Public(), key.Public().Fingerprint(), m, t0); err != nil {
+		t.Fatalf("valid manifest rejected: %v", err)
+	}
+	forged := m
+	forged.Signature = []byte{1}
+	if err := VerifyManifest(key.Public(), key.Public().Fingerprint(), forged, t0); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("forged err=%v want bad signature", err)
+	}
+	empty := m
+	empty.Artifacts = []Artifact{{Name: "SKILL.md", SHA256: "", Size: 0}}
+	if err := VerifyManifest(key.Public(), key.Public().Fingerprint(), empty, t0); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("empty artifact err=%v want invalid manifest", err)
+	}
+}

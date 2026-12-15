@@ -15,6 +15,7 @@ const testUpdateFingerprint = "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-0000-1111-2222-3333
 func releaseParams() ReleaseUpdateParams {
 	return ReleaseUpdateParams{
 		Source:            "https://github.com/compnew2006/wakilmesh/releases/tag/v1.23.0",
+		ManifestURL:       "https://github.com/compnew2006/wakilmesh/releases/download/v1.23.0/wakilmesh-1.23.0-manifest.json",
 		UpdateFingerprint: testUpdateFingerprint,
 		RelayURL:          "https://relay.example.com",
 	}
@@ -66,6 +67,7 @@ func TestBroadcastReleaseUpdateTargetsPresentStaleMembers(t *testing.T) {
 	}
 	for _, want := range []string{
 		"https://github.com/compnew2006/wakilmesh/releases/tag/v1.23.0",
+		"wakilmesh-1.23.0-manifest.json",
 		testUpdateFingerprint,
 		"https://relay.example.com",
 		protocol.CurrentSkillVersion,
@@ -316,5 +318,45 @@ func TestParseReleaseUpdateTaskID(t *testing.T) {
 	}
 	if _, _, ok := parseReleaseUpdateTaskID("task-123"); ok {
 		t.Fatal("foreign task id parsed as update task")
+	}
+}
+
+// A broadcast without a published signed manifest is refused
+// before any task is assigned (v1.23.0 shipped without one and
+// a member rightly declined the unsigned update).
+func TestBroadcastReleaseUpdateRequiresManifestURL(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	params := releaseParams()
+	params.ManifestURL = ""
+	if _, err := f.svc.BroadcastReleaseUpdate(context.Background(), params); err == nil ||
+		!strings.Contains(err.Error(), "--manifest-url") {
+		t.Fatalf("err = %v, want manifest-url refusal", err)
+	}
+}
+
+func TestPublicHostAndManifestURLGuard(t *testing.T) {
+	for _, host := range []string{"localhost", "localhost.", "x.localhost",
+		"127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.1.1",
+		"0.0.0.0", "0.0.0.1", "::", "::1", "100.64.0.1", "224.0.0.1", "",
+		"2130706433", "127.1", "0177.0.0.1", "0x7f000001", "fe80::1%eth0"} {
+		if PublicHost(host) {
+			t.Fatalf("PublicHost(%q) = true, want false", host)
+		}
+	}
+	for _, host := range []string{"github.com", "8.8.8.8", "100.128.0.1"} {
+		if !PublicHost(host) {
+			t.Fatalf("PublicHost(%q) = false, want true", host)
+		}
+	}
+	params := releaseParams()
+	params.ManifestURL = "https://127.0.0.1/manifest.json"
+	if err := params.Validate(); err == nil {
+		t.Fatal("loopback manifest URL validated")
+	}
+	params = releaseParams()
+	params.Source = "http://example.com/release"
+	if err := params.Validate(); err == nil {
+		t.Fatal("bad source validated")
 	}
 }
