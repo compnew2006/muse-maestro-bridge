@@ -58,12 +58,28 @@ project's documented path, proven on the joined account only.
 (Filled in as each phase is observed live, with Cairo times.
 Any phase not observed is stated as not proven, not assumed.)
 
+- Artifact under task, observed live: `instinct781` uploaded
+  `enforcement-proof-2` v1 complete under
+  `enforcement-proof2-instinct781-20261215` (53 bytes, sha256
+  `49137add8b368d38ab90c78d557e64cbc56fe3b8a93879fb3c789039eb219d0b`,
+  chunk received 2026-12-15T02:26:17Z, result
+  `c-4d7f40beca8551b5f179b0bc1567d67e`); task closed accepted
+  by owner-exception close 04:28 Cairo (executor is the only
+  reviewer, 0 eligible). An earlier upload
+  (`enforcement-proof` v1–v6, same bytes) omitted `--task`, so
+  its versions carry no task binding and cannot prove expiry;
+  several allocation-notice retries allocated conflict
+  versions before one chunk completed (v4) — recorded as-is.
 - Participant-access expiry refusal: **pending, not yet
-  observed** at this writing — the proof task is assigned and
-  awaiting member execution; this section is updated only when
-  the refusal is seen live.
+  observed**. Trial policy `participant_access=0d` was set
+  (audited) 04:28 Cairo and the member was asked to
+  `file-request` the artifact; no request or refusal was
+  observed by 04:38 Cairo, and the policy was restored to
+  `participant_access=30d` (audited). The member stated in its
+  result that phase 3 needs the owner's own instruction in
+  his chat with it, not maestro-authored mesh content alone.
 - Signed deletion order + acknowledgement: **pending, not yet
-  observed** at this writing, for the same reason.
+  observed**, for the same reason. No purge was run.
 - Relay copy state checked read-only on Contabo
   2026-12-15 03:38 Cairo: relay service `active`; 2,990
   messages, all acked, oldest ack 2026-12-12T18:29Z, zero acked

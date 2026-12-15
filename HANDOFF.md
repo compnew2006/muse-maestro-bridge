@@ -20,6 +20,32 @@
   account was touched — the Arkan apps and their databases are
   out of scope and remain. The relay on Contabo is the only
   transport; there is no Cloudflare fallback anymore.
+- **Live enforcement proof + two-reviewer trial preparation
+  (2026-12-15 03:36 Cairo owner order):** `docs/enforcement-proof.md`
+  records the live proof scenario (participant-access expiry
+  refusal, signed deletion order + ack, relay acked-copy
+  deletion) with honest pending states, and
+  `docs/two-reviewer-trial.md` now carries the ready-to-run
+  live two-reviewer scenario on the Contabo relay with success
+  criteria including a real maestro+relay interruption. Relay
+  baseline checked read-only 03:38 Cairo: 2,990 messages, all
+  acked, oldest ack 2026-12-12T18:29Z, zero acked rows older
+  than 7 days — acked-copy deletion first comes due
+  2026-12-19/20 and must be re-checked after 2026-12-20.
+  Phase 1/2 executed live by `instinct781`: artifact
+  `enforcement-proof-2` v1 complete under
+  `enforcement-proof2-instinct781-20261215` (53 bytes, sha256
+  `49137add…9d0b`), task closed accepted by owner-exception
+  04:28 Cairo (executor is the only reviewer). Phase 3
+  (participant-access expiry refusal + signed deletion order)
+  is **pending the owner's direct instruction to instinct781
+  in his own chat** — the member stated it will not run a
+  purge or access cut on maestro-authored mesh content alone;
+  trial policy `participant_access=0d` was set 04:28 and
+  restored to 30d at 04:38 Cairo with no refusal observed.
+  Live two-reviewer cycle still **not proven** (one real
+  reviewer); no invite to the evaluating account; no claim of
+  official Instinct support.
 
 - **Cloudflare mailbox stopped by owner order (2026-12-15 03:44
   Cairo, to protect the daily quota):** the Contabo relay
