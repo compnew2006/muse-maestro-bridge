@@ -26,7 +26,8 @@ The rollout order for every release is fixed:
    exact artifact set before any task goes out; a release
    published without its signed manifest cannot be broadcast. Every
    **present** member still announcing an older skill receives one
-   update task carrying the official source, the update-key
+   update task carrying the official source, the published
+   signed-manifest address, the update-key
    fingerprint to verify the signed manifest against, and the
    team's relay address (unchanged). Members already current are
    reported `already_current`; members not present are reported

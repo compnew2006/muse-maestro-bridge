@@ -338,7 +338,8 @@ func TestBroadcastReleaseUpdateRequiresManifestURL(t *testing.T) {
 func TestPublicHostAndManifestURLGuard(t *testing.T) {
 	for _, host := range []string{"localhost", "localhost.", "x.localhost",
 		"127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.1.1",
-		"0.0.0.0", "::", "::1", "100.64.0.1", "224.0.0.1", ""} {
+		"0.0.0.0", "0.0.0.1", "::", "::1", "100.64.0.1", "224.0.0.1", "",
+		"2130706433", "127.1", "0177.0.0.1", "0x7f000001", "fe80::1%eth0"} {
 		if PublicHost(host) {
 			t.Fatalf("PublicHost(%q) = true, want false", host)
 		}

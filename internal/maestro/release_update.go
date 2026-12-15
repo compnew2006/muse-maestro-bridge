@@ -25,7 +25,8 @@ import (
 //     maestro itself is not running yet cannot go out.
 //  2. The maestro then sends one update task to every present
 //     member still announcing an older skill, over the bridge,
-//     carrying the official source, the update-key fingerprint
+//     carrying the official source, the published
+   signed-manifest address, the update-key fingerprint
 //     to verify against, and the relay address the member
 //     already uses. Task ids are deterministic per member and
 //     version, so re-running the broadcast is a safe retry that
@@ -157,8 +158,9 @@ func validReleaseSource(source string) error {
 	}
 	u, err := url.Parse(source)
 	if err != nil || u.Scheme != "https" || u.Host == "" ||
-		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("maestro: --source must be an https URL without credentials, query, or fragment (or a repo: locator)")
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		!PublicHost(u.Hostname()) {
+		return fmt.Errorf("maestro: --source must be a public https URL without credentials, query, or fragment (or a repo: locator)")
 	}
 	return nil
 }
@@ -187,16 +189,34 @@ func validManifestURL(manifest string) error {
 // private, link-local, multicast, unspecified, or CGNAT space.
 func PublicHost(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.Contains(host, "%") {
 		return false
+	}
+	// Numeric host forms other than dotted-quad (2130706433,
+	// 127.1, 0177.0.0.1, 0x7f000001) resolve as loopback in
+	// member-side tools even though Go's resolver refuses them.
+	if ip := net.ParseIP(host); ip == nil {
+		numeric := true
+		for _, r := range host {
+			if (r < '0' || r > '9') && r != '.' && r != 'x' &&
+				(r < 'a' || r > 'f') {
+				numeric = false
+				break
+			}
+		}
+		if numeric {
+			return false
+		}
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 			ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
 			return false
 		}
-		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1]&0xc0 == 0x40 {
-			return false // CGNAT 100.64.0.0/10
+		if ip4 := ip.To4(); ip4 != nil &&
+			(ip4[0] == 0 || (ip4[0] == 100 && ip4[1]&0xc0 == 0x40)) {
+			return false // 0.0.0.0/8 and CGNAT 100.64.0.0/10
 		}
 	}
 	return true
@@ -209,8 +229,9 @@ func (p *ReleaseUpdateParams) Validate() error { return p.validate() }
 func validRelayURL(relay string) error {
 	u, err := url.Parse(relay)
 	if err != nil || u.Scheme != "https" || u.Host == "" ||
-		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("maestro: --relay-url must be the team's https relay address without credentials, query, or fragment")
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		!PublicHost(u.Hostname()) {
+		return fmt.Errorf("maestro: --relay-url must be the team's public https relay address without credentials, query, or fragment")
 	}
 	return nil
 }
