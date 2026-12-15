@@ -149,8 +149,8 @@ func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint, update
 	}
 	transport := newManifestTransport(http.ProxyFromEnvironment)
 	client := &http.Client{
-		Timeout:   30 * time.Second,
-		Transport: transport,
+		Timeout:       30 * time.Second,
+		Transport:     transport,
 		CheckRedirect: checkManifestRedirect,
 	}
 	resp, err := client.Do(req)

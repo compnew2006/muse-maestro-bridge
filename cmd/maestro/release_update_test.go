@@ -74,9 +74,9 @@ func TestManifestTransportChoosesPerRequest(t *testing.T) {
 func TestCheckManifestRedirect(t *testing.T) {
 	for raw, wantErr := range map[string]bool{
 		"https://release-assets.githubusercontent.com/asset?sig=abc": false,
-		"https://127.0.0.1/manifest.json":                             true,
-		"https://user:pass@example.com/manifest.json":                 true,
-		"http://example.com/manifest.json":                            true,
+		"https://127.0.0.1/manifest.json":                            true,
+		"https://user:pass@example.com/manifest.json":                true,
+		"http://example.com/manifest.json":                           true,
 	} {
 		req, err := http.NewRequest(http.MethodGet, raw, nil)
 		if err != nil {
