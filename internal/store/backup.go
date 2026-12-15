@@ -138,7 +138,7 @@ func (s *Store) Backup(destPath string, now time.Time) (BackupManifest, error) {
 	}
 	// Fsync the snapshot itself, checked: a backup that only
 	// reached the page cache is not a backup. (The directory sync
-	// below stays best-effort; some filesystems refuse it.)
+	// below stays best-effort; some filesystems decline it.)
 	bf, err := os.OpenFile(destPath, os.O_RDWR, 0)
 	if err != nil {
 		return cleanup(err)
@@ -223,7 +223,7 @@ func RestoreBackup(backupPath, destDir string) (BackupManifest, error) {
 	}
 	destPath := filepath.Join(destDir, "maestro.db")
 	if _, err := os.Stat(destPath); err == nil {
-		return BackupManifest{}, fmt.Errorf("store: %s already exists; restore refuses to overwrite", destPath)
+		return BackupManifest{}, fmt.Errorf("store: %s already exists; restore keeps the existing file instead of overwriting", destPath)
 	}
 	src, err := os.Open(backupPath)
 	if err != nil {
@@ -387,7 +387,7 @@ func applyRetentionTx(tx *sql.Tx, policy RetentionPolicy, actor string, now time
 			// warning, owner purge, deletion orders). Operational
 			// retention must not delete it — not for terminal
 			// tasks, not the accepted result, not any of it — or
-			// it would bypass the warning and the orders. Only
+			// it would go around the warning and the orders. Only
 			// acked mail with no task is operational.
 			result.QueueDeleted, err = deleteCount(
 				`DELETE FROM queue WHERE acked_at IS NOT NULL AND acked_at < ?

@@ -63,7 +63,7 @@ func (f *fakeMailbox) setFail(all, send, ack bool) {
 }
 
 // insert plants a message as if the relay held it (e.g. maestro
-// forwarded mail, or foreign mail bypassing the maestro).
+// forwarded mail, or foreign mail outside the maestro route).
 func (f *fakeMailbox) insert(id, sender, recipient, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -433,7 +433,7 @@ func TestInitPinsMaestroAndRejectsMismatch(t *testing.T) {
 func TestJoinAnnounceHeartbeat(t *testing.T) {
 	f := newFixture(t, nil)
 	ctx := context.Background()
-	// Announce/heartbeat/send before join refuse visibly.
+	// Announce/heartbeat/send before join answer with a clear note.
 	if err := f.client.Announce(ctx); !errors.Is(err, client.ErrNotJoined) {
 		t.Fatalf("announce before join: %v", err)
 	}
@@ -612,8 +612,8 @@ func TestForeignUnknownAndPoisonRejectedVisibly(t *testing.T) {
 	ctx := context.Background()
 	reviewer := mustIdentity(t, "reviewer-a", protocol.RoleReviewer)
 
-	// 1. Foreign mail bypassing the maestro (transport sender is not
-	// the maestro) is rejected and acked away, with an escalation.
+	// 1. Foreign mail outside the maestro route (transport sender is not
+	// the maestro) is rejected and acked away, with a note to the maestro.
 	foreign, err := protocol.NewEnvelope(protocol.EnvelopeParams{
 		ID: "foreign-1", IdempotencyKey: "foreign-1", From: "reviewer-a", To: "worker-a",
 		Type: protocol.MessageTaskAssign, TaskID: "task-x", Scope: protocol.ScopePairwise,
@@ -685,7 +685,7 @@ func TestForeignUnknownAndPoisonRejectedVisibly(t *testing.T) {
 			t.Fatalf("rejected %s: %+v ok=%v, want reason %s", id, item, ok, reason)
 		}
 	}
-	// Escalations reached the maestro, sealed, naming the reason.
+	// Maestro notes reached the maestro, sealed, naming the reason.
 	escalations := 0
 	for _, env := range f.mailbox.envelopesFor(t, "maestro") {
 		if env.Type != protocol.MessageEscalate {
@@ -697,11 +697,11 @@ func TestForeignUnknownAndPoisonRejectedVisibly(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !strings.Contains(string(plain), "inbound_rejected") {
-			t.Fatalf("escalation payload: %s", plain)
+			t.Fatalf("note to the maestro payload: %s", plain)
 		}
 	}
 	if escalations == 0 {
-		t.Fatal("no visible escalation for rejected mail")
+		t.Fatal("no visible note to the maestro for rejected mail")
 	}
 	// Heartbeat acks terminal rejections but not the unknown peer.
 	if err := f.client.Heartbeat(ctx); err != nil {
@@ -752,9 +752,9 @@ func TestLoadCapRefusesVisibly(t *testing.T) {
 	}
 	refused, ok := f.queueByID("m-2")
 	if !ok || refused.State != client.StateRefused || refused.Reason != "load_cap" {
-		t.Fatalf("refused record: %+v ok=%v", refused, ok)
+		t.Fatalf("declined record: %+v ok=%v", refused, ok)
 	}
-	// Refusal is visible to the maestro as a sealed escalation.
+	// Decline is visible to the maestro as a sealed note to the maestro.
 	found := false
 	for _, env := range f.mailbox.envelopesFor(t, "maestro") {
 		if env.Type != protocol.MessageEscalate {
@@ -769,7 +769,7 @@ func TestLoadCapRefusesVisibly(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("no load_cap escalation reached the maestro")
+		t.Fatal("no load_cap note to the maestro reached the maestro")
 	}
 	// Replies are not new work: accepted even at cap.
 	f.deliverFromMaestro("m-3", protocol.MessageEscalate, "", []byte(`{"kind":"notice","detail":"done earlier"}`))
@@ -830,9 +830,9 @@ func TestQuietHoursRefusesWorkButOverrideWakes(t *testing.T) {
 	}
 	item, _ := f.queueByID("m-1")
 	if item.State != client.StateRefused || item.Reason != "quiet_hours" {
-		t.Fatalf("quiet refusal: %+v", item)
+		t.Fatalf("quiet decline: %+v", item)
 	}
-	// Owner override is never refused and wakes immediately.
+	// Owner override is always accepted and wakes immediately.
 	f.deliverFromMaestro("ov-1", protocol.MessageOwnerOverride, "task-1", []byte(`{"action":"pause","detail":"owner said stop"}`))
 	res, err = f.client.PollOnce(ctx)
 	if err != nil || res.Accepted != 1 {
@@ -925,7 +925,7 @@ func TestSendSealedQueuedAndFlushRetry(t *testing.T) {
 	}); !errors.Is(err, protocol.ErrIdempotencyConflict) {
 		t.Fatalf("conflicting send: %v", err)
 	}
-	// Unknown peer / announce via send / oversize refuse visibly.
+	// Unknown peer / announce via send / oversize answer with a clear note.
 	if _, err := f.client.Send(ctx, client.SendParams{
 		To: "reviewer-a", Type: protocol.MessageTaskResult, TaskID: "task-1",
 		Scope: protocol.ScopePairwise, Payload: []byte(`{"outcome":"x","evidence":"e","open_risks":[],"plan_revision":1}`),
@@ -1068,7 +1068,7 @@ func TestClaimConcurrencyTimeoutAndConcurrentCap(t *testing.T) {
 	if claim == nil || claim.EnvelopeID != "m-2" {
 		t.Fatalf("second message after done: %+v", claim)
 	}
-	// Owner override bypasses the concurrent cap.
+	// Owner override sits outside the concurrent cap.
 	f.deliverFromMaestro("ov-1", protocol.MessageOwnerOverride, "task-1", []byte(`{"action":"pause","detail":"owner said stop"}`))
 	if _, err := f.client.PollOnce(ctx); err != nil {
 		t.Fatal(err)

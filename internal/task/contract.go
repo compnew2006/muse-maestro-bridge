@@ -163,7 +163,7 @@ func (c ErrorCode) IsEffectCode() bool {
 
 // IsGateCode reports whether c is a verification-gate return code
 // (maestro → member). Gate codes are the maestro's judgment, so a
-// member may not claim one as its own result error or escalation.
+// member may not claim one as its own result error or note to the maestro.
 func (c ErrorCode) IsGateCode() bool {
 	switch c {
 	case ErrCodeMissingEvidence, ErrCodeInvalidEvidence,
@@ -222,7 +222,7 @@ func (c ErrorCode) IsFindingCode() bool {
 }
 
 // IsEscalateCode reports whether c may ride an owner-gate
-// escalate payload: the member is reporting why it cannot
+// note to the maestro payload: the member is reporting why it cannot
 // proceed, so result-error and blocker codes fit; gate, decline,
 // and finding codes are other actors' judgments and do not.
 func (c ErrorCode) IsEscalateCode() bool {

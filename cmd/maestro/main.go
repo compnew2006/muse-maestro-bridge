@@ -72,7 +72,7 @@ const usage = `usage: maestro <command> [flags]
   task-resolve  settle a never-auto-retry unknown outcome
   task-cancel   cancel a task (reason recorded)
   review-open   open/top-up review for a pending result (quorum by sensitivity)
-  review-decide maestro tie-break, or owner decision on repair-cap escalation
+  review-decide maestro tie-break, or owner decision on repair-cap note to the maestro
   review-owner-close  owner exception close of a structurally unreviewable
                 pending result (accept|reject + recorded reason; refused
                 when a reviewer quorum is structurally available)
@@ -89,7 +89,7 @@ const usage = `usage: maestro <command> [flags]
   effects-unfreeze  owner unfreeze of sensitive effects (same flags)
   effects-freezes   list effect freezes currently in force
   task-dispatch dispatch available-queue tasks to available members
-  task-check-stuck  escalate stuck tasks to the maestro
+  task-check-stuck  raise stuck tasks with the maestro
   traces        show collaboration traces (memory/handoff/review, metadata only)
   memory-stats  RoMem-lite reuse report (answers cited vs ignored)
   alerts        show open alerts        ack-alert  acknowledge one
@@ -293,7 +293,7 @@ func (c *cliEnv) cmdInit(args []string) error {
 		return fmt.Errorf("invalid maestro name %q: want 1..64 bytes of [a-z0-9-], starting with a letter or digit (member names double as mailbox names)", *name)
 	}
 	if _, err := os.Stat(*identityPath); err == nil {
-		return fmt.Errorf("identity file %s already exists; refusing to overwrite", *identityPath)
+		return fmt.Errorf("identity file %s already exists; keeping the existing file instead of overwriting", *identityPath)
 	}
 	identity, err := protocol.GenerateIdentity(*name, protocol.RoleMaestro)
 	if err != nil {
@@ -442,7 +442,7 @@ func (c *cliEnv) cmdConfirm(args []string) error {
 // cmdInstantExpect records the fingerprint from the member's own
 // reply in the owner's chat on its live instant invite. The join
 // announcement matching it auto-confirms in the join transaction;
-// a mismatch refuses the join visibly (ADR-0015).
+// a mismatch does not accept the join visibly (ADR-0015).
 func (c *cliEnv) cmdInstantExpect(args []string) error {
 	fs := c.flags("instant-expect")
 	dbPath := c.dbFlag(fs)
@@ -673,7 +673,7 @@ func (c *cliEnv) cmdAnchor(args []string) error {
 		return err
 	}
 	fmt.Fprintln(c.stdout, string(raw))
-	fmt.Fprintln(c.stderr, "copy this anchor outside the maestro (owner chat); it makes audit tampering detectable")
+	fmt.Fprintln(c.stderr, "copy this anchor outside the maestro (owner chat); it makes audit later changes visible")
 	return nil
 }
 

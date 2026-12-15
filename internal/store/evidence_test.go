@@ -96,7 +96,7 @@ func TestEvidencePurgeOwnerApprovedKeepsHashesAndMetadata(t *testing.T) {
 	before, _, _ := st.GetTask("task-1")
 	contractBefore, _ := EffectiveContract(before)
 
-	// No approval, no purge: executing an unknown approval refuses.
+	// No approval, no purge: executing an unknown approval does not accept.
 	if _, err := st.ExecuteEvidencePurge("appr-nope", "maestro", t0); err == nil {
 		t.Fatal("purge executed without owner approval")
 	}
@@ -131,7 +131,7 @@ func TestEvidencePurgeOwnerApprovedKeepsHashesAndMetadata(t *testing.T) {
 	if err != nil || len(queue) != 1 || queue[0].Envelope.ID != "env-note1" {
 		t.Fatalf("queue after purge = %+v err=%v", queue, err)
 	}
-	// Artifact bytes gone, hash/size/record remain, fetch refuses
+	// Artifact bytes gone, hash/size/record remain, fetch does not accept
 	// visibly as purged.
 	version, _, err := st.ArtifactVersionContent("art-1", 1)
 	if !errors.Is(err, ErrArtifactContentPurged) {
@@ -284,7 +284,7 @@ func TestCanAccessArtifactParticipantsOnly(t *testing.T) {
 
 // Review repair (PR #40): purge also tombstones the project-step
 // brief copy and deletes incomplete-upload chunk bytes, the
-// approval binds the exact scope (a change refuses unspent), and
+// approval binds the exact scope (a change does not accept unspent), and
 // canonical content is warned about in the approval detail.
 func TestEvidencePurgeProjectBriefChunksAndScopeBinding(t *testing.T) {
 	st, _ := openTemp(t)
@@ -327,7 +327,7 @@ func TestEvidencePurgeProjectBriefChunksAndScopeBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Scope changes after approval (pending notice acked):
-	// execution refuses unspent.
+	// execution does not accept unspent.
 	if _, err := st.AckQueue("worker-a", []string{"env-note1"}, t0); err != nil {
 		t.Fatal(err)
 	}

@@ -262,7 +262,7 @@ func TestToolSchemasListExactlySevenTools(t *testing.T) {
 				t.Errorf("%s: %q not required in schema %s", tool.Name, field, schema)
 			}
 		}
-		// No impersonation and no forged owner approval: the caller
+		// No identity mismatch and no forged owner approval: the caller
 		// identity is the host identity, never a tool argument.
 		for _, banned := range []string{"from", "owner_approval", "actor", "token", "secret"} {
 			if _, present := parsed.Properties[banned]; present {
@@ -388,7 +388,7 @@ func TestMaestroSendTaskAndAskMemoryProduceNativeEnvelopes(t *testing.T) {
 			"result_ref": "r1", "round": 1}
 		res := callTool(t, session, name, args)
 		if !res.IsError {
-			t.Fatalf("maestro %s must be refused, got %+v", name, res.StructuredContent)
+			t.Fatalf("maestro %s must not be accepted, got %+v", name, res.StructuredContent)
 		}
 	}
 }
@@ -430,7 +430,7 @@ func TestMemberToolsProduceNativeEnvelopes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// ask_memory to a pinned peer works; to an unknown peer refuses.
+	// ask_memory to a pinned peer works; to an unknown peer does not accept.
 	out = structured(t, callTool(t, session, "ask_memory", map[string]any{
 		"to": "maestro", "question": "q?", "why_needed": "w", "idempotency_key": "ask-m1",
 	}))
@@ -500,7 +500,7 @@ func TestReviewerVerdictProducesNativeEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Repair without findings is refused before anything queues.
+	// Repair without findings is not accepted before anything queues.
 	res := callTool(t, session, "review_verdict", map[string]any{
 		"task_id": "task-1", "verdict": "repair", "reason": "r",
 		"findings": []string{}, "result_ref": "result-1", "round": 1,
@@ -591,7 +591,7 @@ func TestHTTPAuthRejection(t *testing.T) {
 	}
 }
 
-// ADR-0009: an explicit empty allowed_effects list is refused,
+// ADR-0009: an explicit empty allowed_effects list is not accepted,
 // not silently widened to the default.
 func TestSendTaskExplicitEmptyAllowedEffectsRefused(t *testing.T) {
 	f := newMaestroFixture(t)

@@ -135,7 +135,7 @@ func (c *cliEnv) cmdUpdateKeygen(args []string) error {
 		return fmt.Errorf("--update-key or MAESTRO_UPDATE_KEY is required")
 	}
 	if _, err := os.Stat(*keyPath); err == nil {
-		return fmt.Errorf("update key file %s already exists; refusing to overwrite (rotation needs a fresh owner install prompt)", *keyPath)
+		return fmt.Errorf("update key file %s already exists; keeping the existing file instead of overwriting (rotation needs a fresh owner install prompt)", *keyPath)
 	}
 	key, err := update.GenerateKey()
 	if err != nil {

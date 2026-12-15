@@ -76,7 +76,7 @@ func TestInitInviteMembersAnchorAuditVerify(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("identity file permissions: %v %v", info, err)
 	}
-	// Init refuses to overwrite an existing identity.
+	// Init keeps the existing file instead of overwriting an existing identity.
 	if code := c.run("init", "--db", c.db, "--identity", c.ident); code == 0 {
 		t.Fatal("second init overwrote identity")
 	}
@@ -175,7 +175,7 @@ func TestRoleRevokeQueueAlertsRetention(t *testing.T) {
 	if !strings.Contains(out, "duplicate") || !strings.Contains(out, "no second copy") {
 		t.Fatalf("resend output: %s", out)
 	}
-	// Same key with different content is refused.
+	// Same key with different content is not accepted.
 	if code := c.run("send", "--db", c.db, "--identity", c.ident,
 		"--to", "worker-a", "--type", "escalate", "--task", "task-1",
 		"--payload", `{"kind":"notice","detail":"y"}`, "--idempotency-key", "cli-task-1"); code == 0 {

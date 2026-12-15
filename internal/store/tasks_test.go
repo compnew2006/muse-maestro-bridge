@@ -29,14 +29,14 @@ func TestTaskLifecycleNamedAcceptProgressResultAccepted(t *testing.T) {
 	if created.State != TaskAssigned || created.Attempt != 1 || created.Assignee != "worker-a" {
 		t.Fatalf("created = %+v", created)
 	}
-	// Progress/result before accept are refused, recorded, no transition.
+	// Progress/result before accept are not accepted, recorded, no transition.
 	out, err := st.RecordProgress("task-1", "worker-a", "env-p0", t0.Add(time.Minute))
-	if err != nil || out.Recorded || out.Refusal == "" {
+	if err != nil || out.Recorded || out.Decline == "" {
 		t.Fatalf("early progress = %+v err=%v", out, err)
 	}
-	// Accept from a non-assignee is refused.
+	// Accept from a non-assignee is not accepted.
 	acc, err := st.RecordAccept("task-1", "reviewer-a", true, "", "env-a0", t0.Add(time.Minute))
-	if err != nil || acc.Accepted || acc.Refusal != "not_assignee" {
+	if err != nil || acc.Accepted || acc.Decline != "not_assignee" {
 		t.Fatalf("foreign accept = %+v err=%v", acc, err)
 	}
 	acc, err = st.RecordAccept("task-1", "worker-a", true, "", "env-a1", t0.Add(2*time.Minute))
@@ -59,7 +59,7 @@ func TestTaskLifecycleNamedAcceptProgressResultAccepted(t *testing.T) {
 	// Review acceptance (Task 8): no direct acceptance path — only
 	// a completed review round wins a result.
 	if _, err := st.RecordAcceptedResult("task-1", "env-r1", "maestro", t0.Add(22*time.Minute)); err == nil {
-		t.Fatal("direct acceptance bypassed the review quorum")
+		t.Fatal("direct acceptance went around the review quorum")
 	}
 	if _, err := st.OpenReview("task-1", []string{"reviewer-a"}, "maestro", t0.Add(22*time.Minute)); err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestTaskLifecycleNamedAcceptProgressResultAccepted(t *testing.T) {
 	if done.State != TaskAccepted || done.AcceptedResultEnvelopeID != "env-r1" {
 		t.Fatalf("accepted = %+v", done)
 	}
-	// Idempotent re-record of the same winner; a different winner refused.
+	// Idempotent re-record of the same winner; a different winner not accepted.
 	if _, err := st.RecordAcceptedResult("task-1", "env-r1", "maestro", t0.Add(24*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -105,9 +105,9 @@ func TestTaskOneRunningPerMemberAndDecline(t *testing.T) {
 	if _, err := st.RecordAccept("task-1", "worker-a", true, "", "env-a1", t0); err != nil {
 		t.Fatal(err)
 	}
-	// Second accept while one is running: refused visibly, task stays assigned.
+	// Second accept while one is running: answered with a clear note, task stays assigned.
 	acc, err := st.RecordAccept("task-2", "worker-a", true, "", "env-a2", t0.Add(time.Minute))
-	if err != nil || acc.Accepted || acc.Refusal != "member_busy" || acc.Task.State != TaskAssigned {
+	if err != nil || acc.Accepted || acc.Decline != "member_busy" || acc.Task.State != TaskAssigned {
 		t.Fatalf("busy accept = %+v err=%v", acc, err)
 	}
 	// Declining frees the assignment back to the maestro.
@@ -168,14 +168,14 @@ func TestTaskAvailableQueueCandidatesAndExclusions(t *testing.T) {
 	}
 }
 
-func TestTaskStuckDefinitionAndEscalationBeforeReassign(t *testing.T) {
+func TestTaskStuckDefinitionAndEscalateBeforeReassign(t *testing.T) {
 	st, _ := openTemp(t)
 	seedTeam(t, st)
 	createNamed(t, st, "task-1", "worker-a", task.SideEffectRepeatable)
 	if _, err := st.RecordAccept("task-1", "worker-a", true, "", "env-a1", t0); err != nil {
 		t.Fatal(err)
 	}
-	// Running tasks cannot be reassigned before stuck escalation.
+	// Running tasks cannot be reassigned before stuck note to the maestro.
 	if _, err := st.ReassignTask("task-1", "reviewer-a", "maestro", "impatient", t0.Add(time.Minute)); !errors.Is(err, ErrTaskTransition) {
 		t.Fatalf("reassign running err = %v", err)
 	}
@@ -215,7 +215,7 @@ func TestTaskStuckDefinitionAndEscalationBeforeReassign(t *testing.T) {
 	}
 	// Now reassignment is allowed; the old assignee's late result is
 	// logged and does not substitute.
-	if _, err := st.ReassignTask("task-1", "reviewer-a", "maestro", "stuck, escalated", t0.Add(121*time.Minute)); err != nil {
+	if _, err := st.ReassignTask("task-1", "reviewer-a", "maestro", "stuck, noted to the maestro", t0.Add(121*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	late, err := st.RecordResult("task-1", "worker-a", "env-late", t0.Add(122*time.Minute))
@@ -378,10 +378,10 @@ func TestTaskStuckFromRunningOccupiesMember(t *testing.T) {
 	if err != nil || !changed || stuck.State != TaskStuck || stuck.StuckFrom != TaskRunning {
 		t.Fatalf("stuck = %+v changed=%v err=%v", stuck, changed, err)
 	}
-	// Accepting a second task is refused: the stuck task occupies.
+	// Accepting a second task is not accepted: the stuck task occupies.
 	createNamed(t, st, "task-2", "worker-a", task.SideEffectRepeatable)
 	acc, err := st.RecordAccept("task-2", "worker-a", true, "", "env-a2", t0.Add(time.Hour))
-	if err != nil || acc.Accepted || acc.Refusal != "member_busy" || acc.Task.State != TaskAssigned {
+	if err != nil || acc.Accepted || acc.Decline != "member_busy" || acc.Task.State != TaskAssigned {
 		t.Fatalf("accept while stuck-from-running = %+v err=%v", acc, err)
 	}
 	// Available-queue dispatch must skip the occupied member too.
@@ -437,7 +437,7 @@ func TestTaskRevivalAndResumeGuardedWhenMemberOccupied(t *testing.T) {
 		t.Fatal(err)
 	}
 	prog, err := st.RecordProgress("task-1", "worker-a", "env-p1", t0.Add(2*time.Hour))
-	if err != nil || prog.Recorded || prog.Refusal != "member_busy" {
+	if err != nil || prog.Recorded || prog.Decline != "member_busy" {
 		t.Fatalf("revival progress while occupied = %+v err=%v", prog, err)
 	}
 	if got, _, err := st.GetTask("task-1"); err != nil || got.State != TaskStuck {
@@ -474,7 +474,7 @@ func TestTaskOutcomeUnknownOccupiesMember(t *testing.T) {
 	}
 	createNamed(t, st, "task-2", "worker-a", task.SideEffectRepeatable)
 	acc, err := st.RecordAccept("task-2", "worker-a", true, "", "env-a2", t0.Add(time.Hour))
-	if err != nil || acc.Accepted || acc.Refusal != "member_busy" || acc.Task.State != TaskAssigned {
+	if err != nil || acc.Accepted || acc.Decline != "member_busy" || acc.Task.State != TaskAssigned {
 		t.Fatalf("accept while outcome_unknown = %+v err=%v", acc, err)
 	}
 	queued, err := st.CreateTask(CreateTaskParams{
@@ -542,7 +542,7 @@ func TestTaskResultBeforeAcceptImplicitAccept(t *testing.T) {
 }
 
 // Implicit accept does not waive one-occupying-task: a member
-// already running other work gets a recorded member_busy refusal.
+// already running other work gets a recorded member_busy decline.
 func TestTaskImplicitAcceptMemberBusyRefused(t *testing.T) {
 	st, _ := openTemp(t)
 	seedTeam(t, st)
@@ -552,7 +552,7 @@ func TestTaskImplicitAcceptMemberBusyRefused(t *testing.T) {
 	}
 	createNamed(t, st, "task-2", "worker-a", task.SideEffectRepeatable)
 	res, err := st.RecordResult("task-2", "worker-a", "env-r0", t0.Add(2*time.Minute))
-	if err != nil || res.Disposition != ResultRejected || res.Refusal != "member_busy" ||
+	if err != nil || res.Disposition != ResultRejected || res.Decline != "member_busy" ||
 		res.Task.State != TaskAssigned {
 		t.Fatalf("busy implicit = %+v err=%v", res, err)
 	}

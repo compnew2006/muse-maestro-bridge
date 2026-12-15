@@ -1,7 +1,7 @@
 // Package task is the task-lifecycle payload contract (Tasks 7-9):
 // the strict shapes for task.assign / task.accept / task.progress /
 // task.result, review.request / review.verdict, the relayed
-// owner.override and the owner-gate escalate shapes, the sensitivity
+// owner.override and the owner-gate note to the maestro shapes, the sensitivity
 // classification (reason + approved-list actions, Task 9) and
 // side-effect classes the maestro records at assignment, and the
 // assignment modes (named member by default, or the available queue).
@@ -11,7 +11,7 @@
 // sealing and the recipient after opening — exactly like the
 // RoMem-lite memory shapes. The maestro is the lifecycle record:
 // assign flows maestro → member, accept/progress/result flow
-// member → maestro, and the maestro service refuses the reverse
+// member → maestro, and the maestro service does not accept the reverse
 // directions so no transition happens off-record.
 package task
 
@@ -29,7 +29,7 @@ import (
 
 // ErrInvalidPayload marks a task payload that fails its strict
 // shape or travels in a direction the lifecycle does not allow:
-// refused visibly at whichever end can read it, audited as a
+// answered with a clear note at whichever end can read it, audited as a
 // rejection, never queued as work and never a state transition.
 var ErrInvalidPayload = errors.New("task: invalid payload")
 
@@ -90,7 +90,7 @@ func (s Sensitivity) RequiredReviewers() int {
 }
 
 // SideEffectClass decides what a disappearance mid-task means.
-// Repeatable work may be reassigned after stuck escalation;
+// Repeatable work may be reassigned after stuck note to the maestro;
 // idempotent-keyed work may too, its key preventing double
 // execution; never-auto-retry work (external send, payment,
 // deletion) blocks reassignment until the maestro/owner resolves
@@ -136,7 +136,7 @@ func (m AssignmentMode) Valid() bool {
 // the envelope is only sent to the member once sensitive work is
 // approved. PlanRevision binds lifecycle replies to the current
 // plan: after a narrowing resume the revision moves and replies
-// answering the old plan are refused as stale.
+// answering the old plan are not accepted as stale.
 type Assign struct {
 	Title                string             `json:"title"`
 	Goal                 string             `json:"goal"`
@@ -426,7 +426,7 @@ func ParseProgress(payload []byte) (Progress, error) {
 // ParseResult strictly decodes a task.result payload, contract
 // fields included: this is the sender-side shape (client send,
 // review request), where a malformed handle, evidence item, or
-// error code is refused before sealing. open_risks must be
+// error code is not accepted before sealing. open_risks must be
 // present (possibly empty): unstated risk is how a result
 // oversells itself.
 func ParseResult(payload []byte) (Result, error) {
@@ -631,7 +631,7 @@ func ParseReviewRequest(payload []byte) (ReviewRequest, error) {
 
 // ParseReviewVerdict strictly decodes a review.verdict payload.
 // findings must be present; repair/reject findings must be
-// non-empty — a return without actionable findings is a refusal
+// non-empty — a return without actionable findings is a decline
 // to review, not a verdict.
 func ParseReviewVerdict(payload []byte) (ReviewVerdict, error) {
 	var raw struct {
@@ -696,7 +696,7 @@ func ParseReviewVerdict(payload []byte) (ReviewVerdict, error) {
 // ValidatePayload validates a payload if its type is a task
 // lifecycle type; other types belong to their own schemas and pass.
 // Both send paths and both receive paths call this, so a malformed
-// lifecycle payload is refused visibly at whichever end can read it.
+// lifecycle payload is answered with a clear note at whichever end can read it.
 func ValidatePayload(typ protocol.MessageType, payload []byte) error {
 	var err error
 	switch typ {
@@ -721,7 +721,7 @@ func ValidatePayload(typ protocol.MessageType, payload []byte) error {
 	case protocol.MessageEffectConfirm:
 		_, err = ParseEffectConfirmation(payload)
 	case protocol.MessageEscalate:
-		// Owner-gate escalate kinds are strict; lifecycle notices
+		// Owner-gate note to the maestro kinds are strict; lifecycle notices
 		// keep their free-form shape.
 		if IsOwnerEscalateKind(EscalateKind(payload)) {
 			_, err = ParseEscalate(payload)

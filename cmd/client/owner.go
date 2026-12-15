@@ -11,7 +11,7 @@ import (
 // Owner-gate member CLI (Task 9): report direct owner
 // intervention from this member's chat, request owner approval at
 // a sensitive-action point, or raise sensitivity. All three send
-// strict escalate shapes to the maestro alone.
+// strict note to the maestro shapes to the maestro alone.
 
 func parseSensitiveActions(raw string) []task.SensitiveAction {
 	var actions []task.SensitiveAction
@@ -43,7 +43,7 @@ func (c *cliEnv) cmdOwnerDirectReport(args []string) error {
 	detail := fs.String("detail", "", "what the owner ordered in your chat (recorded with you as reporter)")
 	narrowed := fs.String("narrowed-scope", "", "narrowed scope (narrow only)")
 	to := fs.String("to", "", "lower target normal|large (lower_sensitivity only)")
-	code := fs.String("code", "", "structured escalate code (result-error/blocker category; default blocked for action escalate)")
+	code := fs.String("code", "", "structured maestro-note code (result-error/blocker category; default blocked for action escalate)")
 	key := fs.String("idempotency-key", "", "retry-safe idempotency key")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -69,7 +69,7 @@ func (c *cliEnv) cmdOwnerApprovalRequest(args []string) error {
 	taskID := fs.String("task", "", "task id")
 	detail := fs.String("detail", "", "the sensitive action waiting (recorded)")
 	actions := fs.String("sensitive-actions", "", "comma-separated approved-list actions")
-	code := fs.String("code", "", "structured escalate code (result-error/blocker category; default permission_denied)")
+	code := fs.String("code", "", "structured maestro-note code (result-error/blocker category; default permission_denied)")
 	key := fs.String("idempotency-key", "", "retry-safe idempotency key")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -95,7 +95,7 @@ func (c *cliEnv) cmdSensitivityRaise(args []string) error {
 	taskID := fs.String("task", "", "task id")
 	detail := fs.String("detail", "", "why it is sensitive (recorded)")
 	actions := fs.String("sensitive-actions", "", "comma-separated approved-list actions (optional)")
-	code := fs.String("code", "", "structured escalate code (result-error/blocker category; default permission_denied)")
+	code := fs.String("code", "", "structured maestro-note code (result-error/blocker category; default permission_denied)")
 	key := fs.String("idempotency-key", "", "retry-safe idempotency key")
 	if err := fs.Parse(args); err != nil {
 		return err

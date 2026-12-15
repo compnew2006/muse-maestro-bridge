@@ -24,7 +24,7 @@ import (
 // the member executes, stops conflicting work, and reports it;
 // the report is recorded with its reporter and alerts the maestro
 // immediately. A relayed owner.override is only maestro's signed
-// claim: it may pause, narrow, or escalate — it never authorizes
+// claim: it may pause, narrow, or raise it with the maestro — it never authorizes
 // sensitive work and never resumes what a direct intervention
 // stopped.
 //
@@ -172,10 +172,10 @@ func mergeSensitiveActions(existing, add []task.SensitiveAction) []task.Sensitiv
 	return merged
 }
 
-// gateRefusalCode names why lifecycle/review work cannot proceed
+// gateDeclineCode names why lifecycle/review work cannot proceed
 // on a parked task, "" when it can. Outcome_unknown is not a
-// refusal: a result there is fate evidence, handled separately.
-func gateRefusalCode(t Task) string {
+// decline: a result there is fate evidence, handled separately.
+func gateDeclineCode(t Task) string {
 	switch t.State {
 	case TaskAwaitingOwnerApproval:
 		return "owner_approval_pending"
@@ -392,7 +392,7 @@ func closeOpenRoundTx(tx *sql.Tx, taskID, state string, now time.Time) error {
 
 // cancelTaskOwnerTx cancels a task on owner rejection/direct
 // cancel: round closed, pending approvals superseded, pause
-// cleared. A running never-auto-retry task is refused by callers
+// cleared. A running never-auto-retry task is not accepted by callers
 // before this — its fate resolves first.
 func cancelTaskOwnerTx(tx *sql.Tx, t *Task, now time.Time) error {
 	if err := supersedePendingApprovalsTx(tx, t.ID, "owner cancelled", now,
@@ -667,7 +667,7 @@ func lowerSensitivityTx(tx *sql.Tx, t *Task, target task.Sensitivity, actor, rea
 	round.Required = required
 	round.Sensitivity = target
 	if round.State != ReviewOpen || t.State != TaskAwaitingReview {
-		return nil // tie-break/escalation stands; quorum recorded
+		return nil // tie-break/note to the maestro stands; quorum recorded
 	}
 	assignments, err := assignmentsTx(tx, round.ID)
 	if err != nil {
@@ -827,7 +827,7 @@ func (s *Store) OverrideEvents(taskID string) ([]OverrideEvent, error) {
 
 // HasRecordedOverride reports whether an override envelope ID was
 // recorded by the relay path — an unrecorded owner.override
-// arriving at the maestro is refused, never routed.
+// arriving at the maestro is not accepted, never routed.
 func (s *Store) HasRecordedOverride(envelopeID string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -840,7 +840,7 @@ func (s *Store) HasRecordedOverride(envelopeID string) (bool, error) {
 
 // ApplyRelayedOverride records a relayed owner claim and applies
 // its safe direction: pause, narrow (pause with a narrowed scope
-// recorded), or escalate (recorded, alerted by the service). It
+// recorded), or note to the maestro (recorded, alerted by the service). It
 // cannot approve sensitive work, widen scope, lower sensitivity,
 // or resume — those actions are not representable here. The
 // envelope ID is recorded before the service sends, so the claim
@@ -891,8 +891,8 @@ func (s *Store) ApplyRelayedOverride(taskID, member, action, detail, narrowedSco
 }
 
 // ResumeOwnerPause releases a relayed pause (actor maestro or
-// owner) or any pause (actor owner). A direct pause refuses the
-// maestro and any relayed claim. A pending owner gate refuses
+// owner) or any pause (actor owner). A direct pause does not accept the
+// maestro and any relayed claim. A pending owner gate does not accept
 // everyone: resume is not approval. Narrowing recorded during
 // the pause bumps the plan revision and returns the task to
 // assigned for re-accept under the narrowed scope; replies
@@ -1003,15 +1003,15 @@ func applyOwnerEventTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, ev
 	if found {
 		outcome.Task = t
 	}
-	refuse := func(code string) (TaskOutcome, error) {
-		outcome.Refusal = code
+	decline := func(code string) (TaskOutcome, error) {
+		outcome.Decline = code
 		_, err := appendAuditTx(tx, env.From, "owner.event_refused", env.TaskID,
 			map[string]any{"envelope_id": env.ID, "kind": event.Kind,
 				"reason": code, "state": string(t.State),
 				"code": string(event.EscalateCode)}, now)
 		return outcome, err
 	}
-	// auditEscalateCode records the escalate payload's structured
+	// auditEscalateCode records the note to the maestro payload's structured
 	// code (ADR-0008) for the kinds whose own audit event is
 	// written by a shared helper (approval request, direct
 	// override) that does not carry it.
@@ -1025,13 +1025,13 @@ func applyOwnerEventTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, ev
 		return err
 	}
 	if !found {
-		return refuse("unknown_task")
+		return decline("unknown_task")
 	}
 	switch event.Kind {
 	case "sensitivity_raise":
 		if t.State == TaskAccepted || t.State == TaskRejected ||
 			t.State == TaskCancelled || t.State == TaskOutcomeResolved {
-			return refuse("task_terminal")
+			return decline("task_terminal")
 		}
 		added := addedSensitiveActions(t.SensitiveActions, event.SensitiveActions)
 		actions := mergeSensitiveActions(t.SensitiveActions, event.SensitiveActions)
@@ -1077,7 +1077,7 @@ func applyOwnerEventTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, ev
 	case "owner_approval":
 		if t.State == TaskAccepted || t.State == TaskRejected ||
 			t.State == TaskCancelled || t.State == TaskOutcomeResolved {
-			return refuse("task_terminal")
+			return decline("task_terminal")
 		}
 		// A member at the sensitive-action point reopens the
 		// gate even on an approved task: this specific action
@@ -1106,7 +1106,7 @@ func applyOwnerEventTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, ev
 		return outcome, nil
 
 	case "owner_direct":
-		outcome, err := applyDirectTx(tx, t, env, event, now, outcome, refuse)
+		outcome, err := applyDirectTx(tx, t, env, event, now, outcome, decline)
 		if err != nil {
 			return outcome, err
 		}
@@ -1115,7 +1115,7 @@ func applyOwnerEventTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, ev
 		}
 		return outcome, nil
 	}
-	return refuse("unknown_owner_event")
+	return decline("unknown_owner_event")
 }
 
 // widenOpenRoundTx widens an undecided round to the sensitive
@@ -1193,7 +1193,7 @@ func widenOpenRoundTx(tx *sql.Tx, t *Task, actor, reason string, now time.Time) 
 
 func applyDirectTx(tx *sql.Tx, t Task, env protocol.Envelope, event TaskEvent,
 	now time.Time, outcome TaskOutcome,
-	refuse func(string) (TaskOutcome, error)) (TaskOutcome, error) {
+	decline func(string) (TaskOutcome, error)) (TaskOutcome, error) {
 	action := event.OwnerAction
 	outcomeCode := ""
 	switch action {
@@ -1301,7 +1301,7 @@ func applyDirectTx(tx *sql.Tx, t Task, env protocol.Envelope, event TaskEvent,
 		}
 		outcomeCode = "lowered"
 	default:
-		return refuse("unknown_direct_action")
+		return decline("unknown_direct_action")
 	}
 	ev, err := recordOverrideTx(tx, OverrideEvent{
 		TaskID: t.ID, Member: env.From, Source: PauseSourceDirect,
@@ -1315,7 +1315,7 @@ func applyDirectTx(tx *sql.Tx, t Task, env protocol.Envelope, event TaskEvent,
 	_ = ev
 	outcome.Task = t
 	if strings.HasPrefix(outcomeCode, "refused") {
-		outcome.Refusal = outcomeCode
+		outcome.Decline = outcomeCode
 	}
 	return outcome, nil
 }
@@ -1564,7 +1564,7 @@ func (s *Store) ExecuteRetentionApproval(approvalID, actor string, now time.Time
 }
 
 // consumeApprovalTx spends an approved one-shot approval exactly
-// once. Pending/rejected/superseded/consumed all refuse.
+// once. Pending/rejected/superseded/consumed all decline.
 func consumeApprovalTx(tx *sql.Tx, id, kind string, now time.Time) (ApprovalRequest, error) {
 	req, found, err := getApprovalTx(tx, id)
 	if err != nil {

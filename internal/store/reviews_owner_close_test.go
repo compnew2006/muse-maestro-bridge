@@ -75,7 +75,7 @@ func TestOwnerExceptionCloseNoRoundNoEligibleReviewers(t *testing.T) {
 	}
 }
 
-// A structurally available quorum refuses the exception outright —
+// A structurally available quorum does not accept the exception outright —
 // including when the only eligible reviewer is temporarily busy
 // with another task: busyness is not a missing quorum.
 func TestOwnerExceptionCloseRefusedWhenQuorumAvailable(t *testing.T) {
@@ -94,7 +94,7 @@ func TestOwnerExceptionCloseRefusedWhenQuorumAvailable(t *testing.T) {
 	}
 
 	// Occupy reviewer-a with running work; the quorum still exists
-	// structurally, so the exception still refuses.
+	// structurally, so the exception still does not accept.
 	createTaskSens(t, st, "task-busy", "reviewer-a", task.SensitivityNormal)
 	if out, err := st.RecordAccept("task-busy", "reviewer-a", true, "",
 		"env-acc-busy", t0); err != nil || !out.Accepted {
@@ -108,7 +108,7 @@ func TestOwnerExceptionCloseRefusedWhenQuorumAvailable(t *testing.T) {
 }
 
 // Decidable rounds belong to DecideReview: tie-break and
-// repair-cap escalation both refuse the exception by name.
+// repair-cap note to the maestro both decline the exception by name.
 func TestOwnerExceptionCloseRefusedForDecidableRounds(t *testing.T) {
 	// Tie-break: split verdicts on a large task.
 	st, _ := openTemp(t)
@@ -126,7 +126,7 @@ func TestOwnerExceptionCloseRefusedForDecidableRounds(t *testing.T) {
 		out, err := st.recordTaskEvent("task-tie", v.by,
 			"env-v"+string(rune('1'+i)), verdictEvent(v.verdict, "env-rt", 1),
 			t0.Add(time.Hour))
-		if err != nil || out.Refusal != "" {
+		if err != nil || out.Decline != "" {
 			t.Fatalf("verdict %s = %+v err=%v", v.by, out, err)
 		}
 	}
@@ -140,7 +140,7 @@ func TestOwnerExceptionCloseRefusedForDecidableRounds(t *testing.T) {
 		t.Fatalf("tie-break close err = %v", err)
 	}
 
-	// Escalated: repair cap reached.
+	// Noted to the maestro: repair cap reached.
 	st2, _ := openTemp(t)
 	seedTeam(t, st2)
 	createTaskSens(t, st2, "task-esc", "worker-a", task.SensitivityNormal)
@@ -154,7 +154,7 @@ func TestOwnerExceptionCloseRefusedForDecidableRounds(t *testing.T) {
 			"env-v"+string(rune('0'+round)),
 			verdictEvent(task.VerdictRepair, "env-r"+string(rune('0'+round)), round),
 			at.Add(time.Hour))
-		if err != nil || out.Refusal != "" {
+		if err != nil || out.Decline != "" {
 			t.Fatalf("repair round %d = %+v err=%v", round, out, err)
 		}
 		if round <= 2 {
@@ -173,7 +173,7 @@ func TestOwnerExceptionCloseRefusedForDecidableRounds(t *testing.T) {
 	if _, _, err := st2.OwnerExceptionClose("task-esc", task.VerdictAccept,
 		"owner shortcut", at); err == nil ||
 		!strings.Contains(err.Error(), "review-decide") {
-		t.Fatalf("escalated close err = %v", err)
+		t.Fatalf("noted to the maestro close err = %v", err)
 	}
 }
 
@@ -181,7 +181,7 @@ func TestOwnerExceptionCloseRefusedForDecidableRounds(t *testing.T) {
 // and an open round with no verdicts whose quorum later becomes
 // structurally impossible is closed by the owner's decision.
 func TestOwnerExceptionCloseOpenRoundVerdictRules(t *testing.T) {
-	// Recorded verdict: refuse.
+	// Recorded verdict: decline.
 	st, _ := openTemp(t)
 	seedTeam(t, st)
 	addReviewer(t, st, "reviewer-b")
@@ -192,7 +192,7 @@ func TestOwnerExceptionCloseOpenRoundVerdictRules(t *testing.T) {
 	}
 	out, err := st.recordTaskEvent("task-1", "reviewer-a", "env-v1",
 		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(time.Hour))
-	if err != nil || out.Refusal != "" {
+	if err != nil || out.Decline != "" {
 		t.Fatalf("verdict = %+v err=%v", out, err)
 	}
 	if _, _, err := st.OwnerExceptionClose("task-1", task.VerdictReject,
@@ -238,7 +238,7 @@ func TestOwnerExceptionCloseOpenRoundVerdictRules(t *testing.T) {
 }
 
 // Reason is mandatory and repair is not an owner exception; both
-// refuse before touching the task.
+// decline before touching the task.
 func TestOwnerExceptionCloseRequiresReasonAndAcceptRejectOnly(t *testing.T) {
 	st, _ := openTemp(t)
 	seedTeam(t, st)

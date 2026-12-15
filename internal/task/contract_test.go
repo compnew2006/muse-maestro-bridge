@@ -36,7 +36,7 @@ func TestContractNormalizeAndFill(t *testing.T) {
 		len(partial.Tools) == 0 || len(partial.AllowedActions) == 0 {
 		t.Fatalf("partial contract = %+v", partial)
 	}
-	// Invalid declarations are refused, not repaired silently.
+	// Invalid declarations are not accepted, not repaired silently.
 	for name, declared := range map[string]*Contract{
 		"bad handle":      {ContextHandle: "x"},
 		"bad budget":      {TimeBudgetSeconds: 5},
@@ -87,7 +87,7 @@ func TestAssignContractParseAndLegacy(t *testing.T) {
 		len(parsed.Contract.RequiredEvidence) != 2 {
 		t.Fatalf("parsed contract = %+v", parsed.Contract)
 	}
-	// A malformed contract in the payload is refused at parse.
+	// A malformed contract in the payload is not accepted at parse.
 	bad := strings.Replace(string(payload), "ctx-custom-1", "x", 1)
 	if _, err := ParseAssign([]byte(bad)); err == nil {
 		t.Fatal("malformed contract accepted")
@@ -204,7 +204,7 @@ func TestVerifyResultDetailBoundedForOversizedValues(t *testing.T) {
 }
 
 func TestStructuredCodesInPayloads(t *testing.T) {
-	// Result with honest structured error parses; unknown code refuses.
+	// Result with honest structured error parses; unknown code does not accept.
 	if _, err := ParseResult([]byte(
 		`{"outcome":"failed","evidence":"e","open_risks":[],"plan_revision":1,` +
 			`"context_handle":"ctx-task-1","error":{"code":"blocked","detail":"no access"}}`)); err != nil {
@@ -242,14 +242,14 @@ func TestStructuredCodesInPayloads(t *testing.T) {
 		`{"verdict":"repair","reason":"r","findings":["a"],"finding_codes":["finding_correctness","finding_incomplete"],"result_ref":"env-1","round":1}`)); err == nil {
 		t.Fatal("more finding codes than findings accepted")
 	}
-	// Escalate code.
+	// Note to the maestro code.
 	if _, err := ParseEscalate([]byte(
 		`{"kind":"sensitivity-raise","task_id":"task-1","detail":"d","code":"permission_denied"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ParseEscalate([]byte(
 		`{"kind":"sensitivity-raise","task_id":"task-1","detail":"d","code":"nope"}`)); err == nil {
-		t.Fatal("unknown escalate code accepted")
+		t.Fatal("unknown maestro-note code accepted")
 	}
 }
 
@@ -308,17 +308,17 @@ func TestErrorCodeCategoriesPerField(t *testing.T) {
 					`"error":{"code":"finding_correctness"}}`))
 			return err
 		}},
-		{"escalate gate code", func() error {
+		{"note to the maestro gate code", func() error {
 			_, err := ParseEscalate([]byte(
 				`{"kind":"sensitivity-raise","task_id":"task-1","detail":"d","code":"context_handle_mismatch"}`))
 			return err
 		}},
-		{"escalate decline code", func() error {
+		{"note to the maestro decline code", func() error {
 			_, err := ParseEscalate([]byte(
 				`{"kind":"sensitivity-raise","task_id":"task-1","detail":"d","code":"decline_busy"}`))
 			return err
 		}},
-		{"escalate finding code", func() error {
+		{"note to the maestro finding code", func() error {
 			_, err := ParseEscalate([]byte(
 				`{"kind":"owner-approval","task_id":"task-1","detail":"d","code":"finding_safety","sensitive_actions":["money"]}`))
 			return err
@@ -330,7 +330,7 @@ func TestErrorCodeCategoriesPerField(t *testing.T) {
 		}
 	}
 	// Right categories still parse, including a blocker code in
-	// an escalate and a result-error code in an escalate.
+	// a note to the maestro and a result-error code in a note to the maestro.
 	if _, err := ParseEscalate([]byte(
 		`{"kind":"owner-approval","task_id":"task-1","detail":"d","code":"blocker_owner_decision","sensitive_actions":["money"]}`)); err != nil {
 		t.Fatal(err)
@@ -343,7 +343,7 @@ func TestErrorCodeCategoriesPerField(t *testing.T) {
 
 // The maestro envelope path parses a result's contract fields
 // leniently so the gate judges them; strict ParseResult (sender
-// side) still refuses them, and non-contract malformation is
+// side) still does not accept them, and non-contract malformation is
 // strict on both paths.
 func TestParseResultForGateDefersContractFields(t *testing.T) {
 	invalid := []string{
@@ -511,7 +511,7 @@ func TestAllowedEffects(t *testing.T) {
 		!declared.HasSensitiveEffect() {
 		t.Fatalf("declared effects = %v", declared.AllowedEffects)
 	}
-	// Unknown and explicit-empty declarations are refused.
+	// Unknown and explicit-empty declarations are not accepted.
 	if _, err := FillContract(&Contract{
 		AllowedEffects: []EffectType{"teleport"},
 	}, "task-eff"); err == nil {
@@ -549,7 +549,7 @@ func TestAssignSensitiveEffectForcesSensitive(t *testing.T) {
 	}
 	assign.Contract = &contract
 	// Declared normal + not_required with a sensitive effect:
-	// refused, because the effective classification is sensitive
+	// not accepted, because the effective classification is sensitive
 	// and the gate state disagrees.
 	payload, _ := json.Marshal(assign)
 	if _, err := ParseAssign(payload); err == nil {

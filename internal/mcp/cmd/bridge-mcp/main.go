@@ -157,7 +157,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, getenv func(strin
 	}
 }
 
-// checkListen refuses a non-loopback HTTP bind unless the operator
+// checkListen does not accept a non-loopback HTTP bind unless the operator
 // explicitly allowed it: the bearer token guards the host identity,
 // and loopback is the intended Muse connector shape.
 func checkListen(addr string, allowRemote bool) error {

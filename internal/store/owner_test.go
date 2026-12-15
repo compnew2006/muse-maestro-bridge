@@ -45,7 +45,7 @@ func TestSensitiveTaskWaitsForOwnerApproval(t *testing.T) {
 	}
 	// No execution transition while the gate is pending.
 	out, err := st.RecordAccept("task-pay", "worker-a", true, "", "env-a-pay", t0.Add(time.Minute))
-	if err != nil || out.Accepted || out.Refusal != "owner_approval_pending" {
+	if err != nil || out.Accepted || out.Decline != "owner_approval_pending" {
 		t.Fatalf("accept at gate = %+v err=%v", out, err)
 	}
 	// The maestro cannot approve its own gate.
@@ -62,7 +62,7 @@ func TestSensitiveTaskWaitsForOwnerApproval(t *testing.T) {
 	if err != nil || !out.Accepted {
 		t.Fatalf("accept after approval = %+v err=%v", out, err)
 	}
-	// Deciding twice is refused: the record stands.
+	// Deciding twice is not accepted: the record stands.
 	if _, _, err := st.DecideOwnerApproval(gated.OwnerApprovalID, false, "owner", "changed mind", t0); err == nil {
 		t.Fatal("approval decided twice")
 	}
@@ -94,10 +94,10 @@ func TestRaisePausesAndOnlyOwnerLowers(t *testing.T) {
 		raised.OwnerApprovalState != task.OwnerApprovalPending {
 		t.Fatalf("raised = %+v err=%v", raised, err)
 	}
-	// Stale-plan continuation while gated is refused and recorded.
+	// Stale-plan continuation while gated is not accepted and recorded.
 	out, err := st.recordTaskEvent("task-1", "worker-a", "env-p1",
 		TaskEvent{Kind: "progress", PlanRevision: raised.PlanRevision}, t0.Add(time.Hour))
-	if err != nil || out.Recorded || out.Refusal != "owner_approval_pending" {
+	if err != nil || out.Recorded || out.Decline != "owner_approval_pending" {
 		t.Fatalf("progress at gate = %+v err=%v", out, err)
 	}
 	res, err := st.RecordResult("task-1", "worker-a", "env-r1", t0.Add(time.Hour))
@@ -134,7 +134,7 @@ func TestRaisePausesAndOnlyOwnerLowers(t *testing.T) {
 // Relayed override pauses/narrows only; it cannot approve a gate or
 // resume what a direct intervention stopped. Narrowing resumes on a
 // new plan revision requiring re-accept; old-revision replies are
-// stale and refused.
+// stale and not accepted.
 func TestRelayedOverridePauseNarrowAndStalePlan(t *testing.T) {
 	st, _ := openTemp(t)
 	seedTeam(t, st)
@@ -150,7 +150,7 @@ func TestRelayedOverridePauseNarrowAndStalePlan(t *testing.T) {
 	}
 	out, err := st.recordTaskEvent("task-1", "worker-a", "env-p1",
 		TaskEvent{Kind: "progress", PlanRevision: created.PlanRevision}, t0.Add(time.Hour))
-	if err != nil || out.Recorded || out.Refusal != "owner_paused" {
+	if err != nil || out.Recorded || out.Decline != "owner_paused" {
 		t.Fatalf("progress while paused = %+v err=%v", out, err)
 	}
 	// Maestro may resume a relayed pause; narrowing moves the plan
@@ -162,7 +162,7 @@ func TestRelayedOverridePauseNarrowAndStalePlan(t *testing.T) {
 	}
 	out, err = st.recordTaskEvent("task-1", "worker-a", "env-a-old",
 		TaskEvent{Kind: "accept", Accepted: true, PlanRevision: created.PlanRevision}, t0.Add(2*time.Hour))
-	if err != nil || out.Accepted || out.Refusal != "stale_plan" {
+	if err != nil || out.Accepted || out.Decline != "stale_plan" {
 		t.Fatalf("stale accept = %+v err=%v", out, err)
 	}
 	out, err = st.recordTaskEvent("task-1", "worker-a", "env-a-new",
@@ -172,7 +172,7 @@ func TestRelayedOverridePauseNarrowAndStalePlan(t *testing.T) {
 	}
 	out, err = st.recordTaskEvent("task-1", "worker-a", "env-p-old",
 		TaskEvent{Kind: "progress", PlanRevision: created.PlanRevision}, t0.Add(3*time.Hour))
-	if err != nil || out.Recorded || out.Refusal != "stale_plan" {
+	if err != nil || out.Recorded || out.Decline != "stale_plan" {
 		t.Fatalf("stale progress = %+v err=%v", out, err)
 	}
 }
@@ -191,7 +191,7 @@ func TestDirectOverrideCannotBeResumedByRelayedOrMaestro(t *testing.T) {
 		Kind: "owner_direct", OwnerAction: task.DirectPause,
 		Detail: "owner told me to stop in my chat",
 	}, t0.Add(time.Hour))
-	if err != nil || out.Refusal != "" || out.Task.State != TaskPausedOwner ||
+	if err != nil || out.Decline != "" || out.Task.State != TaskPausedOwner ||
 		out.Task.PauseSource != PauseSourceDirect {
 		t.Fatalf("direct pause = %+v err=%v", out, err)
 	}
@@ -212,7 +212,7 @@ func TestDirectOverrideCannotBeResumedByRelayedOrMaestro(t *testing.T) {
 		Kind: "owner_direct", OwnerAction: task.DirectResume,
 		Detail: "owner told me to continue in my chat",
 	}, t0.Add(3*time.Hour))
-	if err != nil || out.Refusal != "" || out.Task.State != TaskRunning {
+	if err != nil || out.Decline != "" || out.Task.State != TaskRunning {
 		t.Fatalf("direct resume = %+v err=%v", out, err)
 	}
 	events, err := st.OverrideEvents("task-1")
@@ -242,7 +242,7 @@ func TestMemberApprovalRequestReopensGate(t *testing.T) {
 		Kind: "owner_approval", Detail: "send the external email now",
 		SensitiveActions: []task.SensitiveAction{task.SensitiveExternalSend},
 	}, t0.Add(time.Hour))
-	if err != nil || out.Refusal != "" || out.Task.State != TaskAwaitingOwnerApproval ||
+	if err != nil || out.Decline != "" || out.Task.State != TaskAwaitingOwnerApproval ||
 		out.Task.OwnerApprovalState != task.OwnerApprovalPending || out.ApprovalID == "" {
 		t.Fatalf("approval request = %+v err=%v", out, err)
 	}
@@ -355,7 +355,7 @@ func TestRaiseWithNewListedActionAfterApprovalReopensGate(t *testing.T) {
 		t.Fatalf("new-action raise = %+v err=%v, want reopened gate", out, err)
 	}
 	prog, err := st.RecordProgress("task-pay", "worker-a", "env-p1", t0.Add(5*time.Minute))
-	if err != nil || prog.Recorded || prog.Refusal != "owner_approval_pending" {
+	if err != nil || prog.Recorded || prog.Decline != "owner_approval_pending" {
 		t.Fatalf("progress at reopened gate = %+v err=%v, want refused", prog, err)
 	}
 	// The store/maestro raise path with actions reopens the same way.
@@ -497,7 +497,7 @@ func TestLowerRefusedForSensitiveEffect(t *testing.T) {
 	if _, err := st.LowerSensitivity("task-eff", task.SensitivityNormal, "owner", "just send it", t0); err == nil {
 		t.Fatal("owner lowered a sensitive-effect task below sensitive")
 	}
-	// The direct-report path refuses too, with its own outcome.
+	// The direct-report path declines too, with its own outcome.
 	out, err := st.recordTaskEvent("task-eff", "worker-a", "env-direct-lower", TaskEvent{
 		Kind: "owner_direct", OwnerAction: task.DirectLowerSensitivity,
 		Sensitivity: task.SensitivityNormal,

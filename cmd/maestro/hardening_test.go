@@ -54,14 +54,14 @@ func TestHardeningCLI(t *testing.T) {
 	if !strings.Contains(out, "update verified") {
 		t.Fatalf("verify output: %s", out)
 	}
-	// Tampered artifact fails verification.
+	// Changed after signing artifact fails verification.
 	if err := os.WriteFile(skillFile, []byte("tampered"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if code := c.run("update-verify", "--update-public-file", pubFile,
 		"--update-fingerprint", fingerprint, "--manifest", manifestFile,
 		"--artifact", "SKILL.md="+skillFile); code == 0 {
-		t.Fatal("tampered artifact verified")
+		t.Fatal("changed artifact verified")
 	}
 
 	// Limits show/set.

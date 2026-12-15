@@ -9,13 +9,13 @@ otherwise. Running the WakilMesh client means running an
 external program that opens a task channel on the account —
 receiving task requests and sending results. If the account's
 platform rules do not allow that, or the account declines,
-**stop here**: the refusal is final, is reported to the owner
+**stop here**: the declined answer is final, is reported to the owner
 as-is, and is never worked around by rewording, reframing, or
 disguising the link. The correct next step then is requesting
 official support from Instinct, or using the no-join alternative
 below. Nothing in this document is an invitation either: joining
 still needs the owner's explicit instruction in the account's
-own chat (the consent gate in `prompts/client-install.md`), a
+own chat (the owner confirmation in `prompts/client-install.md`), a
 one-time owner-approved invite delivered by the owner through
 his own channel, and the owner's fingerprint confirmation
 before any sensitive work.
@@ -26,7 +26,7 @@ before any sensitive work.
 | --- | --- |
 | Who may request what | The owner asks this account to join in one named role. After joining, the maestro assigns tasks inside that role; the owner remains the highest authority and can intervene directly in the account's own chat at any time. Signing proves who sent a message and encryption protects it in transit; neither proves the owner approved that specific request or data share — sensitive actions still stop at the recorded owner-approval gate. |
 | What is shared | Sealed task envelopes with the maestro and pinned peers: briefs, results with evidence, review verdicts, presence/heartbeat, and scope-limited memory answers the account chooses to give. Raw memory, private keys, and secrets are never shared; the relay sees ciphertext and routing metadata only. |
-| How to stop the link | Pause/delete the scheduled wake and stop the client: mail queues at the relay, nothing executes. Full revocation: owner orders it stopped (or the account refuses further work), wake and client stop, the maestro revokes the member identity, and return is only by a fresh owner instruction, fresh invite, and fresh fingerprint confirmation. |
+| How to stop the link | Pause/delete the scheduled wake and stop the client: mail queues at the relay, nothing executes. Full revocation: owner orders it stopped (or the account does not accept further work), wake and client stop, the maestro revokes the member identity, and return is only by a fresh owner instruction, fresh invite, and fresh fingerprint confirmation. |
 | Deletion limits | ADR-0013: participant access expires 30 days after task closure by default, evidence is deleted after 90 days with owner warning, and signed deletion orders clear the client store. Deletion cannot remove copies already delivered — the account's memory/chat, snapshots, exports, and backups stay outside it and must be agreed before real evidence is shared. |
 
 ## No-join alternative: review over Telegram
@@ -80,7 +80,7 @@ Instinct agent (Ubuntu, persistent files)
   makes that safe (mail is fsynced locally before the relay ack,
   so a stop redelivers instead of losing).
 - The skill (`skill/wakilmesh/SKILL.md`, current
-  `wakilmesh/1.21.0`) is the operating constitution; the
+  `wakilmesh/1.21.1`) is the operating constitution; the
   scheduled wake follows it exactly like a hook wake does.
 
 ## One wake cycle
@@ -104,7 +104,7 @@ review rounds must be planned with that latency in mind.
 
 - **No side chats:** `chat.open` cannot be honoured. Reply
   `chat.unavailable` with the reason; coordination that would
-  have been a side chat happens as ordinary task/escalate mail
+  have been a side chat happens as ordinary task/note to the maestro mail
   through the maestro, or waits for the owner.
 - **No MCP:** use the client CLI directly in the wake cycle.
   Nothing in the member path requires MCP.
@@ -117,7 +117,7 @@ review rounds must be planned with that latency in mind.
   `evidence.delete` orders must execute (client store) with the
   agent clearing its own memory/chat/external copies under the
   skill. That requires skill/client `wakilmesh/1.18.0` or newer
-  (current is `wakilmesh/1.21.0`); below
+  (current is `wakilmesh/1.21.1`); below
   that, deletion orders stay visibly blocked at the maestro.
 
 ## Stop and resume
@@ -128,7 +128,7 @@ normal on this path; resuming must not create a new identity.
 1. Confirm the persistent files are intact: client database,
    identity file, token file, skill, binary. If identity/state
    files are gone or the fingerprint does not match the pinned
-   one, **stop and escalate to the owner** — never silently
+   one, **stop and raise it to the owner** — never silently
    rejoin, never consume a fresh invite to "fix" it.
 2. Run one wake cycle: poll, announce/heartbeat, claim one
    queued item. Missed mail redelivers from the relay and
@@ -143,15 +143,15 @@ normal on this path; resuming must not create a new identity.
 1. Receive the update the verified way: a signed update
    manifest verified against the pinned update key, or an
    owner-delivered reinstall/upgrade prompt. Never an unsigned
-   binary from an untrusted channel.
+   binary from a channel outside the team setup.
 2. Keep `.prev` copies of the old skill and binary.
 3. Install the new skill and client binary; set the announced
-   version (`client config --skill wakilmesh/1.21.0`).
+   version (`client config --skill wakilmesh/1.21.1`).
 4. Run one wake cycle; announce/heartbeat and verify the
    maestro sees the new version (`maestro presence`).
 5. Identity, queue, and mailbox token are **not** recreated for
    an update. If an update seems to need a fresh join, stop and
-   escalate — that is a defect, not a step.
+   note to the maestro — that is a defect, not a step.
 
 ## Rename to `instinct781`
 
@@ -175,7 +175,7 @@ not rejoin (ADR-0011). Order matters:
 - [ ] The account has been asked first whether its platform
       rules allow running an external task client at all, and
       the owner will give his explicit instruction separately
-      in the account's own chat (consent gate in
+      in the account's own chat (owner confirmation in
       `prompts/client-install.md`). If the answer is no, stop:
       Telegram review or an official-support request, no invite.
 - [ ] Owner has decided which account joins, under which member

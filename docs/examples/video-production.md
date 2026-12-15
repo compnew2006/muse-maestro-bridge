@@ -6,7 +6,7 @@ voice are sensitive actions (skill section 6) and wait for recorded owner
 approval. The finished file plus the exact title/description/tags prepared
 for approval are the deliverable until that approval exists. Music and
 assets must be rights-cleared for the channel; if rights are unclear, stop
-and escalate instead of substituting an unknown-source asset.
+and note to the maestro instead of substituting an unknown-source asset.
 
 ## 1. Short technical news video (normal)
 

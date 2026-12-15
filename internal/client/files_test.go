@@ -113,7 +113,7 @@ func TestArtifactUploadAcceptRequestAssemble(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	// Request before accept: refused visibly, no bytes move.
+	// Request before accept: answered with a clear note, no bytes move.
 	if _, err := f.client.RequestArtifact(ctx, "art-report", 0, "req-early"); err != nil {
 		t.Fatal(err)
 	}
@@ -175,10 +175,10 @@ func TestArtifactUploadAcceptRequestAssemble(t *testing.T) {
 		t.Fatalf("artifact_received wakes = %d, want 1", receivedWakes)
 	}
 
-	// Forbidden and oversize uploads are refused before sealing.
+	// Outside the agreed scope and oversize uploads are not accepted before sealing.
 	if _, err := f.client.UploadArtifact(ctx, "art-x", "run.sh", 0, "",
 		[]byte("echo hi"), "upload-bad", time.Second); err == nil {
-		t.Fatal("forbidden type uploaded")
+		t.Fatal("outside the agreed scope type uploaded")
 	}
 	if _, err := f.client.UploadArtifact(ctx, "art-x", "../escape.txt", 0, "",
 		[]byte("x"), "upload-bad2", time.Second); err == nil {

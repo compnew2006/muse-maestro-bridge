@@ -55,7 +55,7 @@ func TestOwnerGatePayloadContract(t *testing.T) {
 			payload = []byte(`{"action":"narrow","detail":"owner narrowed it","narrowed_scope":"read only"}`)
 		}
 		if _, err := ParseOwnerOverride(payload); err != nil {
-			t.Fatalf("relayed %s refused: %v", action, err)
+			t.Fatalf("relayed %s not accepted: %v", action, err)
 		}
 	}
 	for name, payload := range map[string][]byte{
@@ -74,7 +74,7 @@ func TestOwnerGatePayloadContract(t *testing.T) {
 		}
 	}
 
-	// Direct-owner reports and approval requests are strict escalate
+	// Direct-owner reports and approval requests are strict note to the maestro
 	// shapes; a direct report may approve/resume (highest authority),
 	// an approval request names the listed actions waiting.
 	direct := []byte(`{"kind":"owner-override-direct","task_id":"task-1","action":"approve_sensitive","detail":"owner approved in my chat","needs":"record and resume"}`)

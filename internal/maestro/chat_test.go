@@ -47,7 +47,7 @@ func TestChatOpenRoundTrip(t *testing.T) {
 	if _, _, err := f.svc.ChatOpen(ctx, "maestro", "t", "p", "", ""); err == nil {
 		t.Fatal("chat.open to the maestro sent")
 	}
-	// Generic send cannot bypass the recorded chat-open path, and
+	// Generic send cannot go around the recorded chat-open path, and
 	// the maestro never originates the member replies.
 	if _, _, err := f.svc.SendAsMaestro(ctx, "worker-a", protocol.MessageChatOpen,
 		"", protocol.ScopePrivate, "", []byte(`{"topic":"t","purpose":"p"}`)); err == nil {
@@ -83,7 +83,7 @@ func TestChatOpenRoundTrip(t *testing.T) {
 
 // Direction and shape are enforced at the maestro gate: a member
 // cannot originate chat.open, replies cannot go to another member,
-// malformed replies and task-binding mismatches are refused.
+// malformed replies and task-binding mismatches are not accepted.
 func TestChatDirectionAndShapeEnforced(t *testing.T) {
 	f := newFixture(t, Config{})
 	f.registerDirect(t)

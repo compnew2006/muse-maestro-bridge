@@ -181,7 +181,7 @@ func TestRenamePreservesIdentityAndLiveReferences(t *testing.T) {
 	}
 }
 
-// Rename refuses without owner approval, onto existing/reserved/
+// Rename does not accept without owner approval, onto existing/reserved/
 // invalid names, for the maestro, and for revoked members.
 func TestRenameRefusals(t *testing.T) {
 	st, _ := openTemp(t)
@@ -218,7 +218,7 @@ func TestRenameRefusals(t *testing.T) {
 		{"nobody", "somebody"},     // unknown
 	} {
 		if _, err := st.RequestMemberRename(tc.from, tc.to, "maestro", "rename", t0); err == nil {
-			t.Errorf("rename %s -> %s accepted, want refusal", tc.from, tc.to)
+			t.Errorf("rename %s -> %s accepted, want decline", tc.from, tc.to)
 		}
 	}
 	if err := st.RevokeMember("reviewer-a", "owner", "gone", t0); err != nil {
@@ -289,7 +289,7 @@ func TestRenameReservedNameAndAliasRouting(t *testing.T) {
 	accept(t, st, fromNew, true, false, t0)
 
 	// Release needs its own approval; the request warns about
-	// unacked old-name mail, and execution refuses until it is
+	// unacked old-name mail, and execution does not accept until it is
 	// drained (without burning the approval).
 	if n, err := st.UnackedOldNameMail("worker-a"); err != nil || n != 2 {
 		t.Fatalf("unacked old-name mail = %d err=%v, want 2", n, err)
@@ -308,8 +308,8 @@ func TestRenameReservedNameAndAliasRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := st.ExecuteMemberNameRelease(relReq.ID, "maestro", t0); err == nil ||
-		!strings.Contains(err.Error(), "refusing to release") {
-		t.Fatalf("release with unacked old-name mail err = %v, want refusal", err)
+		!strings.Contains(err.Error(), "choosing not to release") {
+		t.Fatalf("release with unacked old-name mail err = %v, want decline", err)
 	}
 	if _, err := st.AckQueue("maestro", []string{"m-from-old"}, t0); err != nil {
 		t.Fatal(err)

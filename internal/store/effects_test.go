@@ -91,7 +91,7 @@ func TestEffectsMonitorDecisions(t *testing.T) {
 	p := base
 	p.EffectType, p.IdempotencyKey = task.EffectInternalWrite, "eff-write-1"
 	out := propose(t, st, "task-eff", "env-e1", p)
-	if out.Refusal != "" || out.Record.Decision != task.EffectAllow || out.Record.ID < 1 {
+	if out.Decline != "" || out.Record.Decision != task.EffectAllow || out.Record.ID < 1 {
 		t.Fatalf("allow outcome = %+v", out)
 	}
 	allowID := out.Record.ID
@@ -107,12 +107,12 @@ func TestEffectsMonitorDecisions(t *testing.T) {
 		t.Fatalf("effects after duplicate = %v err=%v", effects, err)
 	}
 
-	// Same key, different content: audited refusal, no new row.
+	// Same key, different content: audited decline, no new row.
 	p2 := p
 	p2.Target = "workspace/other.md"
 	out = propose(t, st, "task-eff", "env-e1-conflict", p2)
-	if out.Refusal != "idempotency_conflict" {
-		t.Fatalf("key-reuse outcome = %+v, want audited refusal", out)
+	if out.Decline != "idempotency_conflict" {
+		t.Fatalf("key-reuse outcome = %+v, want audited decline", out)
 	}
 
 	// Deny: outside the contract.
@@ -137,7 +137,7 @@ func TestEffectsMonitorDecisions(t *testing.T) {
 	}
 	sendID := out.Record.ID
 
-	// Confirming a non-allowed effect is refused.
+	// Confirming a non-allowed effect is not accepted.
 	var confirmOut EffectOutcome
 	err = st.withTxAudited(func(tx *sql.Tx) error {
 		var err error
@@ -149,7 +149,7 @@ func TestEffectsMonitorDecisions(t *testing.T) {
 			}}, t0.Add(12*time.Minute))
 		return err
 	})
-	if err != nil || confirmOut.Refusal != "effect_not_allowed" {
+	if err != nil || confirmOut.Decline != "effect_not_allowed" {
 		t.Fatalf("confirm non-allowed = %+v err=%v", confirmOut, err)
 	}
 
@@ -201,13 +201,13 @@ func TestEffectsMonitorFrozenAndRefusals(t *testing.T) {
 	// Handle mismatch and stale plan are refusals, no row written.
 	p := base
 	p.IdempotencyKey, p.ContextHandle = "eff-bad-handle", "ctx-other"
-	if out := propose(t, st, "task-frz", "env-f1", p); out.Refusal != "context_handle_mismatch" {
-		t.Fatalf("handle refusal = %+v", out)
+	if out := propose(t, st, "task-frz", "env-f1", p); out.Decline != "context_handle_mismatch" {
+		t.Fatalf("handle decline = %+v", out)
 	}
 	p = base
 	p.IdempotencyKey, p.PlanRevision = "eff-stale", 99
-	if out := propose(t, st, "task-frz", "env-f2", p); out.Refusal != "stale_plan" {
-		t.Fatalf("stale refusal = %+v", out)
+	if out := propose(t, st, "task-frz", "env-f2", p); out.Decline != "stale_plan" {
+		t.Fatalf("stale decline = %+v", out)
 	}
 	if effects, _ := st.Effects("task-frz"); len(effects) != 0 {
 		t.Fatalf("refused proposals wrote rows: %v", effects)
@@ -286,10 +286,10 @@ func TestEffectOwnerApprovalOnce(t *testing.T) {
 		t.Fatalf("pending effect approvals = %d, want 1 (%v)", effectPending, pending)
 	}
 
-	// Confirm before approval is refused; only the owner decides.
+	// Confirm before approval is not accepted; only the owner decides.
 	if out := confirmEffect(t, st, "task-appr", "env-a-c0", task.EffectConfirmation{
 		EffectID: effectID, IdempotencyKey: "eff-send-1", Receipt: "sent", PlanRevision: 1,
-	}); out.Refusal != "effect_not_allowed" {
+	}); out.Decline != "effect_not_allowed" {
 		t.Fatalf("confirm before approval = %+v", out)
 	}
 	if _, _, err := st.DecideOwnerApproval(approvalID, true, "maestro", "relayed claim", t0.Add(15*time.Minute)); err == nil {
@@ -321,7 +321,7 @@ func TestEffectOwnerApprovalOnce(t *testing.T) {
 	out = confirmEffect(t, st, "task-appr", "env-a-c1", task.EffectConfirmation{
 		EffectID: effectID, IdempotencyKey: "eff-send-1", Receipt: "sent", PlanRevision: 1,
 	})
-	if out.Refusal != "" || !out.Record.Confirmed || out.Record.ApprovalState != ApprovalConsumed {
+	if out.Decline != "" || !out.Record.Confirmed || out.Record.ApprovalState != ApprovalConsumed {
 		t.Fatalf("confirm approved = %+v", out)
 	}
 	req, found, err := st.GetApproval(approvalID)
@@ -373,7 +373,7 @@ func TestEffectOwnerRejected(t *testing.T) {
 	}
 	if out := confirmEffect(t, st, "task-rej", "env-r-c1", task.EffectConfirmation{
 		EffectID: out.Record.ID, IdempotencyKey: "eff-pub-1", Receipt: "published", PlanRevision: 1,
-	}); out.Refusal != "effect_not_allowed" {
+	}); out.Decline != "effect_not_allowed" {
 		t.Fatalf("confirm rejected = %+v", out)
 	}
 	effects, err := st.Effects("task-rej")
@@ -386,7 +386,7 @@ func TestEffectOwnerRejected(t *testing.T) {
 
 // Phase 3: freeze scopes deny sensitive effects immediately
 // (beating an unconsumed approval), internal effects continue,
-// confirmation under freeze is refused without consuming, and
+// confirmation under freeze is not accepted without consuming, and
 // only the owner freezes/unfreezes.
 func TestEffectFreezeScopes(t *testing.T) {
 	st, _ := openTemp(t)
@@ -429,14 +429,14 @@ func TestEffectFreezeScopes(t *testing.T) {
 	}
 
 	// Freeze beats the earlier approval: re-proposal denies,
-	// confirmation is refused and does not consume.
+	// confirmation is not accepted and does not consume.
 	out = propose(t, st, "task-freeze", "env-z1-frozen", send("eff-z-1"))
 	if out.Record.Decision != task.EffectDeny || out.Record.Code != task.ErrCodeEffectFrozen {
 		t.Fatalf("frozen approved re-proposal = %+v", out)
 	}
 	if out := confirmEffect(t, st, "task-freeze", "env-z-c1", task.EffectConfirmation{
 		EffectID: approvedID, IdempotencyKey: "eff-z-1", Receipt: "sent", PlanRevision: 1,
-	}); out.Refusal != "effect_frozen" {
+	}); out.Decline != "effect_frozen" {
 		t.Fatalf("confirm under freeze = %+v", out)
 	}
 	if req, _, _ := st.GetApproval(approvalID); req.State != ApprovalApproved {
@@ -461,7 +461,7 @@ func TestEffectFreezeScopes(t *testing.T) {
 	}
 	if out := confirmEffect(t, st, "task-freeze", "env-z-c2", task.EffectConfirmation{
 		EffectID: out.Record.ID, IdempotencyKey: "eff-z-write", Receipt: "wrote", PlanRevision: 1,
-	}); out.Refusal != "" || !out.Record.Confirmed {
+	}); out.Decline != "" || !out.Record.Confirmed {
 		t.Fatalf("confirm internal under freeze = %+v", out)
 	}
 
@@ -479,7 +479,7 @@ func TestEffectFreezeScopes(t *testing.T) {
 	}
 	if out := confirmEffect(t, st, "task-freeze", "env-z-c3", task.EffectConfirmation{
 		EffectID: approvedID, IdempotencyKey: "eff-z-1", Receipt: "sent", PlanRevision: 1,
-	}); out.Refusal != "" || out.Record.ApprovalState != ApprovalConsumed {
+	}); out.Decline != "" || out.Record.ApprovalState != ApprovalConsumed {
 		t.Fatalf("confirm after unfreeze = %+v", out)
 	}
 	for _, scopeSubject := range [][2]string{
@@ -509,7 +509,7 @@ func TestEffectFreezeScopes(t *testing.T) {
 
 // Review finding 1: an approved effect approval does not survive
 // an owner pause or cancellation — re-proposal denies frozen,
-// confirmation is refused without consuming.
+// confirmation is not accepted without consuming.
 func TestEffectApprovalDoesNotSurvivePauseOrCancel(t *testing.T) {
 	st, _ := openTemp(t)
 	seedTeam(t, st)
@@ -538,7 +538,7 @@ func TestEffectApprovalDoesNotSurvivePauseOrCancel(t *testing.T) {
 	}
 	if out := confirmEffect(t, st, "task-stop", "env-s-c1", task.EffectConfirmation{
 		EffectID: effectID, IdempotencyKey: "eff-s-1", Receipt: "sent", PlanRevision: 1,
-	}); out.Refusal != "effect_frozen" {
+	}); out.Decline != "effect_frozen" {
 		t.Fatalf("confirm while paused = %+v", out)
 	}
 	if req, _, _ := st.GetApproval(approvalID); req.State != ApprovalApproved {
@@ -561,7 +561,7 @@ func TestEffectApprovalDoesNotSurvivePauseOrCancel(t *testing.T) {
 	}
 	if out := confirmEffect(t, st, "task-stop", "env-s-c2", task.EffectConfirmation{
 		EffectID: effectID, IdempotencyKey: "eff-s-1", Receipt: "sent", PlanRevision: 1,
-	}); out.Refusal != "effect_frozen" {
+	}); out.Decline != "effect_frozen" {
 		t.Fatalf("confirm after cancel = %+v", out)
 	}
 	if req, _, _ := st.GetApproval(approvalID); req.State != ApprovalApproved {
@@ -701,7 +701,7 @@ func TestEffectTransientDenyRedecided(t *testing.T) {
 	}
 	if out := confirmEffect(t, st, "task-redecide", "env-rd-c1", task.EffectConfirmation{
 		EffectID: effectID, IdempotencyKey: "eff-rd-1", Receipt: "sent", PlanRevision: 1,
-	}); out.Refusal != "" || out.Record.ApprovalState != ApprovalConsumed {
+	}); out.Decline != "" || out.Record.ApprovalState != ApprovalConsumed {
 		t.Fatalf("confirm redecided = %+v", out)
 	}
 
@@ -782,7 +782,7 @@ func TestEffectApprovalBoundToPlanRevision(t *testing.T) {
 	}
 	if out := confirmEffect(t, st, "task-narrow", "env-n-c1", task.EffectConfirmation{
 		EffectID: effectID, IdempotencyKey: "eff-n-1", Receipt: "sent", PlanRevision: 2,
-	}); out.Refusal != "approval_binding_mismatch" {
+	}); out.Decline != "approval_binding_mismatch" {
 		t.Fatalf("confirm under new plan = %+v", out)
 	}
 	if req, _, _ := st.GetApproval(approvalID); req.State != ApprovalApproved {

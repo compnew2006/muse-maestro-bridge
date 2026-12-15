@@ -5,8 +5,8 @@ package maestro
 // the decision goes back to the member as effect.decision,
 // idempotency-keyed on the proposal envelope so a redelivery
 // never queues a second copy. A refused proposal (not the
-// assignee, stale plan, handle mismatch) gets an escalate notice
-// naming the refusal, never silence.
+// assignee, stale plan, handle mismatch) gets a note to the maestro notice
+// naming the decline, never silence.
 
 import (
 	"context"
@@ -22,9 +22,9 @@ func (s *Service) afterEffectOutcome(ctx context.Context, env protocol.Envelope,
 	if outcome == nil {
 		return
 	}
-	if outcome.Refusal != "" {
+	if outcome.Decline != "" {
 		s.notifyMember(ctx, env.From, "effect_refused", env.TaskID,
-			fmt.Sprintf("effect %s for task %s refused: %s", env.Type, env.TaskID, outcome.Refusal),
+			fmt.Sprintf("effect %s for task %s refused: %s", env.Type, env.TaskID, outcome.Decline),
 			"effect-notice:"+env.ID+":refused")
 		return
 	}
@@ -51,7 +51,7 @@ func (s *Service) afterEffectOutcome(ctx context.Context, env protocol.Envelope,
 // FreezeEffects records an owner freeze of sensitive effects
 // (global/member/task scope) and alerts; UnfreezeEffects lifts
 // it. Only the owner's recorded decision moves either way —
-// the store refuses any other actor.
+// the store does not accept any other actor.
 func (s *Service) FreezeEffects(ctx context.Context, scope, subject, reason string) (store.EffectFreeze, error) {
 	return s.setEffectFreeze(ctx, scope, subject, reason, true)
 }

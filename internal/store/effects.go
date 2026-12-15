@@ -44,7 +44,7 @@ package store
 // decision; the effective decision derives from the latest
 // append-only redecision, overridden by the owner's decision.
 // Confirming during an active freeze, owner pause/gate, or on
-// a terminal task is refused and audited (effect_frozen); the
+// a terminal task is not accepted and audited (effect_frozen); the
 // member re-confirms after the stop lifts — the approval is
 // not consumed by the refused confirmation. An approval binds
 // the plan revision and context handle it was granted under;
@@ -56,7 +56,7 @@ package store
 // only the proposer may confirm their own effect, and only while
 // the task is in its execution phase (running/repair/stuck/
 // outcome_unknown — never once a result is in review, where a
-// fresh confirmation would bypass the gate). Phase 4 links the
+// fresh confirmation would go around the gate). Phase 4 links the
 // verification gate to this log: a result's executed_effects
 // claim must match it in both directions
 // (verifyExecutedEffectsTx, judged in applyResultTx after
@@ -118,12 +118,12 @@ type EffectEvent struct {
 type EffectOutcome struct {
 	Record    EffectRecord
 	Duplicate bool
-	// Refusal is set when the proposal/confirmation itself was
+	// Decline is set when the proposal/confirmation itself was
 	// refused (not the assignee, task not running, stale plan,
 	// handle mismatch, confirming a non-allowed effect,
 	// confirming under an active freeze): no effect row is
 	// written for a refused proposal.
-	Refusal string
+	Decline string
 }
 
 func (o EffectOutcome) DecisionPayload() task.EffectDecision {
@@ -259,7 +259,7 @@ func (s *Store) Effects(taskID string) ([]EffectRecord, error) {
 // the whole list from one return instead of one false commit
 // per effect. Claim length is bounded by max(MaxExecutedEffects,
 // confirmed count): a correct claim is always admissible however
-// large the log grew, while a fabricated mega-list is refused
+// large the log grew, while a fabricated mega-list is not accepted
 // before any per-id lookup. Honesty limit unchanged: an effect
 // executed off-bridge and never proposed is invisible here —
 // review and the log are the second line, not this check.
@@ -544,7 +544,7 @@ func applyEffectEventTx(tx *sql.Tx, env protocol.Envelope, event EffectEvent, no
 			map[string]any{"refusal": "task_not_found", "envelope_id": env.ID}, now); err != nil {
 			return EffectOutcome{}, err
 		}
-		return EffectOutcome{Refusal: "task_not_found"}, nil
+		return EffectOutcome{Decline: "task_not_found"}, nil
 	}
 	if event.Proposal != nil {
 		return proposeEffectTx(tx, t, env, *event.Proposal, now)
@@ -552,12 +552,12 @@ func applyEffectEventTx(tx *sql.Tx, env protocol.Envelope, event EffectEvent, no
 	return confirmEffectTx(tx, t, env, *event.Confirmation, now)
 }
 
-func effectRefusal(tx *sql.Tx, t Task, env protocol.Envelope, kind, refusal string, now time.Time) (EffectOutcome, error) {
+func effectDecline(tx *sql.Tx, t Task, env protocol.Envelope, kind, decline string, now time.Time) (EffectOutcome, error) {
 	if _, err := appendAuditTx(tx, env.From, kind, t.ID,
-		map[string]any{"refusal": refusal, "envelope_id": env.ID}, now); err != nil {
+		map[string]any{"refusal": decline, "envelope_id": env.ID}, now); err != nil {
 		return EffectOutcome{}, err
 	}
-	return EffectOutcome{Refusal: refusal}, nil
+	return EffectOutcome{Decline: decline}, nil
 }
 
 // effectApprovalKey binds a one-effect-once approval to the exact
@@ -698,14 +698,14 @@ func redecideEffectTx(tx *sql.Tx, t Task, env protocol.Envelope,
 
 func proposeEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, p task.EffectProposal, now time.Time) (EffectOutcome, error) {
 	if t.Assignee != env.From {
-		return effectRefusal(tx, t, env, "effect.refused", "not_assignee", now)
+		return effectDecline(tx, t, env, "effect.refused", "not_assignee", now)
 	}
 	contract, _ := EffectiveContract(t)
 	if p.ContextHandle != contract.ContextHandle {
-		return effectRefusal(tx, t, env, "effect.refused", "context_handle_mismatch", now)
+		return effectDecline(tx, t, env, "effect.refused", "context_handle_mismatch", now)
 	}
 	if p.PlanRevision != t.PlanRevision {
-		return effectRefusal(tx, t, env, "effect.refused", "stale_plan", now)
+		return effectDecline(tx, t, env, "effect.refused", "stale_plan", now)
 	}
 	if existing, found, err := effectByKeyTx(tx, t.ID, p.IdempotencyKey); err != nil {
 		return EffectOutcome{}, err
@@ -714,9 +714,9 @@ func proposeEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, p task.EffectPro
 			existing.Description != p.Description ||
 			existing.Target != p.Target ||
 			existing.From != env.From {
-			// Audited refusal, never silent: key reuse with
+			// Audited decline, never silent: key reuse with
 			// different content is exactly what the log is for.
-			return effectRefusal(tx, t, env, "effect.refused", "idempotency_conflict", now)
+			return effectDecline(tx, t, env, "effect.refused", "idempotency_conflict", now)
 		}
 		// Redelivery / re-proposal: the original effect stands,
 		// no new effects row. After the owner approves, this is
@@ -778,7 +778,7 @@ func proposeEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, p task.EffectPro
 	}
 	if t.State != TaskRunning && t.State != TaskRepair &&
 		t.State != TaskPausedOwner && t.State != TaskAwaitingOwnerApproval {
-		return effectRefusal(tx, t, env, "effect.refused", "task_not_running", now)
+		return effectDecline(tx, t, env, "effect.refused", "task_not_running", now)
 	}
 
 	decision := task.EffectAllow
@@ -850,17 +850,17 @@ func contractAllowsEffect(contract task.Contract, effect task.EffectType) bool {
 
 func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectConfirmation, now time.Time) (EffectOutcome, error) {
 	if t.Assignee != env.From {
-		return effectRefusal(tx, t, env, "effect.confirm_refused", "not_assignee", now)
+		return effectDecline(tx, t, env, "effect.confirm_refused", "not_assignee", now)
 	}
 	if c.PlanRevision != t.PlanRevision {
-		return effectRefusal(tx, t, env, "effect.confirm_refused", "stale_plan", now)
+		return effectDecline(tx, t, env, "effect.confirm_refused", "stale_plan", now)
 	}
 	record, found, err := effectByIDTx(tx, c.EffectID)
 	if err != nil {
 		return EffectOutcome{}, err
 	}
 	if !found || record.TaskID != t.ID || record.IdempotencyKey != c.IdempotencyKey {
-		return effectRefusal(tx, t, env, "effect.confirm_refused", "effect_not_found", now)
+		return effectDecline(tx, t, env, "effect.confirm_refused", "effect_not_found", now)
 	}
 	if record.From != env.From {
 		// Only the proposer confirms: a successor assignee must
@@ -869,10 +869,10 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 		// Legitimate takeover is a fresh proposal (and, for a
 		// sensitive effect, a fresh owner approval) in the new
 		// assignee's own name.
-		return effectRefusal(tx, t, env, "effect.confirm_refused", "not_proposer", now)
+		return effectDecline(tx, t, env, "effect.confirm_refused", "not_proposer", now)
 	}
 	if record.Decision != task.EffectAllow {
-		return effectRefusal(tx, t, env, "effect.confirm_refused", "effect_not_allowed", now)
+		return effectDecline(tx, t, env, "effect.confirm_refused", "effect_not_allowed", now)
 	}
 	if record.Confirmed {
 		// Idempotent re-confirmation: the first receipt stands,
@@ -886,7 +886,7 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 	}
 	if effectTaskBlocked(t) {
 		// Pause/gate/terminal beats an unconsumed approval at
-		// confirmation too: refused and audited, approval not
+		// confirmation too: not accepted and audited, approval not
 		// consumed; re-confirm only if the stop lifts (a
 		// terminal task never does).
 		if _, err := appendAuditTx(tx, env.From, "effect.confirm_refused", t.ID,
@@ -894,10 +894,10 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 				"task_state": string(t.State), "envelope_id": env.ID}, now); err != nil {
 			return EffectOutcome{}, err
 		}
-		return EffectOutcome{Record: record, Refusal: "effect_frozen"}, nil
+		return EffectOutcome{Record: record, Decline: "effect_frozen"}, nil
 	}
 	if !effectExecutionPhase(t) {
-		// Past execution (awaiting_review/tiebreak/escalated, or
+		// Past execution (awaiting_review/tiebreak/noted to the maestro, or
 		// not yet accepted): confirming now would create a
 		// confirmed effect the submitted result never declared,
 		// bypassing the gate. Refused and audited, approval not
@@ -908,11 +908,11 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 				"task_state": string(t.State), "envelope_id": env.ID}, now); err != nil {
 			return EffectOutcome{}, err
 		}
-		return EffectOutcome{Record: record, Refusal: "task_not_executing"}, nil
+		return EffectOutcome{Record: record, Decline: "task_not_executing"}, nil
 	}
 	if record.EffectType.Sensitive() {
 		// Freeze beats an unconsumed approval at confirmation
-		// too: refused and audited, approval not consumed;
+		// too: not accepted and audited, approval not consumed;
 		// the member re-confirms after the owner unfreezes.
 		frozen, scope, err := effectFrozenTx(tx, env.From, t.ID)
 		if err != nil {
@@ -924,7 +924,7 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 					"freeze_scope": scope, "envelope_id": env.ID}, now); err != nil {
 				return EffectOutcome{}, err
 			}
-			return EffectOutcome{Record: record, Refusal: "effect_frozen"}, nil
+			return EffectOutcome{Record: record, Decline: "effect_frozen"}, nil
 		}
 	}
 	if record.ApprovalID != "" {
@@ -937,7 +937,7 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 			return EffectOutcome{}, err
 		}
 		if !found || req.Kind != ApprovalKindEffect || req.State != ApprovalApproved {
-			return effectRefusal(tx, t, env, "effect.confirm_refused", "approval_not_live", now)
+			return effectDecline(tx, t, env, "effect.confirm_refused", "approval_not_live", now)
 		}
 		contract, _ := EffectiveContract(t)
 		var key effectApprovalKey
@@ -947,7 +947,7 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 			key.IdempotencyKey != record.IdempotencyKey || key.Member != record.From ||
 			key.PlanRevision != t.PlanRevision ||
 			key.ContextHandle != contract.ContextHandle {
-			return effectRefusal(tx, t, env, "effect.confirm_refused", "approval_binding_mismatch", now)
+			return effectDecline(tx, t, env, "effect.confirm_refused", "approval_binding_mismatch", now)
 		}
 		if _, err := consumeApprovalTx(tx, req.ID, ApprovalKindEffect, now); err != nil {
 			return EffectOutcome{}, err

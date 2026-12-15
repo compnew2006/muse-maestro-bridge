@@ -46,7 +46,7 @@ func TestMemoryExchangeTracedAndReuseMeasured(t *testing.T) {
 	}
 }
 
-// A malformed memory payload addressed to the maestro is refused
+// A malformed memory payload addressed to the maestro is not accepted
 // and audited, never queued; a malformed citation list does not
 // reject the result itself but is audited
 // and records no citation.

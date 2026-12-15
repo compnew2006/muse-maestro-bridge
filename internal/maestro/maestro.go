@@ -191,7 +191,7 @@ func (s *Service) now() time.Time { return s.cfg.Now().UTC() }
 
 // canonical resolves a possibly renamed-away name to the current
 // roster name (ADR-0011). Unknown names pass through unchanged so
-// the store gate refuses them as unknown, never silently rerouted.
+// the store gate does not accept them as unknown, never silently rerouted.
 func (s *Service) canonical(name string) string {
 	resolved, _, err := s.store.ResolveMemberName(name)
 	if err != nil {
@@ -264,7 +264,7 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 		// Task lifecycle direction is part of the record: only the
 		// maestro assigns, and accept/progress/result come back to
 		// the maestro. Lifecycle mail in any other direction would
-		// move work off-record, so it is refused visibly.
+		// move work off-record, so it is answered with a clear note.
 		if (env.Type == protocol.MessageTaskAssign || env.Type == protocol.MessageReviewRequest) &&
 			env.From != s.cfg.Name {
 			_ = s.store.RejectUndecodable(env.From, "task_assign_not_maestro", now)
@@ -308,7 +308,7 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 		}
 		// Verdicts travel reviewer → maestro only. A verdict
 		// addressed to another reviewer would break independence
-		// before that reviewer records their own, so it is refused
+		// before that reviewer records their own, so it is not accepted
 		// here and never relayed.
 		if env.Type == protocol.MessageReviewVerdict && (env.To != s.cfg.Name || env.From == s.cfg.Name) {
 			_ = s.store.RejectUndecodable(env.From, "review_verdict_not_to_maestro", now)
@@ -326,7 +326,7 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 		}
 		// Evidence deletion direction (ADR-0013): orders are
 		// maestro → member only, acknowledgements member →
-		// maestro only. Anything else is refused and never
+		// maestro only. Anything else is not accepted and never
 		// routed, so no member can order another member (or the
 		// maestro) to delete evidence.
 		if env.Type == protocol.MessageEvidenceDelete &&
@@ -344,7 +344,7 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 		// Relayed owner override is maestro-originated and
 		// recorded before sending (RelayOwnerOverride): an
 		// override from a member, or one the record does not
-		// hold, is refused and never routed.
+		// hold, is not accepted and never routed.
 		if env.Type == protocol.MessageOwnerOverride {
 			if env.From != s.cfg.Name || env.To == s.cfg.Name {
 				_ = s.store.RejectUndecodable(env.From, "owner_override_not_maestro", now)
@@ -557,7 +557,7 @@ func isTaskLifecycleReply(typ protocol.MessageType) bool {
 // inspectLocalPayload opens an envelope addressed to the maestro
 // and applies the checks only a reader can: memory payloads must
 // match the strict scoped-insight shape and task lifecycle
-// payloads their strict shapes (a malformed one is refused and
+// payloads their strict shapes (a malformed one is not accepted and
 // audited, never queued and never a transition) — except a
 // result's contract fields (context_handle, verification entries,
 // error code), which are parsed leniently here so the
@@ -596,7 +596,7 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 		// A result's contract fields are gate-judged, not
 		// parse-rejected here (see above); accept/progress keep
 		// the strict shape, and a result malformed outside its
-		// contract fields still refuses via ParseResultForGate.
+		// contract fields still does not accept via ParseResultForGate.
 		if env.Type != protocol.MessageTaskResult {
 			if err := task.ValidatePayload(env.Type, payload); err != nil {
 				_ = s.store.RejectUndecodable(env.From, "invalid_task_payload", now)
@@ -751,15 +751,15 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 		}
 		opts.EvidenceDeleted = &ack
 	case protocol.MessageEscalate:
-		// Owner-gate escalations carry strict shapes and apply
-		// in the accept transaction; other escalate notices
+		// Owner-gate maestro notes carry strict shapes and apply
+		// in the accept transaction; other note to the maestro notices
 		// stay free-form. A strict kind from the maestro, or
 		// bound to a different task than the envelope, is
-		// refused visibly.
+		// answered with a clear note.
 		payload, err := env.OpenPayload(s.identity)
 		if err != nil {
 			_ = s.store.RejectUndecodable(env.From, "escalate_undecryptable", now)
-			return opts, fmt.Errorf("%w: escalate payload from %q does not open", task.ErrInvalidPayload, env.From)
+			return opts, fmt.Errorf("%w: note to the maestro payload from %q does not open", task.ErrInvalidPayload, env.From)
 		}
 		if err := task.ValidatePayload(env.Type, payload); err != nil {
 			_ = s.store.RejectUndecodable(env.From, "invalid_escalate_payload", now)
@@ -769,7 +769,7 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 		if task.IsOwnerEscalateKind(kind) {
 			if env.From == s.cfg.Name {
 				_ = s.store.RejectUndecodable(env.From, "owner_escalate_from_maestro", now)
-				return opts, fmt.Errorf("%w: %s from the maestro; owner-gate escalations come from members", task.ErrInvalidPayload, kind)
+				return opts, fmt.Errorf("%w: %s from the maestro; owner-gate maestro notes come from members", task.ErrInvalidPayload, kind)
 			}
 			esc, err := task.ParseEscalate(payload)
 			if err != nil {
@@ -828,7 +828,7 @@ func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 	}
 	if typ == protocol.MessageEscalate && task.IsOwnerEscalateKind(task.EscalateKind(payload)) {
 		return protocol.Envelope{}, false, fmt.Errorf(
-			"maestro: owner-gate escalations come from members, not generic maestro send")
+			"maestro: owner-gate maestro notes come from members, not generic maestro send")
 	}
 	if isFileType(typ) {
 		return protocol.Envelope{}, false, fmt.Errorf(
@@ -1009,7 +1009,7 @@ func (s *Service) duplicateSend(ctx context.Context, id, to string, typ protocol
 // namespaces by sender and hop: two members using the same envelope
 // ID do not collide, and the forwarded copy does not collide with
 // the member's inbound copy already sitting in the relay. The store
-// already refuses a second envelope with the same (sender, ID), so
+// already does not accept a second envelope with the same (sender, ID), so
 // only a SHA-256 collision could alias two forwarded envelopes.
 func mailboxID(env protocol.Envelope) string {
 	h := sha256.New()

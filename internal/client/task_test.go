@@ -33,7 +33,7 @@ func TestTaskPayloadValidatedAtBothEnds(t *testing.T) {
 		To: "maestro", Type: protocol.MessageTaskAccept, TaskID: "task-1",
 		Payload: []byte(`{"accepted":true,"plan_revision":1}`),
 	}); err != nil {
-		t.Fatalf("valid accept refused: %v", err)
+		t.Fatalf("valid accept not accepted: %v", err)
 	}
 
 	// Inbound: a well-formed assign from the maestro queues as work;
@@ -43,7 +43,7 @@ func TestTaskPayloadValidatedAtBothEnds(t *testing.T) {
 	f.deliverFromMaestro("assign-bad", protocol.MessageTaskAssign, "task-2",
 		[]byte(`{"title":"t","goal":"g"}`))
 	// A well-formed but contract-less assign (pre-contract
-	// maestro) is refused visibly: unbounded work does not queue.
+	// maestro) is answered with a clear note: unbounded work does not queue.
 	f.deliverFromMaestro("assign-nocontract", protocol.MessageTaskAssign, "task-3",
 		[]byte(`{"title":"t","goal":"g","scope_of_work":"s","sensitivity":"normal","classification_reason":"routine","sensitive_actions":[],"owner_approval":"not_required","plan_revision":1,"side_effect_class":"repeatable","deliverable":"d","assignment_mode":"named"}`))
 	// Lifecycle replies addressed to a member are misdirected: the
@@ -96,7 +96,7 @@ func TestReviewPayloadValidatedAtBothEnds(t *testing.T) {
 		To: "maestro", Type: protocol.MessageReviewVerdict, TaskID: "task-1",
 		Payload: verdict,
 	}); err != nil {
-		t.Fatalf("valid verdict to maestro refused: %v", err)
+		t.Fatalf("valid verdict to maestro not accepted: %v", err)
 	}
 	if _, err := f.client.Send(ctx, client.SendParams{
 		To: "maestro", Type: protocol.MessageReviewRequest, TaskID: "task-1",

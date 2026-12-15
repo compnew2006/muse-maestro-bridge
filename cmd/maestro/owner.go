@@ -12,7 +12,7 @@ import (
 
 // Owner gate CLI (Task 9): list pending approvals, record the
 // owner's approve/reject, relay an owner override (pause/narrow/
-// escalate only), resume a pause, and lower sensitivity (owner
+// note to the maestro only), resume a pause, and lower sensitivity (owner
 // only). The local CLI is the trusted operator surface: an
 // owner-approve here records the owner's decision as reported to
 // the maestro agent — auditable, not cryptographic proof.

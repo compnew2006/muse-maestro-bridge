@@ -153,7 +153,7 @@ func TestQueueQuotaRejectsButDuplicateAndOverridePass(t *testing.T) {
 	if !res.Duplicate {
 		t.Fatal("duplicate under full queue not reported duplicate")
 	}
-	// Owner override bypasses the queue quota: stopping work must
+	// Owner override sits outside the queue quota: stopping work must
 	// never be blocked by a full queue.
 	override, err := protocol.NewEnvelope(protocol.EnvelopeParams{
 		ID: "ov-1", IdempotencyKey: "ov-1", From: "maestro", To: "reviewer-a",

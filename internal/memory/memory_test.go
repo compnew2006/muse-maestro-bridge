@@ -131,7 +131,7 @@ func TestValidatePayloadDispatch(t *testing.T) {
 	}
 	if err := ValidatePayload(protocol.MessageMemoryRefuse, protocol.ScopePairwise,
 		[]byte(`{"ask_id":"a","reason":"out_of_scope"}`), now); err != nil {
-		t.Fatalf("refuse: %v", err)
+		t.Fatalf("decline: %v", err)
 	}
 	// Non-memory types are not this package's schema (Task 7/8 own them).
 	if err := ValidatePayload(protocol.MessageTaskResult, protocol.ScopePairwise,

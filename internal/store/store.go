@@ -6,15 +6,15 @@
 //
 // The audit log is append-only in two layers: SQLite triggers abort
 // UPDATE and (outside a retention transaction) DELETE, and every
-// entry hashes the previous entry's hash, so an attacker who edits
+// entry hashes the previous entry's hash, so an outside sender who edits
 // the file directly is caught by VerifyAudit — provided the owner
 // periodically anchors the chain head outside the maestro (ADR-0006:
 // the chain alone cannot catch a compromised maestro that recomputes
-// it; the external anchor is what makes tampering detectable).
+// it; the external anchor is what makes later changes visible).
 //
 // No secrets rest here: invite secrets and mailbox tokens are never
 // stored (hashes only), private keys never enter this package, and
-// audit details are refused if they carry secret-looking keys.
+// audit details are not accepted if they carry secret-looking keys.
 package store
 
 import (

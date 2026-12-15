@@ -10,12 +10,12 @@
 // Trust: the maestro's public identity is pinned at init against a
 // fingerprint the owner supplied in the install prompt (ADR-0006);
 // other peers are pinned explicitly with their fingerprints. Mail
-// from an unpinned sender, mail bypassing the maestro, unsigned or
+// from an unpinned sender, mail outside the maestro route, unsigned or
 // unsealed content, and poison are rejected visibly (recorded
-// locally and escalated to the maestro), never woken. New work
-// beyond the load cap or inside quiet hours is refused visibly the
+// locally and noted to the maestro), never woken. New work
+// beyond the load cap or inside quiet hours is answered with a clear note the
 // same way, so the maestro can reassign instead of the work
-// silently queueing forever. Owner override is never refused.
+// silently queueing forever. Owner override is always accepted.
 //
 // No secrets rest here beyond the member's own identity file and
 // mailbox token file (both 0600, outside the repo): invite secrets
@@ -77,8 +77,8 @@ const (
 	// work cap, so a flood of replies cannot fill the disk.
 	hardPendingCap = 1000
 	// maxRejectedEscalationsPerHour bounds poison/foreign
-	// escalations so a flood cannot spam the maestro; refusals of
-	// legitimate work always escalate.
+	// maestro notes so a flood cannot spam the maestro; declines of
+	// legitimate work always note to the maestro.
 	maxRejectedEscalationsPerHour = 20
 )
 
@@ -188,7 +188,7 @@ func (cfg config) quietNow(now time.Time) bool {
 }
 
 // Init creates the identity (0600), the local database, and pins
-// the maestro. It refuses to overwrite anything: re-running init
+// the maestro. It keeps the existing file instead of overwriting anything: re-running init
 // on an initialized client is an error, never a silent reset.
 func Init(opts InitOptions) (*Client, error) {
 	if opts.DBPath == "" || opts.IdentityPath == "" || opts.TokenPath == "" {
@@ -806,7 +806,7 @@ func (c *Client) AddPeer(pub protocol.PublicIdentity, fingerprint string, replac
 }
 
 // RevokePeer stops trusting a peer: its mail becomes
-// unknown-sender rejections and sends to it refuse.
+// unknown-sender rejections and sends to it decline.
 func (c *Client) RevokePeer(member string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -861,7 +861,7 @@ type Status struct {
 }
 
 // Status reads current state, including visible failure and
-// refusal/rejection counts.
+// decline/rejection counts.
 func (c *Client) Status() (Status, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1027,7 +1027,7 @@ func loadIdentityFile(path string) (*protocol.Identity, error) {
 }
 
 // writeFileExclusive writes a secret file 0600 with fsync of the
-// file and its directory, refusing to overwrite.
+// file and its directory, keeping the existing file instead of overwriting.
 func writeFileExclusive(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err

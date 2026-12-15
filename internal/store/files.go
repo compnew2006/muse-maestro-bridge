@@ -93,7 +93,7 @@ type Artifact struct {
 // and deciding conflict against the canonical base) or a chunk
 // (storing it, and on the last one assembling + hash-verifying
 // into the version's content). It runs inside the accept
-// transaction after authentication and dedup. A refusal here rolls
+// transaction after authentication and dedup. A decline here rolls
 // the acceptance back: the envelope is not queued and its
 // idempotency key is not burned, so a corrected resend works; the
 // maestro layer audits the rejection reason.

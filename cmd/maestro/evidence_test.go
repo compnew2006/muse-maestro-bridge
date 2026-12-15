@@ -11,7 +11,7 @@ import (
 	"wakilmesh/internal/store"
 )
 
-// Evidence CLI (ADR-0012): export is 0600, refuses overwrite, and
+// Evidence CLI (ADR-0012): export is 0600, does not accept overwrite, and
 // is audited; purge waits for the owner gate and executes once.
 func TestEvidenceExportAndPurgeCLI(t *testing.T) {
 	c := newCLI(t)
@@ -37,7 +37,7 @@ func TestEvidenceExportAndPurgeCLI(t *testing.T) {
 		"--scope-of-work", "read only", "--deliverable", "summary with evidence",
 		"--classification-reason", "routine audit")
 
-	// Purge of a non-terminal task refuses.
+	// Purge of a non-terminal task does not accept.
 	if code := c.run("evidence-purge", "--db", c.db, "--task", "task-1",
 		"--reason", "too early"); code == 0 {
 		t.Fatal("purge of assigned task accepted")
@@ -57,7 +57,7 @@ func TestEvidenceExportAndPurgeCLI(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), `"correct totals"`) {
 		t.Fatalf("export content: %v %s", err, raw)
 	}
-	// Refuses to overwrite.
+	// Keeps the existing file instead of overwriting.
 	if code := c.run("evidence-export", "--db", c.db, "--identity", c.ident,
 		"--task", "task-1", "--out", outPath); code == 0 {
 		t.Fatal("export overwrote an existing file")

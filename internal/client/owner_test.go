@@ -10,7 +10,7 @@ import (
 )
 
 // Owner-gate direction at the member end: a member never sends
-// owner.override or an assign, owner-gate escalations go to the
+// owner.override or an assign, owner-gate maestro notes go to the
 // maestro alone, a pending sensitive assign is rejected visibly,
 // and the strict report helpers build valid shapes.
 func TestOwnerGateDirectionAtClient(t *testing.T) {
@@ -32,11 +32,11 @@ func TestOwnerGateDirectionAtClient(t *testing.T) {
 	}
 	if _, err := f.client.ReportDirect(ctx, "task-1", task.DirectPause,
 		"owner told me to stop", "", "", "direct-1"); err != nil {
-		t.Fatalf("direct report refused: %v", err)
+		t.Fatalf("direct report not accepted: %v", err)
 	}
 	if _, err := f.client.RequestOwnerApproval(ctx, "task-1",
 		"about to pay", []task.SensitiveAction{task.SensitiveMoney}, "approval-1"); err != nil {
-		t.Fatalf("approval request refused: %v", err)
+		t.Fatalf("approval request not accepted: %v", err)
 	}
 	if _, err := f.client.RequestOwnerApproval(ctx, "task-1",
 		"nothing named", nil, "approval-2"); err == nil {
@@ -61,10 +61,10 @@ func TestOwnerGateDirectionAtClient(t *testing.T) {
 	}
 }
 
-// Escalate senders set the structured code where one applies
+// Note to the maestro senders set the structured code where one applies
 // (ADR-0008): approval request and sensitivity raise default to
-// permission_denied, a direct escalate report to blocked, an
-// explicit code wins, and a wrong-category code is refused
+// permission_denied, a direct note to the maestro report to blocked, an
+// explicit code wins, and a wrong-category code is not accepted
 // before sealing.
 func TestOwnerEscalateCodesSetBySender(t *testing.T) {
 	f := newFixture(t, nil)
@@ -82,13 +82,13 @@ func TestOwnerEscalateCodesSetBySender(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := f.client.ReportDirect(ctx, "task-1", task.DirectEscalate,
-		"owner said escalate", "", "", "direct-code-1"); err != nil {
+		"owner said note to the maestro", "", "", "direct-code-1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.client.RequestOwnerApprovalWithCode(ctx, "task-1",
 		"about to pay", []task.SensitiveAction{task.SensitiveMoney},
 		task.ErrCodeHonestError, "approval-code-bad"); err == nil {
-		t.Fatal("gate code accepted as escalate code")
+		t.Fatal("gate code accepted as maestro-note code")
 	}
 
 	codes := map[string]task.ErrorCode{}
@@ -102,13 +102,13 @@ func TestOwnerEscalateCodesSetBySender(t *testing.T) {
 		}
 		esc, err := task.ParseEscalate(plain)
 		if err != nil {
-			continue // non-owner-gate escalate notices
+			continue // non-owner-gate note to the maestro notices
 		}
 		codes[esc.Kind] = esc.Code
 	}
 	if codes[task.EscalateOwnerApproval] != task.ErrCodePermissionDenied ||
 		codes[task.EscalateSensitivityRaise] != task.ErrCodeBlockerOwner ||
 		codes[task.EscalateOwnerOverrideDirect] != task.ErrCodeBlocked {
-		t.Fatalf("escalate codes on the wire = %v", codes)
+		t.Fatalf("maestro-note codes on the wire = %v", codes)
 	}
 }

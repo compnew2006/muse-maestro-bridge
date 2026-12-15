@@ -81,7 +81,7 @@ func (c *Client) JoinMailbox(ctx context.Context, invite string) error {
 		return errors.New("client: mailbox token supplied by environment; join-mailbox would shadow it")
 	}
 	if _, err := os.Stat(c.tokenPath); err == nil {
-		return fmt.Errorf("client: token file %s already exists; refusing to redeem another invite", c.tokenPath)
+		return fmt.Errorf("client: token file %s already exists; choosing not to redeem another invite", c.tokenPath)
 	}
 	if err := writeFileExclusive(c.tokenPath, nil, 0o600); err != nil {
 		return err
@@ -216,7 +216,7 @@ func (c *Client) announceLocked(ctx context.Context) error {
 }
 
 // Heartbeat sends a sealed heartbeat: skill version plus the
-// envelope IDs durably received (accepted or visibly refused), so
+// envelope IDs durably received (accepted or visibly not accepted), so
 // the maestro stops redelivering them. Unknown-sender rejections
 // are deliberately not acked: pinning the peer plus a maestro
 // redelivery must still deliver that mail.
@@ -332,7 +332,7 @@ func (c *Client) sendDirectLocked(ctx context.Context, env protocol.Envelope) er
 
 // queueOutbound durably queues one sealed envelope for the relay.
 // payload is the plaintext (for the idempotency content hash);
-// pass nil for join/escalation envelopes whose content hash is the
+// pass nil for join/note to the maestro envelopes whose content hash is the
 // wire itself.
 func (c *Client) queueOutbound(env protocol.Envelope, purpose string, payload []byte) error {
 	wire, err := protocol.Encode(env)
@@ -344,7 +344,7 @@ func (c *Client) queueOutbound(env protocol.Envelope, purpose string, payload []
 			mailbox.ErrTooLarge, len(wire), mailbox.MaxBody)
 	}
 	// Operating limit: pending outbound is hard-capped so a dead
-	// relay cannot fill the disk; the refusal is visible to the
+	// relay cannot fill the disk; the decline is visible to the
 	// sender instead of silent unbounded queueing. Join mail is
 	// exempt (one envelope, needed to recover).
 	if purpose != "join" {
@@ -465,7 +465,7 @@ func (c *Client) Send(ctx context.Context, params SendParams) (SendResult, error
 	}
 	// Owner intervention direction (Task 9): a member never sends
 	// owner.override (relayed claims are maestro-originated and
-	// recorded), never assigns, and owner-gate escalations go to
+	// recorded), never assigns, and owner-gate maestro notes go to
 	// the maestro alone, bound to the envelope task.
 	if params.Type == protocol.MessageOwnerOverride {
 		return SendResult{}, fmt.Errorf("client: owner.override comes only from the maestro; report direct intervention with owner-direct-report")
@@ -486,14 +486,14 @@ func (c *Client) Send(ctx context.Context, params SendParams) (SendResult, error
 	if params.Type == protocol.MessageEscalate &&
 		task.IsOwnerEscalateKind(task.EscalateKind(params.Payload)) {
 		if params.To != c.maestroName {
-			return SendResult{}, fmt.Errorf("client: owner-gate escalation goes to the maestro only, not %q", params.To)
+			return SendResult{}, fmt.Errorf("client: owner-gate note to the maestro goes to the maestro only, not %q", params.To)
 		}
 		esc, err := task.ParseEscalate(params.Payload)
 		if err != nil {
 			return SendResult{}, err
 		}
 		if params.TaskID != esc.TaskID {
-			return SendResult{}, fmt.Errorf("client: owner-gate escalation envelope task %q != payload task %q",
+			return SendResult{}, fmt.Errorf("client: owner-gate note to the maestro envelope task %q != payload task %q",
 				params.TaskID, esc.TaskID)
 		}
 	}
@@ -655,7 +655,7 @@ type PollResult struct {
 
 // PollOnce pulls the relay inbox, durably queues accepted mail
 // (fsync via synchronous=FULL commit) before acking each relay
-// message, records refusals/rejections visibly, escalates them to
+// message, records refusals/rejections visibly, notes them to
 // the maestro, and flushes outbound. A crash or ack failure
 // redelivers; dedup absorbs the repeat without a second wake.
 func (c *Client) PollOnce(ctx context.Context) (PollResult, error) {
@@ -763,7 +763,7 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 		})
 	}
 	// All legitimate mail arrives relayed by the maestro (routing +
-	// audit). Direct peer mail bypassing the maestro is foreign.
+	// audit). Direct peer mail outside the maestro route is foreign.
 	if msg.Sender != c.maestroName {
 		return reject("sender_mismatch", false)
 	}
@@ -876,7 +876,7 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 		if assign.Contract == nil {
 			// Agent Contract Protocol (ADR-0008): every task
 			// travels with its contract. A contract-less assign
-			// is a pre-contract maestro; refuse visibly rather
+			// is a pre-contract maestro; answer with a clear note rather
 			// than execute unbounded work. (Legacy stored
 			// payloads still parse at the maestro, which fills
 			// the default before sending.)
@@ -938,7 +938,7 @@ func (c *Client) processMessage(msg mailbox.Message) (processOutcome, error) {
 			_ = existingDigest
 			if conflict {
 				// Same key/ID, different content: conflict. Keep
-				// the original, escalate, heartbeat-ack this ID.
+				// the original, note to the maestro, heartbeat-ack this ID.
 				if _, err := tx.Exec(`INSERT OR IGNORE INTO heartbeat_acks (envelope_id)
 					VALUES (?)`, env.ID); err != nil {
 					return err
@@ -1025,13 +1025,13 @@ func stateKind(state string) string {
 }
 
 // acceptState decides pending vs visibly refused for verified
-// mail: quiet hours and the load cap refuse new work; the hard cap
-// refuses everything except owner override.
+// mail: quiet hours and the load cap decline new work; the hard cap
+// does not accept everything except owner override.
 func (c *Client) acceptState(tx *sql.Tx, cfg config, env protocol.Envelope, now time.Time) (state, reason string, ackToMaestro bool) {
 	if env.Type == protocol.MessageOwnerOverride ||
 		env.Type == protocol.MessageEvidenceDelete {
 		// Owner intervention and signed deletion orders are
-		// never refused for load or quiet hours.
+		// always accepted for load or quiet hours.
 		return StatePending, "", true
 	}
 	var total int
@@ -1071,8 +1071,8 @@ type rejectedRecord struct {
 }
 
 // recordRejected stores a visible rejection (metadata only) and
-// escalates it to the maestro, rate-limited. A redelivery of the
-// same rejected envelope is a duplicate, not a second escalation.
+// notes it to the maestro, rate-limited. A redelivery of the
+// same rejected envelope is a duplicate, not a second note to the maestro.
 func (c *Client) recordRejected(rec rejectedRecord) (processOutcome, error) {
 	var outcome processOutcome
 	err := c.tx(func(tx *sql.Tx) error {
@@ -1119,10 +1119,10 @@ func (c *Client) recordRejected(rec rejectedRecord) (processOutcome, error) {
 	return outcome, err
 }
 
-// escalateTx queues a sealed escalation to the maestro inside the
-// caller's transaction, so a refusal/rejection and its visible
+// escalateTx queues a sealed note to the maestro inside the
+// caller's transaction, so a decline/rejection and its visible
 // report commit together. Deterministic IDs dedup redeliveries.
-// Rejection escalations are rate-limited; work refusals are not.
+// Rejection maestro notes are rate-limited; work refusals are not.
 func (c *Client) escalateTx(tx *sql.Tx, kind, reason string, env protocol.Envelope, now time.Time, rateLimited bool) (bool, error) {
 	if rateLimited {
 		var recent int
@@ -1130,7 +1130,7 @@ func (c *Client) escalateTx(tx *sql.Tx, kind, reason string, env protocol.Envelo
 			WHERE purpose = 'escalate-rejected' AND created_at > ?`,
 			now.Add(-time.Hour).UnixNano()).Scan(&recent)
 		if recent >= maxRejectedEscalationsPerHour {
-			c.logger.Warn("rejection escalation suppressed by rate limit",
+			c.logger.Warn("rejection note to the maestro suppressed by rate limit",
 				"envelope", env.ID, "reason", reason)
 			return false, nil
 		}

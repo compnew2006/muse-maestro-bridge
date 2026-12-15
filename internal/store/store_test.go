@@ -130,7 +130,7 @@ func TestRosterRegisterConfirmRoleChangeLoggedAndRevoke(t *testing.T) {
 	if _, err := st.RegisterMember(worker.Public(), "skill-1", nil, "owner", t0); err != nil {
 		t.Fatal(err)
 	}
-	// Different keys under the same name are refused.
+	// Different keys under the same name are not accepted.
 	other := mustIdentity(t, "worker-a", protocol.RoleWorker)
 	if _, err := st.RegisterMember(other.Public(), "", nil, "owner", t0); err == nil {
 		t.Fatal("silent key replacement accepted")
@@ -392,7 +392,7 @@ func TestAuditAppendOnlyHashChainAndAnchor(t *testing.T) {
 	if err := st.VerifyAnchor(bad); err == nil {
 		t.Fatal("wrong anchor verified")
 	}
-	// Secret-looking detail keys are refused.
+	// Secret-looking detail keys are not accepted.
 	if _, err := st.AppendAudit("maestro", "x", "y", map[string]any{"invite_secret": "abc"}, t0); err == nil {
 		t.Fatal("secret detail accepted into audit")
 	}
@@ -408,7 +408,7 @@ func TestAuditAppendOnlyHashChainAndAnchor(t *testing.T) {
 	if _, err := raw.Exec(`DELETE FROM audit WHERE seq=1`); err == nil {
 		t.Fatal("direct audit DELETE succeeded")
 	}
-	// An attacker with file write who drops the trigger and edits a
+	// An outside sender with file write who drops the trigger and edits a
 	// row is caught by the hash chain.
 	if _, err := raw.Exec(`DROP TRIGGER audit_no_update`); err != nil {
 		t.Fatal(err)
@@ -467,7 +467,7 @@ func TestBackupRestoreToCleanDirectory(t *testing.T) {
 	if err := st2.VerifyAnchor(manifest.AuditAnchor); err != nil {
 		t.Fatal(err)
 	}
-	// Restore refuses to overwrite an existing database.
+	// Restore keeps the existing file instead of overwriting an existing database.
 	if _, err := RestoreBackup(backupPath, destDir); err == nil {
 		t.Fatal("restore overwrote an existing database")
 	}
@@ -597,7 +597,7 @@ func TestRotationResetsConfirmation(t *testing.T) {
 	if got.Fingerprint != fresh.Fingerprint() {
 		t.Fatal("rotation did not install new keys")
 	}
-	// A forged rotation (not signed by the old key) is refused.
+	// A forged rotation (not signed by the old key) is not accepted.
 	_, forged, err := protocol.RotateIdentity(fresh, t0)
 	if err != nil {
 		t.Fatal(err)
@@ -622,7 +622,7 @@ func TestInviteAndRegisterRejectMailboxIncompatibleNames(t *testing.T) {
 		t.Fatal("mailbox-incompatible member registered")
 	}
 	if _, err := issueInviteApproved(t, st, "worker-a", protocol.RoleWorker, time.Hour, t0); err != nil {
-		t.Fatalf("valid invite refused: %v", err)
+		t.Fatalf("valid invite not accepted: %v", err)
 	}
 }
 

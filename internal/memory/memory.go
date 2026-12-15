@@ -1,5 +1,5 @@
 // Package memory is the RoMem-lite minimum (ADR-0002): the strict
-// payload shapes for memory.ask / memory.answer / memory.refuse, the
+// payload shapes for memory.ask / memory.answer / memory.decline, the
 // scope-visibility rule for a scoped insight, and the citation
 // extraction that lets the maestro measure whether scoped answers
 // are actually reused in later work.
@@ -30,12 +30,12 @@ import (
 )
 
 // ErrInvalidPayload marks a memory payload that fails the strict
-// scoped-insight shape: refused visibly at whichever end can read
+// scoped-insight shape: answered with a clear note at whichever end can read
 // it, audited as a rejection, never queued as work.
 var ErrInvalidPayload = errors.New("memory: invalid payload")
 
 // Payload size caps. An insight is a summary; anything larger is a
-// dump wearing an answer's clothes and is refused at both ends.
+// dump wearing an answer's clothes and is not accepted at both ends.
 const (
 	MaxQuestionBytes  = 2000
 	MaxWhyBytes       = 1000
@@ -64,7 +64,7 @@ func (c Confidence) Valid() bool {
 	return false
 }
 
-// RefuseReason is deliberately a closed, generic set: a refusal
+// RefuseReason is deliberately a closed, generic set: a decline
 // must not leak what it is protecting through a free-text reason.
 type RefuseReason string
 
@@ -95,7 +95,7 @@ type Ask struct {
 // record. AskID is the envelope ID of the memory.ask it answers, so
 // the pair can be correlated and the answer cited later by its own
 // envelope ID. Subteam names the members a subteam-scoped insight
-// may spread to; it is required for that scope and forbidden for
+// may spread to; it is required for that scope and outside the agreed scope for
 // narrower ones, so a pairwise answer cannot smuggle a wider list.
 type Answer struct {
 	AskID      string         `json:"ask_id"`
@@ -107,9 +107,9 @@ type Answer struct {
 	Subteam    []string       `json:"subteam,omitempty"`
 }
 
-// Refuse is a memory.refuse payload: a designed, normal path, with
+// Decline is a memory.decline payload: a designed, normal path, with
 // a generic reason only.
-type Refuse struct {
+type Decline struct {
 	AskID  string       `json:"ask_id"`
 	Reason RefuseReason `json:"reason"`
 }
@@ -220,17 +220,17 @@ func ParseAnswer(payload []byte, envelopeScope protocol.Scope, now time.Time) (A
 	return ans, nil
 }
 
-// ParseRefuse strictly decodes and validates a memory.refuse payload.
-func ParseRefuse(payload []byte) (Refuse, error) {
-	var ref Refuse
+// ParseRefuse strictly decodes and validates a memory.decline payload.
+func ParseRefuse(payload []byte) (Decline, error) {
+	var ref Decline
 	if err := decodeStrict(payload, &ref); err != nil {
-		return Refuse{}, err
+		return Decline{}, err
 	}
 	if err := requireID("ask_id", ref.AskID); err != nil {
-		return Refuse{}, err
+		return Decline{}, err
 	}
 	if !ref.Reason.Valid() {
-		return Refuse{}, fmt.Errorf("memory: unknown refuse reason %q", ref.Reason)
+		return Decline{}, fmt.Errorf("memory: unknown decline reason %q", ref.Reason)
 	}
 	return ref, nil
 }
@@ -238,7 +238,7 @@ func ParseRefuse(payload []byte) (Refuse, error) {
 // ValidatePayload validates a payload if its type is a memory type;
 // other types belong to their own schemas (Task 7/8) and pass. Both
 // send paths and the client receive path call this, so a malformed
-// or raw-carrying memory payload is refused visibly at whichever
+// or raw-carrying memory payload is answered with a clear note at whichever
 // end can read it.
 func ValidatePayload(typ protocol.MessageType, scope protocol.Scope, payload []byte, now time.Time) error {
 	var err error

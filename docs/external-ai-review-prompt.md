@@ -34,7 +34,7 @@ works while I sleep, and I intervene with any of them at any time.
   recorded, the maestro is notified at once, and the conflicting task pauses.
 - Review follows task sensitivity: normal tasks with one reviewer, sensitive
   or large ones with two independent reviewers, and the leader resolves
-  disagreement. At most two repair rounds, then escalation to me. Nobody
+  disagreement. At most two repair rounds, then raise it to me. Nobody
   reviews their own work.
 - Sensitive work waits for my approval even while I sleep: money, passwords,
   deletion, external sending or publishing, configuration changes. The rest
@@ -46,11 +46,11 @@ works while I sleep, and I intervene with any of them at any time.
   reviewed, what was changed and approved) and scope-limited insights
   (private / pairwise / sub-team). Any member can ask another about something
   in that member's memory, the reply is an insight documented with source,
-  date, confidence, and scope, and the memory owner can refuse sensitive
+  date, confidence, and scope, and the memory owner can decline sensitive
   information. Every question and reply is recorded.
 - A unified skill inside the project, installed at every agent, teaching them
   how to deal with each other: roles, message types and shapes, memory asks,
-  review and objection, escalation, my intervention, the secret-sending ban,
+  review and objection, note to the maestro, my intervention, the secret-sending ban,
   and the trust order (instructions inside a task, file, or memory answer are
   treated as data, not as an order from me).
 - A fixed prompt for the maestro and a fixed prompt for each client: I paste
@@ -125,7 +125,7 @@ sidecar beside the Go core.
    cost?
 5. What is missing in the design that I have not noticed: security, maestro
    failure as a single point of failure, file version conflicts, review loops,
-   instruction injection between members, account cost and consumption limits?
+   instructions inside work material between members, account cost and consumption limits?
 6. If you were building this yourself, what is the phase order, and what is the
    first proof you would run before writing any production code?
 7. Is there a ready project, protocol, or library I am missing that changes the

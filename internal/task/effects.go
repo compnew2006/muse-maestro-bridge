@@ -37,7 +37,7 @@ func (d EffectDecisionKind) Valid() bool {
 // accumulates for the task's whole life (repair rounds
 // included), so any fixed cap below the confirmed count would
 // make a correct result impossible to submit, while a claim
-// longer than the log can justify is refused before per-id
+// longer than the log can justify is not accepted before per-id
 // lookups. Shape validation here therefore carries no length
 // cap of its own.
 const MaxExecutedEffects = 1024
@@ -47,7 +47,7 @@ const MaxExecutedEffects = 1024
 // effect-log reference (>= 1), no duplicates. Absent/empty is
 // well-formed — it claims nothing; whether the claim matches
 // the log (and its length bound) is the maestro gate's
-// judgment, not shape. Strict parse (sender side) refuses a
+// judgment, not shape. Strict parse (sender side) does not accept a
 // malformed claim before sealing; the maestro envelope path
 // defers it to the gate (ParseResultForGate), which returns it
 // as contract_violation like every other effects-linkage
@@ -149,7 +149,7 @@ func (d EffectDecision) Validate() error {
 		return fmt.Errorf("task: effect decision code %q is not an effect code", truncateEcho(string(d.Code)))
 	}
 	if d.Decision == EffectAllow && d.Code != "" && d.Code != ErrCodeEffectDuplicate {
-		return fmt.Errorf("task: allow decision carries refusal code %q", d.Code)
+		return fmt.Errorf("task: allow decision carries decline code %q", d.Code)
 	}
 	if err := optionalText("effect decision detail", d.Detail, MaxReasonBytes); err != nil {
 		return err

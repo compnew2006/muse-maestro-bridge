@@ -44,7 +44,7 @@ const (
 )
 
 // Sentinel errors. Callers map these to generic external responses
-// where distinguishing them would help an attacker (invites), and log
+// where distinguishing them would help an outside sender (invites), and log
 // the specific cause in the audit log.
 var (
 	ErrUnsupportedVersion  = errors.New("protocol: unsupported envelope version")
@@ -615,7 +615,7 @@ func (d *Deduper) CheckAndRecord(env Envelope) (duplicate bool, err error) {
 // Receiver is the inbound gate: registry membership, revocation, and
 // signature are checked before an envelope's idempotency key is
 // recorded, so rejected mail never burns a key and foreign mail is
-// refused before it can wake anyone (Task 4 builds on this).
+// not accepted before it can wake anyone (Task 4 builds on this).
 type Receiver struct {
 	registry *Registry
 	deduper  *Deduper

@@ -227,7 +227,7 @@ func TestSensitiveReviewInsufficientReviewersAlerts(t *testing.T) {
 
 // Verdicts travel reviewer → maestro only: a verdict addressed to
 // another reviewer (independence breach) and a generic maestro
-// send that bypasses the review record are both refused.
+// send that sits outside the review record are both not accepted.
 func TestReviewDirectionEnforced(t *testing.T) {
 	f := newFixture(t, Config{})
 	f.registerDirect(t)
@@ -246,12 +246,12 @@ func TestReviewDirectionEnforced(t *testing.T) {
 	if _, _, err := f.svc.SendAsMaestro(context.Background(), "reviewer-a",
 		protocol.MessageReviewRequest, "task-s", protocol.ScopePairwise, "",
 		[]byte(`{"result_ref":"env-result-task-s","criteria":"c","sensitivity":"sensitive","round":1,"result":{"outcome":"o","evidence":"e","open_risks":[],"plan_revision":1}}`)); err == nil {
-		t.Fatal("generic send bypassed the review record")
+		t.Fatal("generic send went around the review record")
 	}
-	// Self-review verdict from the executor is refused on record.
+	// Self-review verdict from the executor is not accepted on record.
 	res := f.submitFrom(t, f.worker, "env-self", protocol.MessageReviewVerdict, "task-s",
 		[]byte(`{"verdict":"accept","reason":"mine is great","findings":[],"result_ref":"env-result-task-s","round":1}`))
-	if res.TaskOutcome == nil || res.TaskOutcome.Refusal != "self_review" {
+	if res.TaskOutcome == nil || res.TaskOutcome.Decline != "self_review" {
 		t.Fatalf("self verdict outcome = %+v", res.TaskOutcome)
 	}
 }

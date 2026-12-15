@@ -16,7 +16,7 @@ import (
 // Evidence access (ADR-0012): file.request distributes only to
 // the artifact's submitter/creator and its task's participants.
 // A member with no part in the task gets a visible, audited
-// refusal and no bytes; the owner export carries the result
+// decline and no bytes; the owner export carries the result
 // content sealed to the maestro and names member-sealed copies
 // without fabricating them.
 func TestFileRequestAccessCheckedAndExport(t *testing.T) {
@@ -61,8 +61,8 @@ func TestFileRequestAccessCheckedAndExport(t *testing.T) {
 		return types
 	}
 
-	// Reviewer-a has no seat and no part in task-1: refused, no
-	// manifest/chunk distribution queued, refusal audited.
+	// Reviewer-a has no seat and no part in task-1: not accepted, no
+	// manifest/chunk distribution queued, decline audited.
 	request(f.reviewer, "req-reviewer")
 	for _, typ := range pendingTypes("reviewer-a") {
 		if typ == string(protocol.MessageFileManifest) || typ == string(protocol.MessageFileChunk) {
@@ -80,7 +80,7 @@ func TestFileRequestAccessCheckedAndExport(t *testing.T) {
 		}
 	}
 	if !refused {
-		t.Fatal("artifact request refusal not audited")
+		t.Fatal("artifact request decline not audited")
 	}
 
 	// The submitter/assignee fetches fine: distribution queued.
@@ -147,7 +147,7 @@ func TestFileRequestAccessCheckedAndExport(t *testing.T) {
 }
 
 // ADR-0013: participant access expires 30 days after closure
-// (visible audited refusal, no bytes), retention warns then
+// (visible audited decline, no bytes), retention warns then
 // purges, deletion orders block on a stale skill and send after
 // the member updates, and the signed ack closes the order.
 func TestParticipantExpiryRetentionAndDeletionOrders(t *testing.T) {
@@ -176,7 +176,7 @@ func TestParticipantExpiryRetentionAndDeletionOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Day 31: the submitter's fetch is refused as expired.
+	// Day 31: the submitter's fetch is not accepted as expired.
 	f.now = closed.Add(31 * 24 * time.Hour)
 	rp, _ := files.MarshalRequest(files.Request{ArtifactID: "art-1", Version: 0})
 	f.submitFrom(t, f.worker, "req-expired", protocol.MessageFileRequest, "task-1", rp)
@@ -194,15 +194,15 @@ func TestParticipantExpiryRetentionAndDeletionOrders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expiredRefusal := false
+	expiredDecline := false
 	for _, e := range audit {
 		if e.Kind == "artifact.request_refused" &&
 			strings.Contains(e.Detail, "participant_access_expired") {
-			expiredRefusal = true
+			expiredDecline = true
 		}
 	}
-	if !expiredRefusal {
-		t.Fatal("expired-access refusal not audited with its reason")
+	if !expiredDecline {
+		t.Fatal("expired-access decline not audited with its reason")
 	}
 	// Owner/maestro distribution does not expire.
 	if err := f.svc.SendArtifact(ctx, "worker-a", "art-1", 1, "owner-send"); err != nil {

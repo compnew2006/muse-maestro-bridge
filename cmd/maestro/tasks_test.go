@@ -83,7 +83,7 @@ func TestTaskCLI(t *testing.T) {
 	if !strings.Contains(out, "dispatched 0") {
 		t.Fatalf("dispatch output: %s", out)
 	}
-	// Resolve on a task whose outcome is not unknown is refused.
+	// Resolve on a task whose outcome is not unknown is not accepted.
 	if code := c.run("task-resolve", "--db", c.db, "--identity", c.ident,
 		"--task", "task-1", "--resolution", "happened", "--reason", "x"); code == 0 {
 		t.Fatal("resolve of non-unknown outcome accepted via CLI")
@@ -96,7 +96,7 @@ func TestTaskCLI(t *testing.T) {
 }
 
 // ADR-0009: --allowed-effects="" is an explicit empty declaration
-// and is refused, not silently widened to the default.
+// and is not accepted, not silently widened to the default.
 func TestTaskAssignExplicitEmptyAllowedEffectsRefused(t *testing.T) {
 	c := newCLI(t)
 	c.init()

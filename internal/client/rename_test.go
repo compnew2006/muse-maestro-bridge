@@ -317,7 +317,7 @@ func TestDaemonAdoptsRenameFromAnotherProcess(t *testing.T) {
 }
 
 // Chain A->B->C: every previous name stays acceptable for mail;
-// owner is refused, and renaming back to a previous name works
+// owner is not accepted, and renaming back to a previous name works
 // (following a maestro rename-back after release).
 func TestClientRenameChainPreviousNames(t *testing.T) {
 	f := newFixture(t, nil)

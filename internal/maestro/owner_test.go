@@ -45,7 +45,7 @@ func TestSensitiveAssignWaitsForOwnerApproval(t *testing.T) {
 		t.Fatalf("no owner gate alert: %+v", alerts)
 	}
 	// Maestro cannot approve its own gate (store actor check via
-	// a second decision after approval also refuses).
+	// a second decision after approval also does not accept).
 	if _, _, err := f.svc.DecideOwnerApproval(ctx, created.OwnerApprovalID, true, "owner approved payment"); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestSensitiveAssignWaitsForOwnerApproval(t *testing.T) {
 }
 
 // Relayed override pauses/narrows only, is recorded before
-// sending, and generic send cannot bypass the record. Direct
+// sending, and generic send cannot go around the record. Direct
 // intervention alerts immediately and cannot be resumed by
 // maestro/relayed claim.
 func TestRelayedAndDirectOverrideAuthority(t *testing.T) {
@@ -95,11 +95,11 @@ func TestRelayedAndDirectOverrideAuthority(t *testing.T) {
 	f.submitFrom(t, f.worker, "env-acc", protocol.MessageTaskAccept, "task-1",
 		[]byte(`{"accepted":true,"plan_revision":1}`))
 
-	// Generic send bypass refused.
+	// Generic send go around not accepted.
 	if _, _, err := f.svc.SendAsMaestro(ctx, "worker-a", protocol.MessageOwnerOverride,
 		"task-1", protocol.ScopePairwise, "",
 		[]byte(`{"action":"pause","detail":"stop"}`)); err == nil {
-		t.Fatal("generic send bypassed override record")
+		t.Fatal("generic send went around override record")
 	}
 	// Relayed approve is not representable.
 	if _, _, err := f.svc.RelayOwnerOverride(ctx, "task-1", "", "approve", "go", ""); err == nil {
@@ -114,7 +114,7 @@ func TestRelayedAndDirectOverrideAuthority(t *testing.T) {
 	// Progress while paused refused on record.
 	res := f.submitFrom(t, f.worker, "env-prog", protocol.MessageTaskProgress, "task-1",
 		[]byte(`{"state":"running","done":"x","next":"y","plan_revision":1}`))
-	if res.TaskOutcome == nil || res.TaskOutcome.Refusal != "owner_paused" {
+	if res.TaskOutcome == nil || res.TaskOutcome.Decline != "owner_paused" {
 		t.Fatalf("progress while paused = %+v", res.TaskOutcome)
 	}
 	// Maestro resumes relayed pause: narrowed plan, re-accept.
@@ -124,7 +124,7 @@ func TestRelayedAndDirectOverrideAuthority(t *testing.T) {
 	}
 	res = f.submitFrom(t, f.worker, "env-acc-old", protocol.MessageTaskAccept, "task-1",
 		[]byte(`{"accepted":true,"plan_revision":1}`))
-	if res.TaskOutcome == nil || res.TaskOutcome.Refusal != "stale_plan" {
+	if res.TaskOutcome == nil || res.TaskOutcome.Decline != "stale_plan" {
 		t.Fatalf("stale accept = %+v", res.TaskOutcome)
 	}
 	f.submitFrom(t, f.worker, "env-acc2", protocol.MessageTaskAccept, "task-1",
@@ -191,7 +191,7 @@ func TestMemberApprovalRequestAndRaiseGate(t *testing.T) {
 		t.Fatalf("approval request = %+v", res.TaskOutcome)
 	}
 	if _, err := f.svc.ResumeOwnerPause(ctx, "task-1", "owner", "resume"); err == nil {
-		t.Fatal("resume bypassed pending gate")
+		t.Fatal("resume went around pending gate")
 	}
 	if _, _, err := f.svc.DecideOwnerApproval(ctx, res.TaskOutcome.ApprovalID, true, "owner approved send"); err != nil {
 		t.Fatal(err)

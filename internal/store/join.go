@@ -119,7 +119,7 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 		// worker/reviewer (maestro rejected above), and a recorded
 		// expected fingerprint — from the member's own reply in the
 		// owner's chat, recorded before joining — matches the
-		// announced fingerprint. A recorded mismatch refuses the
+		// announced fingerprint. A recorded mismatch does not accept the
 		// join visibly without consuming the invite. No recorded
 		// expectation means joined-pending, never auto-confirmed.
 		autoConfirm := false

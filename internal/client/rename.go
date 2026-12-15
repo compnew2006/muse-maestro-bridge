@@ -80,7 +80,7 @@ func (c *Client) isPreviousName(name string) bool {
 // RefreshIdentity adopts a rename another process committed to
 // the shared database (daemon/MCP processes hold the identity in
 // memory). It is a no-op when the database still names this
-// identity, and refuses a database that names somebody else
+// identity, and does not accept a database that names somebody else
 // without this identity in its previous-name list.
 func (c *Client) RefreshIdentity() error {
 	c.mu.Lock()
@@ -93,7 +93,7 @@ func (c *Client) RefreshIdentity() error {
 // process finished) or still the old one (it crashed after the
 // database move; this process completes the file replace, as
 // Open does). Either way the keys must be this identity's keys
-// re-expressed under the new name — anything else is refused
+// re-expressed under the new name — anything else is not accepted
 // and the in-memory identity is left untouched.
 func (c *Client) refreshIdentityLocked() error {
 	member, err := c.meta("member")
@@ -105,7 +105,7 @@ func (c *Client) refreshIdentityLocked() error {
 	}
 	if !c.isPreviousName(c.identity.Member()) {
 		return fmt.Errorf(
-			"client: database belongs to %q, this process is %q and not in its previous names; refusing to adopt",
+			"client: database belongs to %q, this process is %q and not in its previous names; choosing not to adopt",
 			member, c.identity.Member())
 	}
 	renamed, err := c.identity.Renamed(member)
@@ -121,7 +121,7 @@ func (c *Client) refreshIdentityLocked() error {
 		case member:
 			if onDisk.Fingerprint() != renamed.Fingerprint() {
 				return fmt.Errorf(
-					"client: identity file for %q does not carry this process's keys; refusing to adopt", member)
+					"client: identity file for %q does not carry this process's keys; choosing not to adopt", member)
 			}
 		case c.identity.Member():
 			if _, err := completeInterruptedRename(c.identity, c.identityPath, member); err != nil {
@@ -129,7 +129,7 @@ func (c *Client) refreshIdentityLocked() error {
 			}
 		default:
 			return fmt.Errorf(
-				"client: identity file is %q, database belongs to %q; refusing to adopt",
+				"client: identity file is %q, database belongs to %q; choosing not to adopt",
 				onDisk.Member(), member)
 		}
 	}
@@ -141,7 +141,7 @@ func (c *Client) refreshIdentityLocked() error {
 }
 
 // Rename moves the local identity and database from the expected
-// current name to the new name. It refuses when the expected
+// current name to the new name. It does not accept when the expected
 // name does not match (a stale instruction must never rename
 // whoever this client actually is), when the new name is the
 // maestro's, or when it collides with a pinned peer.
@@ -163,7 +163,7 @@ func (c *Client) Rename(from, to string) (oldFingerprint, newFingerprint string,
 	}
 	// Renaming back to a previous name is allowed: it is how
 	// the client follows a maestro rename-back after the owner
-	// released the name. The maestro side refuses the rename
+	// released the name. The maestro side does not accept the rename
 	// while the name is still reserved, so a local rename-back
 	// without that sequence simply will not announce — the
 	// operator sequence is maestro first, then this.
@@ -173,7 +173,7 @@ func (c *Client) Rename(from, to string) (oldFingerprint, newFingerprint string,
 	if _, pinned, err := c.peer(to); err != nil {
 		return "", "", err
 	} else if pinned {
-		return "", "", fmt.Errorf("client: %q is already a pinned peer; refusing to take its name", to)
+		return "", "", fmt.Errorf("client: %q is already a pinned peer; choosing not to take its name", to)
 	}
 	renamed, err := c.identity.Renamed(to)
 	if err != nil {

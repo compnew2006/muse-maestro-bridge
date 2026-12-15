@@ -553,7 +553,7 @@ func NewRegistry() *Registry {
 
 // Register adds a public identity as pending owner confirmation.
 // Re-registering the identical identity is idempotent; different keys
-// under an existing name are refused (that is what rotation and the
+// under an existing name are not accepted (that is what rotation and the
 // new-join flow are for), as is re-registering a revoked identity.
 func (r *Registry) Register(pub PublicIdentity) error {
 	if err := pub.Validate(); err != nil {
@@ -661,7 +661,7 @@ func (r *Registry) Members() []PublicIdentity {
 
 // ApplyRotation replaces a member's keys after verifying the
 // statement against the currently trusted identity, role included:
-// a rotation that changes the role is refused (see VerifyRotation).
+// a rotation that changes the role is not accepted (see VerifyRotation).
 // Confirmation resets: the owner re-confirms the new fingerprint
 // before sensitive work, and the maestro notifies the owner.
 func (r *Registry) ApplyRotation(stmt RotationStatement) error {

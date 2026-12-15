@@ -58,7 +58,7 @@ func TestInstantJoinAutoConfirmsOnFingerprintMatch(t *testing.T) {
 	}
 }
 
-// A recorded expectation that does not match refuses the join
+// A recorded expectation that does not match does not accept the join
 // visibly and does not consume the invite.
 func TestInstantJoinRefusesFingerprintMismatch(t *testing.T) {
 	st, _ := openTemp(t)
@@ -100,8 +100,8 @@ func TestInstantJoinWithoutExpectationStaysPending(t *testing.T) {
 	}
 }
 
-// Expired and consumed instant invites refuse like any invite, and
-// recording an expectation with no live instant invite refuses.
+// Expired and consumed instant invites decline like any invite, and
+// recording an expectation with no live instant invite does not accept.
 func TestInstantJoinExpiredConsumedAndNoInvite(t *testing.T) {
 	st, _ := openTemp(t)
 	id := mustIdentity(t, "worker-new", protocol.RoleWorker)

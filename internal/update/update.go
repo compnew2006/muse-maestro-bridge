@@ -3,7 +3,7 @@
 // from the maestro's daily identity key, signs a manifest naming
 // the version and the SHA-256 of every artifact. Members pin the
 // update key's fingerprint from the owner's install prompt and
-// refuse unsigned, unknown-source, tampered, expired, or
+// decline unsigned, unknown-source, tampered, expired, or
 // downgrading updates; a downgrade is accepted only as a signed,
 // announced rollback. The private update key lives only on the
 // maestro account, outside the repo, 0600, and never travels over

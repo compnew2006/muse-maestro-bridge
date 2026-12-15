@@ -244,10 +244,10 @@ func TestDrillEndToEndOwnerTaskWithIntervention(t *testing.T) {
 	if err != nil || updated.State != store.TaskPausedOwner || event.EnvelopeID == "" {
 		t.Fatalf("override = %+v event=%+v err=%v", updated, event, err)
 	}
-	// Old-plan progress is refused on record while paused.
+	// Old-plan progress is not accepted on record while paused.
 	res := f.submitFrom(t, f.worker, "env-e2e-prog", protocol.MessageTaskProgress, "task-e2e",
 		[]byte(`{"state":"running","done":"x","next":"y","plan_revision":1}`))
-	if res.TaskOutcome == nil || res.TaskOutcome.Refusal != "owner_paused" {
+	if res.TaskOutcome == nil || res.TaskOutcome.Decline != "owner_paused" {
 		t.Fatalf("progress while paused = %+v", res.TaskOutcome)
 	}
 	updated, err = f.svc.ResumeOwnerPause(ctx, "task-e2e", "maestro", "owner confirmed narrowed scope")

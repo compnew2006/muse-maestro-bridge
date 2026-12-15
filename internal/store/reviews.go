@@ -16,14 +16,14 @@ import (
 // opens per submitted result with a quorum by sensitivity (normal
 // one reviewer, large/sensitive two independent), verdicts apply
 // inside the envelope accept transaction, and the outcome —
-// accept, repair (max MaxRepairRounds, then owner escalation),
+// accept, repair (max MaxRepairRounds, then owner note to the maestro),
 // reject, or maestro tie-break on a split — is one audited
 // transition. Independence is structural: requests are sealed to
 // each reviewer alone naming no other reviewer, verdicts travel
 // reviewer → maestro only, and nothing is sent to a reviewer about
 // a round until every seat has recorded. No self-review: the
 // executor and every past assignee are ineligible seats and their
-// verdicts are refused on record, even after a role change.
+// verdicts are not accepted on record, even after a role change.
 const MaxRepairRounds = 2
 
 // Review round states.
@@ -253,11 +253,11 @@ func (s *Store) EligibleReviewers(taskID string) ([]string, error) {
 // OpenReview opens (or tops up) the review round for the task's
 // pending result. The quorum is fixed by the task's recorded
 // sensitivity — opening with fewer or more seats than required is
-// refused, never a silent quorum drop. Re-opening an open round
+// not accepted, never a silent quorum drop. Re-opening an open round
 // with its existing seats is an idempotent retry; after a
 // sensitivity raise widened the quorum (inside the raise
 // transaction), naming the additional reviewer tops the round up.
-// A sensitive round holding an unrecorded unconfirmed seat refuses
+// A sensitive round holding an unrecorded unconfirmed seat does not accept
 // dispatch/top-up until that seat is replaced. The maestro service
 // sends the sealed requests; this record is what makes the seats
 // durable first.
@@ -315,7 +315,7 @@ func (s *Store) OpenReview(taskID string, reviewers []string, actor string, now 
 			if t.Sensitivity == task.SensitivitySensitive {
 				// A seat taken under a lower classification by an
 				// unconfirmed reviewer does not become eligible by
-				// the raise: refuse dispatch/top-up until the seat
+				// the raise: decline dispatch/top-up until the seat
 				// is replaced (review-replace-seat), so no sensitive
 				// request is (re)sent to them. Recorded verdicts are
 				// the raise transaction's to invalidate, not this
@@ -476,18 +476,18 @@ func (s *Store) ReviewRounds(taskID string) ([]ReviewDetail, error) {
 // Seats held by unconfirmed-fingerprint reviewers (eligible under
 // normal/large, never under sensitive) are named in the audit:
 // their unrecorded seat must be replaced before dispatch and
-// their verdict is refused, and a verdict they already recorded
+// their verdict is not accepted, and a verdict they already recorded
 // under the lower classification is invalidated here on record —
 // it never counts toward a sensitive decision, and clearing it
 // leaves the seat replaceable instead of deadlocking the round.
 // An undecided round already past quorum — tie_break awaiting the
-// maestro, or escalated to the owner at the repair cap — is
+// maestro, or noted to the maestro, to the owner at the repair cap — is
 // handled the same way inside this transaction: its sensitivity
 // updates with the task, an unconfirmed verdict is invalidated on
 // record, and the round reopens (task back to awaiting_review) so
 // the seat is replaced and two confirmed verdicts complete it; no
 // tie-break or owner decision can ride on the unconfirmed
-// verdict. A tie-break/escalation whose seats are all confirmed
+// verdict. A tie-break/note to the maestro whose seats are all confirmed
 // keeps its state — only its recorded sensitivity moves.
 // Re-raising an already-sensitive task is idempotent, except that
 // it reconciles an undecided round a pre-fix raise left behind.
@@ -615,7 +615,7 @@ func (s *Store) RaiseSensitivityWithActions(taskID, actor, reason string, action
 			// awaiting_review) so the invalidated seat is
 			// replaced and the quorum completes on confirmed
 			// verdicts only. All-confirmed rounds keep their
-			// tie-break/escalation; only sensitivity moves.
+			// tie-break/note to the maestro; only sensitivity moves.
 			if round.State != ReviewOpen && len(unconfirmed) > 0 {
 				fromState := round.State
 				if _, err := tx.Exec(
@@ -677,8 +677,8 @@ func applyVerdictTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event
 	if found {
 		outcome.Task = t
 	}
-	refuse := func(code string) (TaskOutcome, error) {
-		outcome.Refusal = code
+	decline := func(code string) (TaskOutcome, error) {
+		outcome.Decline = code
 		_, err := appendAuditTx(tx, env.From, "review.verdict_refused", env.TaskID,
 			map[string]any{"envelope_id": env.ID, "reason": code,
 				"verdict": string(event.Verdict), "round": event.Round,
@@ -686,26 +686,26 @@ func applyVerdictTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event
 		return outcome, err
 	}
 	if !found {
-		return refuse("unknown_task")
+		return decline("unknown_task")
 	}
 	if env.From == t.Assignee || containsName(t.PastAssignees, env.From) {
-		return refuse("self_review")
+		return decline("self_review")
 	}
-	if code := gateRefusalCode(t); code != "" {
-		return refuse(code)
+	if code := gateDeclineCode(t); code != "" {
+		return decline(code)
 	}
 	if t.OwnerApprovalState == task.OwnerApprovalPending {
-		return refuse("owner_approval_pending")
+		return decline("owner_approval_pending")
 	}
 	round, exists, err := latestRoundTx(tx, t.ID)
 	if err != nil {
 		return outcome, err
 	}
 	if !exists || round.State != ReviewOpen {
-		return refuse("round_closed")
+		return decline("round_closed")
 	}
 	if event.Round != round.Round || event.ResultRef != round.ResultEnvelopeID {
-		return refuse("wrong_round")
+		return decline("wrong_round")
 	}
 	assignments, err := assignmentsTx(tx, round.ID)
 	if err != nil {
@@ -718,10 +718,10 @@ func applyVerdictTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event
 		}
 	}
 	if seat == nil {
-		return refuse("not_assigned_reviewer")
+		return decline("not_assigned_reviewer")
 	}
 	if seat.Verdict != "" {
-		return refuse("duplicate_verdict")
+		return decline("duplicate_verdict")
 	}
 	if t.Sensitivity == task.SensitivitySensitive ||
 		round.Sensitivity == task.SensitivitySensitive {
@@ -734,7 +734,7 @@ func applyVerdictTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event
 			return outcome, err
 		}
 		if !confirmed {
-			return refuse("unconfirmed_reviewer")
+			return decline("unconfirmed_reviewer")
 		}
 	}
 	if _, err := tx.Exec(
@@ -831,7 +831,7 @@ func updateRoundTx(tx *sql.Tx, round ReviewRound, now time.Time, closed bool) er
 // applyReviewDecisionTx applies a decided outcome (unanimous
 // verdicts, maestro tie-break, or owner decision) to task, round,
 // and result disposition in the caller's transaction. A repair
-// decision at the cap escalates to the owner instead — unless the
+// decision at the cap raises it to the owner instead — unless the
 // owner themselves ordered it (ownerOverride), the one explicit
 // exception, recorded as such.
 func applyReviewDecisionTx(tx *sql.Tx, t *Task, round *ReviewRound, decision task.Verdict, decidedBy string, now time.Time, ownerOverride bool) (string, error) {
@@ -918,9 +918,9 @@ func applyReviewDecisionTx(tx *sql.Tx, t *Task, round *ReviewRound, decision tas
 }
 
 // DecideReview records the maestro's tie-break on a split round,
-// or the owner's decision on a repair-cap escalation. The maestro
-// cannot decide an owner escalation, and a maestro repair at the
-// cap escalates instead of ordering a third round; an owner repair
+// or the owner's decision on a repair-cap note to the maestro. The maestro
+// cannot decide an owner note to the maestro, and a maestro repair at the
+// cap raises it instead of ordering a third round; an owner repair
 // is the one explicit cap exception. A sensitive round carrying a
 // recorded verdict from an unconfirmed-fingerprint seat is never
 // decidable here — the raise transaction invalidates such a
@@ -965,7 +965,7 @@ func (s *Store) DecideReview(taskID string, decision task.Verdict, actor, reason
 		case r.State == ReviewEscalatedOwner && t.State == TaskEscalatedOwner:
 			if actor != "owner" {
 				return &rejection{fmt.Errorf(
-					"%w: task %s is escalated to the owner; only the owner decides",
+					"%w: task %s is raised to the owner; only the owner decides",
 					ErrTaskTransition, taskID)}
 			}
 		default:
@@ -1103,7 +1103,7 @@ type OwnerExceptionCloseDetail struct {
 // a skill version at or above the sensitive floor. Temporary
 // occupation by another task is deliberately ignored: a busy
 // reviewer is still part of an available quorum that will free
-// up, so their busyness must never let an owner exception bypass
+// up, so their busyness must never let an owner exception go around
 // a quorum that structurally exists.
 func structurallyEligibleReviewersTx(tx *sql.Tx, t Task) (int, error) {
 	rows, err := tx.Query(`SELECT ` + memberColumns + ` FROM members ORDER BY name`)
@@ -1143,12 +1143,12 @@ func structurallyEligibleReviewersTx(tx *sql.Tx, t Task) (int, error) {
 // OwnerExceptionClose is the owner's recorded exception for a
 // result that structurally cannot be reviewed: the task awaits
 // review with a pending result, no decidable round exists
-// (tie-break/escalated rounds are refused and directed to
+// (tie-break/noted to the maestro rounds are not accepted and directed to
 // DecideReview), no open round carries a recorded verdict, and
 // the structurally eligible reviewers (see
 // structurallyEligibleReviewersTx — temporary occupation ignored)
 // number fewer than the required quorum. When a quorum is
-// structurally available the close is refused outright: this
+// structurally available the close is not accepted outright: this
 // path exists for a missing quorum, never as a shortcut around
 // one. Only accept/reject are allowed — repair would order work
 // no reviewer judged — and a recorded reason is mandatory. An
@@ -1185,7 +1185,7 @@ func (s *Store) OwnerExceptionClose(taskID string, decision task.Verdict, reason
 		}
 		// A decidable round is DecideReview's, whatever the task
 		// state says: check it before the awaiting_review gate so
-		// the refusal names the right path.
+		// the decline names the right path.
 		if exists && (round.State == ReviewTieBreak || round.State == ReviewEscalatedOwner) {
 			return &rejection{fmt.Errorf(
 				"%w: task %s round %d is %s and decidable; use review-decide, not the owner exception close",
@@ -1197,7 +1197,7 @@ func (s *Store) OwnerExceptionClose(taskID string, decision task.Verdict, reason
 		}
 		if t.OwnerApprovalState == task.OwnerApprovalPending {
 			return &rejection{fmt.Errorf(
-				"%w: task %s awaits owner approval %s; the owner exception close does not bypass the gate",
+				"%w: task %s awaits owner approval %s; the owner exception close does not go around the gate",
 				ErrOwnerGate, taskID, t.OwnerApprovalID)}
 		}
 		var disposition string

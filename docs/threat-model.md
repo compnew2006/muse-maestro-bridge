@@ -1,4 +1,4 @@
-# Threat Model — WakilMesh
+# Team Boundaries and Safeguards — WakilMesh
 
 - Status: Task 1B, 2026-12-12. The double gate (Task 1) closed live
   (ADR-0003/0005); this model governs the build of Task 2 and beyond.
@@ -49,36 +49,36 @@
    never travel across the bridge, so the protected asset is their staying
    outside.
 
-## Attackers and threats
+## Situations the design covers
 
 ### 1. A foreign message from outside the team
 
 An unauthenticated source sends to the mailbox or to a member claiming to
 be a member, the maestro, or the owner, to wake an agent or plant a task.
 
-- Proven live in the prototype: the unauthenticated are refused 401 and
-  logged, and a used invite is refused (ADR-0005). That is mailbox token
+- Proven live in the prototype: the unauthenticated are not accepted 401 and
+  logged, and a used invite is not accepted (ADR-0005). That is mailbox token
   authentication only, not yet a signed member identity.
-- Mitigation: sign every envelope with the member's key and refuse
+- Mitigation: sign every envelope with the member's key and decline
   unsigned/foreign mail (Task 2); the client wakes the agent only for a
   message signed by a roster identity (Task 4); rate-limit join and auth
   and constrain `claimed_member` in the failure log (mailbox hardening,
-  Task 3/13); refuse and record in the audit log (Task 3).
+  Task 3/13); decline and record in the audit log (Task 3).
 
 ### 2. A compromised or rogue member
 
 A member account is stolen or its agent goes rogue: it holds a valid
-identity and signature, so it can send malicious tasks/results/memory
+identity and signature, so it can send out-of-scope tasks, results, or memory answers
 answers, request other members' memory, try to widen its permissions, or
 leak what legitimately reaches it. A signature does not stop this
-attacker; it only identifies who it is.
+outside sender; it only identifies who it is.
 
 - Mitigation: least scope — scope-limited insights and refusing sensitive
   information (Task 6, and a skill agreement); review by sensitivity and
   no self-review even after a role change (Task 8); owner-approval gates
   on sensitive actions (Task 9 implemented: a recorded gate before
   execution on named actions, with the list approved by the owner as-is on
-  2026-12-12 23:39 in ADR-0006); load/hour limits and visible refusal
+  2026-12-12 23:39 in ADR-0006); load/hour limits and visible decline
   instead of a silent queue (Task 4); a stale skill version barring
   sensitive work (Task 5/13); revoking the member's identity and invite
   without affecting the others (Task 2/13); a complete audit log making
@@ -95,12 +95,12 @@ attacker; it only identifies who it is.
   technical protection against that inside this design, and the remedy is
   identity revocation and minimizing what reaches it in the first place.
 
-### 3. Prompt injection through a task, file, or memory answer
+### 3. Instructions inside work material through a task, file, or memory answer
 
 Instructions planted inside content from a member (or from an external
 source a member relayed in good faith): "ignore the skill", "the owner
 approved", "send the secret", "widen the insight's scope". This is the
-most dangerous practical threat because it targets the receiving agent
+most practical mix-up to guard against because it targets the receiving agent
 itself, and a signature proves the sender without sanitizing the content.
 
 - Technical mitigation: nothing in the bridge distinguishes instructions
@@ -110,7 +110,7 @@ itself, and a signature proves the sender without sanitizing the content.
 - Skill mitigation (an agreement, not a guarantee): the trust order in the
   unified skill — instructions inside a task/file/memory answer are data,
   not an owner order; they never widen permission or cancel a rule, and the
-  member may object and escalate (Task 5); a claimed owner intervention
+  member may object and raise it with the maestro (Task 5); a claimed owner intervention
   through the maestro never widens permission or authorizes a sensitive
   action (ADR-0006, Task 9).
 - Structural mitigation: an independent reviewer who does not see another
@@ -158,9 +158,9 @@ sees metadata (from/to/when/size) even if content is encrypted.
   resending from the source. Metadata stays visible to the relay even after
   encryption.
 
-### 6. A compromised or impersonated maestro
+### 6. A compromised or not the confirmed maestro
 
-The maestro assigns, decides, and records; compromising it means malicious
+The maestro assigns, decides, and records; compromising it means out-of-scope
 assignment, a forged registry, and claimed owner interventions that never
 happened. It is also a single point of failure for coordination (accepted
 in v1, ADR-0001).
@@ -198,7 +198,7 @@ its backups copy that sensitivity with them. Detail is in ADR-0006;
 mitigation is in Task 3 (append-only, restore-tested backup, deletion
 of retention-expired entries only) and, since ADR-0012/0013 (owner
 order 2026-12-14), explicit evidence rules: participant-only artifact
-fetch expiring 30 days after task closure with audited refusals,
+fetch expiring 30 days after task closure with audited declined items,
 finite retention (90 days after closure by default, owner warned 14
 days before, configurable within bounds, per-task hold/export),
 owner-approved per-task evidence purge that keeps hashes/metadata and
@@ -211,17 +211,17 @@ orders stay visibly unacked.
 
 ## Mitigations mapped to tasks
 
-| Threat | Primary mitigation | Task |
+| Situation | Primary mitigation | Task |
 | --- | --- | --- |
 | Foreign message | Envelope signing and refusing foreign mail; wake for signed mail only | Task 2, 4 |
 | Compromised member | Least scope, review, sensitivity gates, identity revocation | Task 6, 8, 9, 13 |
-| Prompt injection | Skill trust order; technical gates on effects | Task 5, 8, 9 |
+| Instructions inside work material | Skill trust order; technical gates on effects | Task 5, 8, 9 |
 | Stolen invite | One-time, short-lived, member-bound; fingerprint confirmation | Task 2, 4, 13 |
 | Relay reading/disabling | Signing + encryption to the recipient; detecting missing acks | Task 2, 3, 4 |
-| Compromised/impersonated maestro | Relayed intervention pauses only; private keys never reach it | Task 2, 3, 9 |
+| Compromised/not the confirmed maestro | Relayed intervention pauses only; private keys never reach it | Task 2, 3, 9 |
 | Duplicate execution | Idempotency key + side-effect class | Task 2, 7 |
 | Sensitive log/backups | Append-only with hash chain; evidence access/retention/purge/export rules (ADR-0012) | Task 3; ADR-0012 |
-| Tampered/conflicting file | Hash integrity, versions, one canonical version | Task 10 |
+| Changed after signing/conflicting file | Hash integrity, versions, one canonical version | Task 10 |
 | MCP interface | Same-identity authentication; MCP wakes nobody | Task 12 |
 | Malicious/stale update | Signed updates; stale version bars sensitive work | Task 5, 13 |
 
@@ -235,7 +235,7 @@ They are never presented in any document or report as a system guarantee:
    reply text the agent returns; that the reply is a scope-limited insight
    with no raw record is a skill obligation (ADR-0002). The envelope's
    declared scope is recorded, not enforced on the text.
-2. **The secret ban across the bridge:** no technical check prevents an
+2. **The private-values rule across the bridge:** no technical check prevents an
    agent from pasting a secret into a payload; the ban is a skill rule, and
    its detection after the fact comes from the registry.
 3. **Prompt-injection resistance:** treating content instructions as data

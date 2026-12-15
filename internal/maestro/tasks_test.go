@@ -76,7 +76,7 @@ func TestAssignAcceptProgressResultLifecycle(t *testing.T) {
 	if err != nil || got.State != store.TaskRunning {
 		t.Fatalf("task = %+v err=%v", got, err)
 	}
-	// Maestro confirmed the accept back to the member (escalate notice).
+	// Maestro confirmed the accept back to the member (note to the maestro notice).
 	if got := f.mailbox.inboxCount("worker-a"); got != 2 {
 		t.Fatalf("worker inbox = %d, want assign + accept confirmation", got)
 	}
@@ -122,9 +122,9 @@ func TestAssignAcceptProgressResultLifecycle(t *testing.T) {
 	}
 	// Review acceptance (Task 8): the result auto-opened a round
 	// with reviewer-a; their accept verdict wins it. Direct
-	// acceptance without a round is refused.
+	// acceptance without a round is not accepted.
 	if _, err := f.svc.RecordAcceptedResult("task-1", "env-result-1", "maestro"); err == nil {
-		t.Fatal("direct acceptance bypassed the review quorum")
+		t.Fatal("direct acceptance went around the review quorum")
 	}
 	f.now = t0.Add(22 * time.Minute)
 	f.submitFrom(t, f.reviewer, "env-verdict-1", protocol.MessageReviewVerdict, "task-1",
@@ -200,9 +200,9 @@ func TestStuckEscalatesBeforeReassignAndNeverAutoRetryBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.submitFrom(t, f.worker, "env-a1", protocol.MessageTaskAccept, "task-1", []byte(`{"accepted":true,"plan_revision":1}`))
-	// Reassign while running is refused: escalation first.
+	// Reassign while running is not accepted: note to the maestro first.
 	if _, err := f.svc.ReassignTask(ctx, "task-1", "reviewer-a", "impatient"); err == nil {
-		t.Fatal("reassign of running task accepted without stuck escalation")
+		t.Fatal("reassign of running task accepted without stuck note to the maestro")
 	}
 	// Member vanishes: heartbeat + progress both stale.
 	f.now = t0.Add(51 * time.Minute)
@@ -220,13 +220,13 @@ func TestStuckEscalatesBeforeReassignAndNeverAutoRetryBlocks(t *testing.T) {
 	if !found {
 		t.Fatalf("task_stuck alert missing: %+v", alerts)
 	}
-	// CheckStuck again: no double escalation.
+	// CheckStuck again: no double note to the maestro.
 	stuck, err = f.svc.CheckStuck(ctx)
 	if err != nil || len(stuck) != 0 {
 		t.Fatalf("second CheckStuck = %+v err=%v", stuck, err)
 	}
 	// Now the maestro may reassign; old assignee is notified to stop.
-	reassigned, err := f.svc.ReassignTask(ctx, "task-1", "reviewer-a", "worker vanished, escalated")
+	reassigned, err := f.svc.ReassignTask(ctx, "task-1", "reviewer-a", "worker vanished, noted to the maestro")
 	if err != nil || reassigned.Assignee != "reviewer-a" {
 		t.Fatalf("reassigned = %+v err=%v", reassigned, err)
 	}
@@ -253,7 +253,7 @@ func TestStuckEscalatesBeforeReassignAndNeverAutoRetryBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// task-1 (reassigned, never accepted) also escalates by accept
+	// task-1 (reassigned, never accepted) also raises by accept
 	// timeout; task-pay must be outcome_unknown.
 	foundUnknown := false
 	for _, escalated := range stuck {
@@ -293,7 +293,7 @@ func TestTaskPayloadAndDirectionGuards(t *testing.T) {
 	if _, err := f.svc.AssignTask(ctx, assignParams("task-1", "worker-a", task.SideEffectRepeatable)); err != nil {
 		t.Fatal(err)
 	}
-	// Malformed result payload: refused visibly, not queued, task untouched.
+	// Malformed result payload: answered with a clear note, not queued, task untouched.
 	env := sealedEnv(t, f.worker, f.maestro.Public(), "env-bad-result",
 		protocol.MessageTaskResult, "task-1", []byte(`{"outcome":"done"}`), f.now)
 	if _, err := f.svc.Submit(ctx, env); !errors.Is(err, task.ErrInvalidPayload) {
@@ -306,7 +306,7 @@ func TestTaskPayloadAndDirectionGuards(t *testing.T) {
 	if _, err := f.svc.Submit(ctx, env); !errors.Is(err, task.ErrInvalidPayload) {
 		t.Fatalf("peer assign err = %v", err)
 	}
-	// Lifecycle mail to a peer bypasses the maestro record: refused.
+	// Lifecycle mail to a peer sits outside the maestro record: not accepted.
 	env = sealedEnv(t, f.worker, f.reviewer.Public(), "env-result-peer",
 		protocol.MessageTaskResult, "task-1",
 		[]byte(`{"outcome":"done","evidence":"x","open_risks":[],"plan_revision":1}`), f.now)
@@ -317,10 +317,10 @@ func TestTaskPayloadAndDirectionGuards(t *testing.T) {
 	if got.State != store.TaskAssigned {
 		t.Fatalf("task moved by refused mail: %+v", got)
 	}
-	// Generic maestro send of an assign is refused: assignment
+	// Generic maestro send of an assign is not accepted: assignment
 	// goes through the lifecycle record, never around it.
 	if _, _, err := f.svc.SendAsMaestro(ctx, "worker-a", protocol.MessageTaskAssign,
 		"task-9", protocol.ScopePairwise, "", []byte(`{"title":"x"}`)); err == nil {
-		t.Fatal("generic send bypassed the task record")
+		t.Fatal("generic send went around the task record")
 	}
 }

@@ -2,6 +2,16 @@
 
 ## Current status (English summary, 2026-12-15)
 
+- **Team-language pass (2026-12-15, owner order 05:36 Cairo):**
+  prompts, skill, current docs, code comments, and visible
+  error text were reworded from alarm-style phrasing to calm
+  team-app language (roles, tasks, review, clear limits,
+  owner confirmation, stopping the link). Behaviour, protocol
+  identifiers, and tests are unchanged in meaning; real limits
+  stay stated and no official platform support is claimed.
+  Skill version `wakilmesh/1.21.1` (wording only, on top of
+  instant join 1.21.0).
+
 - **Instant join (2026-12-15, owner order 05:33 Cairo):** one
   install prompt under the owner's direct order, invite inside it;
   the member replies with its fingerprint in its own chat before

@@ -338,7 +338,7 @@ func TestOversizedInvalidContractFieldsReturnThroughGate(t *testing.T) {
 	}
 }
 
-// Escalate codes (ADR-0008) travel into the TaskEvent and the
+// Note to the maestro codes (ADR-0008) travel into the TaskEvent and the
 // audit record for every owner-gate kind, not dropped at parse.
 func TestEscalateCodeCarriedIntoAudit(t *testing.T) {
 	f := newFixture(t, Config{})
@@ -375,7 +375,7 @@ func TestEscalateCodeCarriedIntoAudit(t *testing.T) {
 	}
 	f.submitFrom(t, f.worker, "env-direct", protocol.MessageEscalate,
 		"task-1", []byte(`{"kind":"owner-override-direct","task_id":"task-1",`+
-			`"action":"escalate","detail":"owner said escalate","code":"blocked"}`))
+			`"action":"escalate","detail":"owner said note to the maestro","code":"blocked"}`))
 
 	entries, err := f.st.AuditEntries(0, 1000)
 	if err != nil {
@@ -394,7 +394,7 @@ func TestEscalateCodeCarriedIntoAudit(t *testing.T) {
 	}
 	for code, found := range want {
 		if !found {
-			t.Fatalf("escalate code %s missing from audit record", code)
+			t.Fatalf("maestro-note code %s missing from audit record", code)
 		}
 	}
 }

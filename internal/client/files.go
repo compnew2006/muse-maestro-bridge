@@ -14,7 +14,7 @@ import (
 )
 
 // ArtifactNotice is the maestro's allocation/completion notice for
-// an upload, parsed from its escalate detail.
+// an upload, parsed from its note to the maestro detail.
 type ArtifactNotice struct {
 	ArtifactID string `json:"artifact_id"`
 	Version    int    `json:"version"`
@@ -133,7 +133,7 @@ func (c *Client) RequestArtifact(ctx context.Context, artifactID string, version
 	})
 }
 
-// waitArtifactNotice polls the relay and scans inbound escalate
+// waitArtifactNotice polls the relay and scans inbound note to the maestro
 // notices for this artifact (version 0 = any). The notice is
 // marked done once consumed. manifestEnvelopeID, when set, binds
 // the scan to the notice keyed by that manifest envelope (the
