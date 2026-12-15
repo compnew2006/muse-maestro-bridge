@@ -11,8 +11,8 @@ import (
 
 // Signed updates (Task 13, ADR-0006 §3): the update key is pinned
 // at init from the owner's install prompt, separate from the
-// maestro identity pin. Verification refuses unknown-source,
-// tampered, expired, and downgrading manifests; the highest
+// maestro identity pin. Verification does not accept unknown-source,
+// changed after signing, expired, and downgrading manifests; the highest
 // verified version per kind is remembered so replaying an older
 // signed manifest is a downgrade even before the local skill
 // version string is bumped. Verification never installs anything —

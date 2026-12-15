@@ -120,7 +120,7 @@ func (c *cliEnv) cmdRenameRelease(args []string) error {
 		}
 		if unacked > 0 {
 			fmt.Fprintf(c.stdout,
-				"WARNING: %d unacked queue envelope(s) still carry %s; drain them (member polls/acks under the new name) before executing — execution refuses until they are acked, and after a fresh join late mail under %s belongs to the new holder\n",
+				"WARNING: %d unacked queue envelope(s) still carry %s; drain them (member polls/acks under the new name) before executing — execution does not accept until they are acked, and after a fresh join late mail under %s belongs to the new holder\n",
 				unacked, *member, *member)
 		}
 		req, err := st.RequestMemberNameRelease(*member, "maestro", *reason, now)

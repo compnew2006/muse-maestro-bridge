@@ -74,7 +74,7 @@ func (c *Client) httpClient() *http.Client {
 }
 
 // CheckBaseURL validates a mailbox base URL and returns it without
-// a trailing slash. It refuses plaintext HTTP to non-loopback
+// a trailing slash. It does not accept plaintext HTTP to non-loopback
 // hosts: the bearer token and envelope metadata must travel over
 // TLS.
 func CheckBaseURL(base string) (string, error) {

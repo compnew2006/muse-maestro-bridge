@@ -173,7 +173,7 @@ type Options struct {
 	PingInterval time.Duration
 	// MaxWSPerMember / MaxWSTotal cap live push connections
 	// (defaults DefaultMaxWSPerMember / DefaultMaxWSTotal).
-	// Excess upgrades are refused 429 before the handshake.
+	// Excess upgrades are not accepted 429 before the handshake.
 	MaxWSPerMember int
 	MaxWSTotal     int
 	Now            func() time.Time
@@ -927,7 +927,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, member, tokenH
 	}
 	defer s.hub.remove(member, ch)
 	// Default coder/websocket origin checking stays on: browser
-	// cross-origin upgrades are refused, non-browser clients (no
+	// cross-origin upgrades are not accepted, non-browser clients (no
 	// Origin header) pass. Auth already happened above.
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
@@ -1170,7 +1170,7 @@ func (s *Server) RevokeMember(member string) error {
 // RenameMember is the relay half of ADR-0011, replacing
 // mailbox/rename-member.sql: the token hash is untouched, unacked
 // mail moves to the new name, unused invites bound to either name
-// are deleted. Refuses unless the old row exists and the new name
+// are deleted. Does not accept unless the old row exists and the new name
 // is free.
 func (s *Server) RenameMember(from, to string) error {
 	if !protocol.ValidMemberName(from) || !protocol.ValidMemberName(to) || from == to {

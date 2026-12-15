@@ -153,7 +153,7 @@ func TestArtifactChunkIntegrityAndReference(t *testing.T) {
 	res := acceptFile(t, st, fileEnvelope(t, worker, maestro, protocol.MessageFileManifest, "c-manifest", mp),
 		&FileEvent{Manifest: &m})
 	version := res.FileOutcome.Version
-	// A chunk for an unknown version is refused; a duplicate chunk
+	// A chunk for an unknown version is not accepted; a duplicate chunk
 	// with different bytes is a conflict, never an overwrite.
 	bad := chunks[0]
 	bad.Version = 99
@@ -219,7 +219,7 @@ func TestArtifactChunkIntegrityAndReference(t *testing.T) {
 	if err != nil || content != nil || versionRec.Reference == "" {
 		t.Fatalf("canonical reference: %+v content=%v err=%v", versionRec, content, err)
 	}
-	// Name change under an existing artifact id is refused.
+	// Name change under an existing artifact id is not accepted.
 	rename, _, err := files.Split("art-big", "renamed.bin", 1, []byte("x"))
 	if err != nil {
 		t.Fatal(err)

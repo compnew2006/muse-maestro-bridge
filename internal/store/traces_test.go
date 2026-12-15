@@ -159,7 +159,7 @@ func TestCitationInvalidAuditAtomicWithAcceptance(t *testing.T) {
 	}
 }
 
-// Every memory ask/answer/refuse and handoff/review edge leaves a
+// Every memory ask/answer/decline and handoff/review edge leaves a
 // metadata-only trace at the maestro; duplicates and non-trace
 // types do not add traces; no payload text rests in the trace log.
 func TestTracesRecordedForMemoryAndHandoff(t *testing.T) {
@@ -176,9 +176,9 @@ func TestTracesRecordedForMemoryAndHandoff(t *testing.T) {
 	answer := sealedTyped(t, reviewer, worker.Public(), "ans-1", protocol.MessageMemoryAnswer,
 		"task-1", protocol.ScopePairwise, `{"ask_id":"ask-1","answer":"secret-answer-text"}`, t0)
 	accept(t, st, answer, true, true, t0)
-	refuse := sealedTyped(t, reviewer, worker.Public(), "ref-1", protocol.MessageMemoryRefuse,
+	decline := sealedTyped(t, reviewer, worker.Public(), "ref-1", protocol.MessageMemoryRefuse,
 		"task-1", protocol.ScopePairwise, `{"ask_id":"ask-2","reason":"sensitive"}`, t0)
-	accept(t, st, refuse, true, true, t0)
+	accept(t, st, decline, true, true, t0)
 	assign := sealedTyped(t, maestro, worker.Public(), "asg-1", protocol.MessageTaskAssign,
 		"task-1", protocol.ScopePairwise, `{"title":"x"}`, t0)
 	accept(t, st, assign, true, true, t0)
@@ -194,7 +194,7 @@ func TestTracesRecordedForMemoryAndHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(traces) != 5 {
-		t.Fatalf("traces=%d, want 5 (ask/answer/refuse/assign/verdict): %+v", len(traces), traces)
+		t.Fatalf("traces=%d, want 5 (ask/answer/decline/assign/verdict): %+v", len(traces), traces)
 	}
 	byKind := map[string]Trace{}
 	for _, tr := range traces {

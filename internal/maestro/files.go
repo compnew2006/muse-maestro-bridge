@@ -14,8 +14,8 @@ import (
 // File direction is part of the record (Task 10): the maestro is
 // the canonical home, so uploads and requests come to the maestro
 // and distribution leaves from the maestro. File bytes between
-// peers would bypass versioning, conflict detection, and the
-// canonical copy, so they are refused visibly, never relayed.
+// peers would go around versioning, conflict detection, and the
+// canonical copy, so they are answered with a clear note, never relayed.
 func isFileType(typ protocol.MessageType) bool {
 	switch typ {
 	case protocol.MessageFileManifest, protocol.MessageFileChunk, protocol.MessageFileRequest:
@@ -26,7 +26,7 @@ func isFileType(typ protocol.MessageType) bool {
 
 // afterFileOutcome notifies the submitter of the allocated version
 // (the client needs it before sending chunks) and of completion /
-// conflict, as escalate notices with a JSON detail.
+// conflict, as note to the maestro notices with a JSON detail.
 func (s *Service) afterFileOutcome(ctx context.Context, env protocol.Envelope, outcome *store.FileOutcome) {
 	if outcome == nil {
 		return
@@ -85,7 +85,7 @@ func (s *Service) renotifyAllocation(ctx context.Context, env protocol.Envelope)
 }
 
 // handleFileRequest distributes the requested (or canonical)
-// version to the requester, or refuses visibly by notice. The
+// version to the requester, or answers with a clear note by notice. The
 // request envelope itself is already recorded; distribution
 // envelopes are idempotency-keyed by the request ID so a duplicate
 // request re-offers without queueing second copies.
@@ -97,7 +97,7 @@ func (s *Service) renotifyAllocation(ctx context.Context, env protocol.Envelope)
 // participant access expires after the task closes. Wider
 // distribution is an explicit maestro act (file-send; owner and
 // maestro access does not expire), never a member's unilateral
-// fetch of another task's evidence. A refusal is audited (with
+// fetch of another task's evidence. A decline is audited (with
 // reason participant_access_expired when expiry is the cause)
 // and noticed to the requester; nothing is queued for them.
 func (s *Service) handleFileRequest(ctx context.Context, env protocol.Envelope) {
@@ -137,7 +137,7 @@ func (s *Service) handleFileRequest(ctx context.Context, env protocol.Envelope) 
 		detail["reason"] = reason
 		if _, auditErr := s.store.AppendAudit(requester, "artifact.request_refused",
 			req.ArtifactID, detail, s.now()); auditErr != nil {
-			s.cfg.Logger.Warn("audit artifact request refusal", "error", auditErr)
+			s.cfg.Logger.Warn("audit artifact request decline", "error", auditErr)
 		}
 	}
 	if accessErr != nil {

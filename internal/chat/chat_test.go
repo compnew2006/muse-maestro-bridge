@@ -18,7 +18,7 @@ func TestParseOpenStrict(t *testing.T) {
 	}
 	// task_id is optional.
 	if _, err := ParseOpen([]byte(`{"topic":"t","purpose":"p"}`)); err != nil {
-		t.Fatalf("open without task_id refused: %v", err)
+		t.Fatalf("open without task_id not accepted: %v", err)
 	}
 	for name, payload := range map[string]string{
 		"missing topic":    `{"purpose":"p"}`,
@@ -50,7 +50,7 @@ func TestParseOpenedStrict(t *testing.T) {
 	// Title/id are reported when the surface exposes them; a bare
 	// topic echo is still a valid opened report.
 	if _, err := ParseOpened([]byte(`{"topic":"t"}`)); err != nil {
-		t.Fatalf("opened without title/id refused: %v", err)
+		t.Fatalf("opened without title/id not accepted: %v", err)
 	}
 	for name, payload := range map[string]string{
 		"missing topic":  `{"chat_title":"t"}`,
@@ -105,6 +105,6 @@ func TestValidatePayloadDispatch(t *testing.T) {
 	}
 	// Other types belong to their own schemas.
 	if err := ValidatePayload(protocol.MessageEscalate, []byte(`{"kind":"x"}`)); err != nil {
-		t.Fatalf("non-chat type refused: %v", err)
+		t.Fatalf("non-chat type not accepted: %v", err)
 	}
 }

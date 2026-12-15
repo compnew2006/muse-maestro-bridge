@@ -89,7 +89,7 @@ func TestTrialTwoReviewersRepairInterruptRecover(t *testing.T) {
 			t.Fatal(err)
 		}
 		if created.State != store.TaskAwaitingOwnerApproval {
-			t.Fatalf("sensitive task bypassed owner gate: %+v", created)
+			t.Fatalf("sensitive task go arounded owner gate: %+v", created)
 		}
 		if _, _, err := svc.DecideOwnerApproval(ctx, created.OwnerApprovalID, true, "trial"); err != nil {
 			t.Fatal(err)

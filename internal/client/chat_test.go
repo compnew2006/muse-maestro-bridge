@@ -43,11 +43,11 @@ func TestChatPayloadValidatedAtBothEnds(t *testing.T) {
 	}
 	if _, err := f.client.ReplyChatUnavailable(ctx, "PrintFlow pricing", "task-1",
 		"no_side_chat_tool", "working in the wake turn; owner asked to open the chat", "chat-reply-1"); err != nil {
-		t.Fatalf("valid chat.unavailable reply refused: %v", err)
+		t.Fatalf("valid chat.unavailable reply not accepted: %v", err)
 	}
 	if _, err := f.client.ReplyChatOpened(ctx, "PrintFlow pricing", "task-1",
 		"PrintFlow pricing", "", "chat-reply-2"); err != nil {
-		t.Fatalf("valid chat.opened reply refused: %v", err)
+		t.Fatalf("valid chat.opened reply not accepted: %v", err)
 	}
 
 	f.deliverFromMaestro("chat-open-good", protocol.MessageChatOpen, "task-1",

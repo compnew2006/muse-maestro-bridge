@@ -15,7 +15,7 @@
 // that can read them, exactly like the task lifecycle shapes.
 // Direction is part of the contract: chat.open flows maestro →
 // member only, the replies member → maestro only; both services
-// refuse the reverse directions visibly.
+// decline the reverse directions visibly.
 package chat
 
 import (

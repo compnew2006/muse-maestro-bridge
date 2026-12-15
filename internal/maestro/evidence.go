@@ -4,7 +4,7 @@ package maestro
 // the owner, assembled on the maestro's local operator surface
 // only. There is deliberately no MCP or member path to it: the
 // bundle holds result/evidence content, and its only readers are
-// the owner and the maestro. The CLI writes it 0600, refuses to
+// the owner and the maestro. The CLI writes it 0600, does not accept to
 // overwrite, and audits the export with the bundle hash.
 
 import (
@@ -601,7 +601,7 @@ func (s *Service) SendEvidenceDeletionOrders(ctx context.Context) (EvidenceDelet
 		digest := lifecycle.PurgeDigest
 		if digest == "" {
 			// An order without a recorded purge digest cannot be
-			// bound to a purge; refuse visibly instead of sending
+			// bound to a purge; answer with a clear note instead of sending
 			// a free-floating deletion instruction.
 			s.cfg.Logger.Warn("deletion order without purge digest",
 				"task", order.TaskID, "member", order.Member)

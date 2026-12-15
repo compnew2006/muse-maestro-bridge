@@ -16,12 +16,12 @@ import (
 // recorded with this member as reporter and alerts the maestro
 // at once. At a sensitive-action point the member requests owner
 // approval and waits; any member may raise sensitivity. All
-// three travel as strict escalate shapes to the maestro alone.
+// three travel as strict note to the maestro shapes to the maestro alone.
 //
-// Each carries the structured escalate code where one applies
+// Each carries the structured maestro-note code where one applies
 // (ADR-0008): an approval request or sensitivity raise is
 // permission_denied by default (the work waits on the owner's
-// permission), a direct escalate report is blocked; the
+// permission), a direct note to the maestro report is blocked; the
 // WithCode variants let the caller name the precise
 // result-error/blocker code instead. The maestro carries the
 // code into the task event and audit record.
@@ -43,7 +43,7 @@ func (c *Client) sendOwnerEscalate(ctx context.Context, esc task.Escalate, idemp
 
 // ReportDirect reports a direct owner order given in this
 // member's chat. action is pause/narrow/resume/cancel/
-// approve_sensitive/reject_sensitive/lower_sensitivity/escalate;
+// approve_sensitive/reject_sensitive/lower_sensitivity/note to the maestro;
 // narrowedScope only for narrow, target only for lower.
 func (c *Client) ReportDirect(ctx context.Context, taskID string, action task.DirectAction, detail, narrowedScope string, target task.Sensitivity, idempotencyKey string) (SendResult, error) {
 	return c.ReportDirectWithCode(ctx, taskID, action, detail,
@@ -51,8 +51,8 @@ func (c *Client) ReportDirect(ctx context.Context, taskID string, action task.Di
 }
 
 // ReportDirectWithCode is ReportDirect with an explicit
-// structured escalate code (result-error/blocker category).
-// Empty code: a direct escalate action defaults to blocked;
+// structured maestro-note code (result-error/blocker category).
+// Empty code: a direct note to the maestro action defaults to blocked;
 // other direct orders are the owner's, not a member failure,
 // and carry no code.
 func (c *Client) ReportDirectWithCode(ctx context.Context, taskID string, action task.DirectAction, detail, narrowedScope string, target task.Sensitivity, code task.ErrorCode, idempotencyKey string) (SendResult, error) {
@@ -75,7 +75,7 @@ func (c *Client) RequestOwnerApproval(ctx context.Context, taskID, detail string
 }
 
 // RequestOwnerApprovalWithCode is RequestOwnerApproval with an
-// explicit structured escalate code; empty defaults to
+// explicit structured maestro-note code; empty defaults to
 // permission_denied.
 func (c *Client) RequestOwnerApprovalWithCode(ctx context.Context, taskID, detail string, actions []task.SensitiveAction, code task.ErrorCode, idempotencyKey string) (SendResult, error) {
 	normalized, err := task.NormalizeSensitiveActions(actions)
@@ -100,7 +100,7 @@ func (c *Client) RaiseSensitivity(ctx context.Context, taskID, detail string, ac
 }
 
 // RaiseSensitivityWithCode is RaiseSensitivity with an explicit
-// structured escalate code; empty defaults to permission_denied.
+// structured maestro-note code; empty defaults to permission_denied.
 func (c *Client) RaiseSensitivityWithCode(ctx context.Context, taskID, detail string, actions []task.SensitiveAction, code task.ErrorCode, idempotencyKey string) (SendResult, error) {
 	normalized, err := task.NormalizeSensitiveActions(actions)
 	if err != nil {

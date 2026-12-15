@@ -61,7 +61,7 @@ func issueInviteTx(tx *sql.Tx, member string, role protocol.Role, ttl time.Durat
 
 // RedeemInvite consumes an invite secret atomically: concurrent
 // redemptions succeed exactly once, reuse/expiry/revocation are
-// refused, and every outcome is audited by reason class only — the
+// not accepted, and every outcome is audited by reason class only — the
 // secret itself never reaches the log.
 func (s *Store) RedeemInvite(secret string, now time.Time) (protocol.InviteClaim, error) {
 	if secret == "" {
@@ -399,7 +399,7 @@ func (s *Store) AcceptEnvelopeWithOptions(env protocol.Envelope, wire []byte, qu
 		if idCount > 0 {
 			return reject("envelope_id_conflict", protocol.ErrIdempotencyConflict)
 		}
-		// Operating limit (Task 13): a full recipient queue refuses
+		// Operating limit (Task 13): a full recipient queue does not accept
 		// new mail visibly instead of growing without bound.
 		// Duplicates above still report duplicate, and
 		// owner.override always passes — stopping work must never

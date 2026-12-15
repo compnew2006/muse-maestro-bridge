@@ -19,7 +19,7 @@ import (
 // a member alerts the maestro immediately (persisted + sink) and
 // stops conflicting work in the record; a relayed owner.override
 // is recorded before it is sent and may only pause, narrow, or
-// escalate.
+// note to the maestro.
 
 func approvalAlertKind(approvalID string) string {
 	return "owner_approval_needed:" + approvalID
@@ -172,8 +172,8 @@ func (s *Service) afterGateRelease(ctx context.Context, t store.Task) {
 // sealed owner.override to the member. The record (pause/narrow
 // applied, event logged) commits before the envelope moves, and
 // the envelope ID is bound to the record, so an unrecorded
-// override is refused at Submit. Relayed claims may only pause,
-// narrow, or escalate — never approve sensitive work, widen,
+// override is not accepted at Submit. Relayed claims may only pause,
+// narrow, or note to the maestro — never approve sensitive work, widen,
 // lower, or resume a direct stop.
 func (s *Service) RelayOwnerOverride(ctx context.Context, taskID, member, action, detail, narrowedScope string) (store.Task, store.OverrideEvent, error) {
 	t, found, err := s.store.GetTask(taskID)
@@ -279,8 +279,8 @@ func (s *Service) afterOwnerOutcome(ctx context.Context, env protocol.Envelope, 
 	switch outcome.Kind {
 	case "owner_direct":
 		s.raiseAlert(ctx, "owner_override_direct:"+env.ID, s.canonical(env.From),
-			fmt.Sprintf("direct owner intervention reported by %s on task %s (%s): state %s, refusal %q — recorded; conflicting work stopped in the record",
-				env.From, env.TaskID, t.Title, t.State, outcome.Refusal))
+			fmt.Sprintf("direct owner intervention reported by %s on task %s (%s): state %s, decline %q — recorded; conflicting work stopped in the record",
+				env.From, env.TaskID, t.Title, t.State, outcome.Decline))
 		if outcome.ApprovalID != "" {
 			_, _ = s.store.ClearAlerts(approvalAlertKind(outcome.ApprovalID), t.Assignee, s.now())
 			_, _ = s.store.ClearAlerts(approvalAlertKind(outcome.ApprovalID), t.ID, s.now())

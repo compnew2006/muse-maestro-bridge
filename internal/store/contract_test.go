@@ -193,7 +193,7 @@ func TestVerificationGateLegacyPayloadAndStandalonePath(t *testing.T) {
 
 	// Standalone RecordResult over a contract task has no
 	// content to judge: missing evidence, returned and logged —
-	// the gate cannot be bypassed by omitting the result.
+	// the gate cannot be go arounded by omitting the result.
 	createContractTask(t, st, "task-2")
 	out2, err := st.RecordResult("task-2", "worker-a", "env-r9", t0.Add(20*time.Minute))
 	if err != nil || out2.Disposition != ResultReturnedUnverified ||

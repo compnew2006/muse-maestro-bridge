@@ -38,9 +38,9 @@ project's documented path, proven on the joined account only.
    set to `participant_access=0d` (trial value, audited, bounds
    0–90d; retention/warning unchanged), the executor is asked by
    maestro notice to `client file-request` the artifact, and the
-   maestro must refuse visibly with
+   maestro must answer with a clear note with
    `participant_access_expired`, queue no bytes, and audit the
-   refusal. The policy is then restored to the ADR-0013 default
+   decline. The policy is then restored to the ADR-0013 default
    `participant_access=30d` (audited).
 4. Signed deletion: owner-approved `evidence-purge` of the
    closed throwaway task. The purge must record signed
@@ -70,10 +70,10 @@ Any phase not observed is stated as not proven, not assumed.)
   its versions carry no task binding and cannot prove expiry;
   several allocation-notice retries allocated conflict
   versions before one chunk completed (v4) — recorded as-is.
-- Participant-access expiry refusal: **pending, not yet
+- Participant-access expiry decline: **pending, not yet
   observed**. Trial policy `participant_access=0d` was set
   (audited) 04:28 Cairo and the member was asked to
-  `file-request` the artifact; no request or refusal was
+  `file-request` the artifact; no request or decline was
   observed by 04:38 Cairo, and the policy was restored to
   `participant_access=30d` (audited). The member stated in its
   result that phase 3 needs the owner's own instruction in
@@ -102,7 +102,7 @@ Per ADR-0013, stated plainly for any future evidence sharing:
   ack covers `client_store` only and claims nothing more.
 - Screenshots, exports, backups, snapshots, and copies made
   before the deletion order arrived.
-- A member who refuses, runs modified software, or falsely
+- A member who does not accept, runs modified software, or falsely
   acknowledges: their order stays visibly unacked/blocked, which
   is the honest signal; their copies are outside technical
   reach.

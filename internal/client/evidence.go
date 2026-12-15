@@ -287,7 +287,7 @@ func (c *Client) removeAssembledFile(path string) (bool, error) {
 	}
 	rel, err := filepath.Rel(root, abs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return false, fmt.Errorf("client: assembled artifact path %q outside files root; refusing deletion order step", path)
+		return false, fmt.Errorf("client: assembled artifact path %q outside files root; stopping this deletion step", path)
 	}
 	info, err := os.Lstat(abs)
 	if os.IsNotExist(err) {
@@ -297,7 +297,7 @@ func (c *Client) removeAssembledFile(path string) (bool, error) {
 		return false, err
 	}
 	if !info.Mode().IsRegular() {
-		return false, fmt.Errorf("client: assembled artifact path %q is not a regular file; refusing deletion order step", path)
+		return false, fmt.Errorf("client: assembled artifact path %q is not a regular file; stopping this deletion step", path)
 	}
 	if err := os.Remove(abs); err != nil {
 		return false, err

@@ -136,8 +136,8 @@ func (s *Store) ListMembers() ([]Member, error) {
 // RegisterMember adds a public identity to the roster pending owner
 // fingerprint confirmation. Re-registering the same keys is
 // idempotent (skill/capabilities refresh); different keys under an
-// existing name are refused — key change is rotation or a new join,
-// never a silent replacement. A revoked identity stays refused.
+// existing name are not accepted — key change is rotation or a new join,
+// never a silent replacement. A revoked identity stays not accepted.
 func (s *Store) RegisterMember(pub protocol.PublicIdentity, skillVersion string, capabilities []string, actor string, now time.Time) (Member, error) {
 	if len(skillVersion) > 128 {
 		return Member{}, errors.New("store: skill version too long")

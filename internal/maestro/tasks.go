@@ -246,7 +246,7 @@ func (s *Service) sendAssignScoped(ctx context.Context, t store.Task, narrowedSc
 			// Sensitive work with no approval on record (legacy
 			// row, mooted or rejected gate) says pending: the
 			// assign claims no approval it cannot name, and the
-			// client refuses it at the gate.
+			// client does not accept it at the gate.
 			assign.OwnerApproval = task.OwnerApprovalPending
 		}
 	} else {
@@ -310,19 +310,19 @@ func (s *Service) DispatchAvailable(ctx context.Context) (int, error) {
 	return dispatched, nil
 }
 
-// CheckStuck escalates every task meeting the stuck definition
+// CheckStuck notes to the maestro every task meeting the stuck definition
 // (heartbeat + progress timeouts; see store.StuckCandidates) to
-// the maestro with a persisted alert. Escalation precedes any
-// reassignment — ReassignTask refuses a running task — and a
-// running never-auto-retry task escalates to outcome_unknown,
+// the maestro with a persisted alert. Note to the maestro precedes any
+// reassignment — ReassignTask does not accept a running task — and a
+// running never-auto-retry task notes to the maestro to outcome_unknown,
 // blocking reassignment until ResolveOutcome.
 //
 // Presence adds one explicit rule (owner addition 2026-12-13): a
 // member who is absent (unseen past the stale window, or revoked)
-// while holding an assigned/running/repair task escalates that
+// while holding an assigned/running/repair task notes to the maestro that
 // task with reason member_absent even when progress is recent —
 // absence with work in flight is surfaced, never silently
-// reassigned. Reassignment happens only after this escalation, by
+// reassigned. Reassignment happens only after this note to the maestro, by
 // the maestro's recorded decision (task-reassign).
 func (s *Service) CheckStuck(ctx context.Context) ([]store.Task, error) {
 	candidates, err := s.store.StuckCandidates(s.now(),
@@ -366,7 +366,7 @@ func (s *Service) CheckStuck(ctx context.Context) ([]store.Task, error) {
 		}
 		escalated = append(escalated, updated)
 		kind := "task_stuck"
-		detail := fmt.Sprintf("task %s (%s) assigned to %s is stuck (%s); escalated before any reassignment",
+		detail := fmt.Sprintf("task %s (%s) assigned to %s is stuck (%s); noted to the maestro before any reassignment",
 			updated.ID, updated.Title, updated.Assignee, candidate.Reason)
 		if updated.State == store.TaskOutcomeUnknown {
 			kind = "task_outcome_unknown"
@@ -382,7 +382,7 @@ func (s *Service) CheckStuck(ctx context.Context) ([]store.Task, error) {
 }
 
 // ReassignTask moves a task to another member after decline or
-// stuck escalation, sends the new assign envelope, and tells the
+// stuck note to the maestro, sends the new assign envelope, and tells the
 // previous assignee to stop (their later result is late: logged,
 // never substituted).
 func (s *Service) ReassignTask(ctx context.Context, taskID, member, reason string) (store.Task, error) {
@@ -480,7 +480,7 @@ func (s *Service) RecordAcceptedResult(taskID, envelopeID, actor string) (store.
 	return s.store.RecordAcceptedResult(taskID, envelopeID, actor, s.now())
 }
 
-// notifyMember sends a lifecycle notice as a sealed escalate
+// notifyMember sends a lifecycle notice as a sealed note to the maestro
 // envelope. Notices are best-effort on top of the durable record:
 // the transition already committed, and the idempotency key makes
 // a re-notice (duplicate redelivery) queue no second copy.
@@ -513,7 +513,7 @@ func (s *Service) notifyMemberCoded(ctx context.Context, member, kind, taskID, d
 }
 
 // afterTaskOutcome runs the visible side effects of one applied
-// lifecycle envelope: accept confirmation/refusal to the member,
+// lifecycle envelope: accept confirmation/decline to the member,
 // late/rejected result alerts, stuck-alert clearing on progress,
 // and available-queue dispatch when a member frees up.
 func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, outcome *store.TaskOutcome) {
@@ -527,7 +527,7 @@ func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, o
 			s.notifyMember(ctx, env.From, "task_accept_confirmed", env.TaskID,
 				fmt.Sprintf("task %s is yours and running; you are the recorded assignee", env.TaskID),
 				"task-notice:"+env.ID+":task_accept_confirmed")
-		case outcome.Refusal == "declined":
+		case outcome.Decline == "declined":
 			if outcome.Task.Mode == task.ModeAvailable {
 				if _, err := s.DispatchAvailable(ctx); err != nil {
 					s.cfg.Logger.Warn("dispatch after decline", "error", err)
@@ -539,7 +539,7 @@ func (s *Service) afterTaskOutcome(ctx context.Context, env protocol.Envelope, o
 			}
 		default:
 			s.notifyMember(ctx, env.From, "task_accept_refused", env.TaskID,
-				fmt.Sprintf("your accept of task %s was refused (%s); do not start it", env.TaskID, outcome.Refusal),
+				fmt.Sprintf("your accept of task %s was refused (%s); do not start it", env.TaskID, outcome.Decline),
 				"task-notice:"+env.ID+":task_accept_refused")
 		}
 	case "verdict":

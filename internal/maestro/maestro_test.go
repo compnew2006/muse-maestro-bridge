@@ -462,7 +462,7 @@ func TestPollRejectsPoisonForeignAndMismatch(t *testing.T) {
 	}
 	// Foreign identity, correctly signed, not on the roster. It
 	// joins the mailbox (mailbox invites are seeded separately) but
-	// the maestro roster refuses it.
+	// the maestro roster does not accept it.
 	outsider := mustIdentity(t, "outsider", protocol.RoleWorker)
 	f.joinMailbox(t, "outsider")
 	foreign := sealedEnv(t, outsider, f.maestro.Public(), "f-1",
@@ -836,7 +836,7 @@ func TestMailboxClientErrorsAndHTTPSRule(t *testing.T) {
 	} else if strings.Contains(err.Error(), "wrong-token-value") {
 		t.Fatal("token leaked into error")
 	}
-	// Plain HTTP to a non-loopback host is refused before any send.
+	// Plain HTTP to a non-loopback host is not accepted before any send.
 	remote := &MailboxClient{BaseURL: "http://example.com", Member: "maestro", Token: "x"}
 	if err := remote.Health(ctx); err == nil || !strings.Contains(err.Error(), "https") {
 		t.Fatalf("http remote accepted: %v", err)

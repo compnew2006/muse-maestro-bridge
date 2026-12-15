@@ -392,7 +392,7 @@ func TestPushPendingOnConnectAndAuth(t *testing.T) {
 		t.Fatalf("pending frame: %v", frame)
 	}
 
-	// Unauthenticated upgrade is refused before any frame.
+	// Unauthenticated upgrade is not accepted before any frame.
 	url := "ws" + strings.TrimPrefix(f.http.URL, "http") + "/ws"
 	dctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -522,7 +522,7 @@ func TestJoinFailuresPerIPRotatingNames(t *testing.T) {
 	if tally[401] != relay.JoinFailuresPerIP || tally[429] != 45-relay.JoinFailuresPerIP {
 		t.Fatalf("rotating-name join tally: %v", tally)
 	}
-	// A valid invite from the limited IP is refused 429 without
+	// A valid invite from the limited IP is not accepted 429 without
 	// being consumed (the check runs before consumption).
 	invite, err := f.srv.SeedInvite("erin", time.Hour)
 	if err != nil {
@@ -679,7 +679,7 @@ func TestWSConnectionCaps(t *testing.T) {
 	b1, _ := dial(bobToken)
 	defer b1.CloseNow()
 	drain(b1)
-	// Total cap (3) now reached: bob's second is refused too.
+	// Total cap (3) now reached: bob's second is not accepted too.
 	if conn, status := dial(bobToken); conn != nil || status != 429 {
 		t.Fatalf("over-total bob conn: conn=%v status=%d, want 429", conn != nil, status)
 	}

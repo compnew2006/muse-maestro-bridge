@@ -319,7 +319,7 @@ func ImportIdentity(wire []byte) (*Identity, error) {
 	if !bytes.Equal(ed25519.NewKeyFromSeed(w.SigningKey[:ed25519.SeedSize]), w.SigningKey) {
 		return nil, errors.New("protocol: private identity signing key halves do not match")
 	}
-	// A tampered member or fingerprint no longer matches the keys.
+	// A changed after signing member or fingerprint no longer matches the keys.
 	if id.Fingerprint() != w.Fingerprint {
 		return nil, errors.New("protocol: private identity fingerprint does not match its keys")
 	}
@@ -329,7 +329,7 @@ func ImportIdentity(wire []byte) (*Identity, error) {
 	if len(w.Signature) != ed25519.SignatureSize ||
 		!ed25519.Verify(ed25519.PublicKey(pub.SigningPublicKey),
 			w.canonical(pub.SigningPublicKey, pub.EncryptionPublicKey), w.Signature) {
-		return nil, errors.New("protocol: private identity signature does not verify: member, role, or keys were tampered with")
+		return nil, errors.New("protocol: private identity signature does not verify: member, role, or keys were changed after signing with")
 	}
 	return id, nil
 }
@@ -553,7 +553,7 @@ func NewRegistry() *Registry {
 
 // Register adds a public identity as pending owner confirmation.
 // Re-registering the identical identity is idempotent; different keys
-// under an existing name are refused (that is what rotation and the
+// under an existing name are not accepted (that is what rotation and the
 // new-join flow are for), as is re-registering a revoked identity.
 func (r *Registry) Register(pub PublicIdentity) error {
 	if err := pub.Validate(); err != nil {
@@ -661,7 +661,7 @@ func (r *Registry) Members() []PublicIdentity {
 
 // ApplyRotation replaces a member's keys after verifying the
 // statement against the currently trusted identity, role included:
-// a rotation that changes the role is refused (see VerifyRotation).
+// a rotation that changes the role is not accepted (see VerifyRotation).
 // Confirmation resets: the owner re-confirms the new fingerprint
 // before sensitive work, and the maestro notifies the owner.
 func (r *Registry) ApplyRotation(stmt RotationStatement) error {

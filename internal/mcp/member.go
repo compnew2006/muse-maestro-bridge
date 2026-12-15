@@ -16,7 +16,7 @@ import (
 // durable queueing, and idempotency are the native path's own:
 // submit_result and review_verdict are addressed to the maestro by
 // construction (never reviewer-to-reviewer), ask_memory only to a
-// pinned peer, and send_task is refused because task.assign is
+// pinned peer, and send_task is not accepted because task.assign is
 // maestro-only.
 type MemberBridge struct {
 	client *client.Client

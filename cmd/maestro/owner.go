@@ -12,7 +12,7 @@ import (
 
 // Owner gate CLI (Task 9): list pending approvals, record the
 // owner's approve/reject, relay an owner override (pause/narrow/
-// escalate only), resume a pause, and lower sensitivity (owner
+// note to the maestro only), resume a pause, and lower sensitivity (owner
 // only). The local CLI is the trusted operator surface: an
 // owner-approve here records the owner's decision as reported to
 // the maestro agent — auditable, not cryptographic proof.
@@ -116,7 +116,7 @@ func (c *cliEnv) cmdOwnerOverride(args []string) error {
 	mailboxURL := c.mailboxFlag(fs)
 	taskID := fs.String("task", "", "task id")
 	member := fs.String("member", "", "member to notify (default: assignee)")
-	action := fs.String("action", "", "pause|narrow|escalate (relayed claims never approve/resume/widen/lower)")
+	action := fs.String("action", "", "pause|narrow|note to the maestro (relayed claims never approve/resume/widen/lower)")
 	detail := fs.String("detail", "", "what the owner ordered (recorded)")
 	narrowed := fs.String("narrowed-scope", "", "narrowed scope (required for narrow)")
 	if err := fs.Parse(args); err != nil {

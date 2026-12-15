@@ -40,8 +40,8 @@ type Outbound struct {
 }
 
 // isWork reports whether a type is new work subject to the load
-// cap and quiet hours. Replies, escalations, and owner override
-// are never refused as new work.
+// cap and quiet hours. Replies, maestro notes, and owner override
+// are always accepted as new work.
 func isWork(typ protocol.MessageType) bool {
 	switch typ {
 	case protocol.MessageTaskAssign, protocol.MessageReviewRequest, protocol.MessageMemoryAsk,
@@ -52,7 +52,7 @@ func isWork(typ protocol.MessageType) bool {
 }
 
 // claimPriority orders wake claims: owner override first, then
-// replies/escalations, then new work; FIFO inside each class.
+// replies/maestro notes, then new work; FIFO inside each class.
 func claimPriority(typ protocol.MessageType) int {
 	switch {
 	case typ == protocol.MessageOwnerOverride:
@@ -67,7 +67,7 @@ func claimPriority(typ protocol.MessageType) int {
 // ClaimNext atomically claims the next wakeable message, exactly
 // once across concurrent hook/CLI processes. It returns nil when
 // nothing is wakeable: empty queue, concurrent cap reached, or
-// only quiet-hours work waiting. Owner override bypasses both the
+// only quiet-hours work waiting. Owner override sits outside both the
 // cap and quiet hours. Expired claims (agent died mid-task) are
 // reaped back to pending first.
 func (c *Client) ClaimNext() (*Inbound, error) {
@@ -213,7 +213,7 @@ func (c *Client) TouchClaim(envelopeID string) error {
 }
 
 // Queue lists inbound records oldest first (pending, claimed,
-// done, refused, rejected), so refusals and rejections stay
+// done, not accepted, rejected), so declines and rejections stay
 // visible to the operator.
 func (c *Client) Queue(limit int) ([]Inbound, error) {
 	if limit <= 0 {

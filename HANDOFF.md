@@ -2,6 +2,15 @@
 
 ## Current status (English summary, 2026-12-15)
 
+- **Team-language pass (2026-12-15, owner order 05:36 Cairo):**
+  prompts, skill, current docs, code comments, and visible
+  error text were reworded from alarm-style phrasing to calm
+  team-app language (roles, tasks, review, clear limits,
+  owner confirmation, stopping the link). Behaviour, protocol
+  identifiers, and tests are unchanged in meaning; real limits
+  stay stated and no official platform support is claimed.
+  Skill version `wakilmesh/1.20.1` (wording only).
+
 - **Evaluating Instinct account refusal — account limit, not a
   code defect (2026-12-15):** the Saudi-number Instinct account
   declined to join, including a bounded non-sensitive trial

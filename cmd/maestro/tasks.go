@@ -14,9 +14,9 @@ import (
 // Task lifecycle CLI (Task 7): the maestro agent's surface for
 // assignment and recovery. Assign records the task durably and
 // sends the sealed envelope; reassign/resume/resolve/cancel are
-// the maestro's decisions after decline or stuck escalation, each
+// the maestro's decisions after decline or stuck note to the maestro, each
 // with a recorded reason. A running task cannot be reassigned
-// (escalation first) and a never-auto-retry unknown outcome
+// (note to the maestro first) and a never-auto-retry unknown outcome
 // blocks reassignment until task-resolve settles it.
 
 func printTask(c *cliEnv, t store.Task) {
@@ -188,7 +188,7 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 func (c *cliEnv) cmdTasks(args []string) error {
 	fs := c.flags("tasks")
 	dbPath := c.dbFlag(fs)
-	state := fs.String("state", "", "only this state (available|assigned|running|awaiting_review|awaiting_tiebreak|repair|escalated_owner|rejected|accepted|awaiting_assignment|stuck|outcome_unknown|outcome_resolved|awaiting_owner_approval|paused_owner|cancelled)")
+	state := fs.String("state", "", "only this state (available|assigned|running|awaiting_review|awaiting_tiebreak|repair|noted to the maestro_owner|rejected|accepted|awaiting_assignment|stuck|outcome_unknown|outcome_resolved|awaiting_owner_approval|paused_owner|cancelled)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -406,7 +406,7 @@ func (c *cliEnv) cmdTaskCancel(args []string) error {
 // Review CLI (Task 8): review-open dispatches the quorum the
 // sensitivity requires (auto-selected unless --reviewers names the
 // seats), review-decide is the maestro tie-break or the owner's
-// decision on a repair-cap escalation, and task-raise-sensitivity
+// decision on a repair-cap note to the maestro, and task-raise-sensitivity
 // records a member raising the classification (widening an open
 // round's quorum). There is no direct accept command: a result
 // wins only through a completed round.
@@ -456,7 +456,7 @@ func (c *cliEnv) cmdReviewDecide(args []string) error {
 	taskID := fs.String("task", "", "task id")
 	decision := fs.String("decision", "", "accept|repair|reject")
 	reason := fs.String("reason", "", "why (recorded)")
-	actor := fs.String("actor", "maestro", "who decides (maestro tie-break | owner on escalation)")
+	actor := fs.String("actor", "maestro", "who decides (maestro tie-break | owner on note to the maestro)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -476,7 +476,7 @@ func (c *cliEnv) cmdReviewDecide(args []string) error {
 // cmdReviewOwnerClose is the owner's exception close for a
 // pending result no reviewer quorum can structurally judge
 // (executor is the only reviewer, say): accept|reject with a
-// recorded reason. The store refuses it when a quorum is
+// recorded reason. The store does not accept it when a quorum is
 // structurally available, a decidable round exists, or a verdict
 // is already recorded — it is not a shortcut around review.
 func (c *cliEnv) cmdReviewOwnerClose(args []string) error {

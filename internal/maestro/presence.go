@@ -18,7 +18,7 @@ import (
 //     but past the present window. No available-queue dispatch;
 //     named mail still queues durably.
 //   - absent: unseen past the stale window, never seen, or
-//     revoked. A running task held by an absent member escalates
+//     revoked. A running task held by an absent member notes to the maestro
 //     through CheckStuck (reason member_absent) with an alert;
 //     it is never silently reassigned.
 //

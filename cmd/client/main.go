@@ -378,7 +378,7 @@ func (c *cliEnv) cmdPoll(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "received=%d accepted=%d duplicates=%d refused=%d rejected=%d escalated=%d\n",
+	fmt.Fprintf(c.stdout, "received=%d accepted=%d duplicates=%d refused=%d rejected=%d noted to the maestro=%d\n",
 		result.Received, result.Accepted, result.Duplicates, result.Refused,
 		result.Rejected, result.Escalated)
 	return nil
@@ -389,7 +389,7 @@ func (c *cliEnv) cmdSend(args []string) error {
 	dbPath := c.dbFlag(fs)
 	identityPath := c.identityFlag(fs)
 	to := fs.String("to", "", "recipient member (pinned peer)")
-	typ := fs.String("type", "", "message type (task.result, memory.answer, escalate, ...)")
+	typ := fs.String("type", "", "message type (task.result, memory.answer, note to the maestro, ...)")
 	task := fs.String("task", "", "task id (required for task/review types)")
 	scope := fs.String("scope", "pairwise", "scope: private|pairwise|subteam")
 	payload := fs.String("payload", "", "payload text (sealed to the recipient)")

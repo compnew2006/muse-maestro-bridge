@@ -13,7 +13,7 @@
 //
 // Identity: the server acts only as its host identity — the
 // maestro service or one member client, whichever opened it. Tool
-// schemas carry no sender/actor field, so impersonation is
+// schemas carry no sender/actor field, so identity mismatch is
 // structurally impossible, and direction rules are the bridge's
 // own: send_task is maestro-only (task.assign), submit_result and
 // review_verdict are member-only, and the maestro cannot fabricate
@@ -39,7 +39,7 @@ import (
 
 // ErrForbidden marks a tool the host identity may not use: the
 // bridge's direction rules, enforced before anything is queued.
-var ErrForbidden = errors.New("bridgemcp: forbidden for this identity")
+var ErrForbidden = errors.New("bridgemcp: outside the agreed scope for this identity")
 
 // SendTaskInput is one maestro assignment. Member empty puts the
 // task in the available queue. Sensitivity and classification are
@@ -220,7 +220,7 @@ type TeamStatusOutput struct {
 // Bridge is the port the MCP tools call. Two adapters implement it
 // over the native paths: MaestroBridge over the maestro service,
 // MemberBridge over one member client. Neither adapter invents a
-// second envelope shape or bypasses a gate.
+// second envelope shape or sits outside a gate.
 type Bridge interface {
 	SendTask(ctx context.Context, in SendTaskInput) (SendTaskOutput, error)
 	AskMemory(ctx context.Context, in AskMemoryInput) (EnvelopeOutput, error)
@@ -300,7 +300,7 @@ func NewServer(bridge Bridge) *sdk.Server {
 
 // MinTokenBytes is the shortest bearer token the HTTP transport
 // accepts: the token is the only thing between a network caller
-// and the host identity, so a short one refuses to start.
+// and the host identity, so a short one does not accept to start.
 const MinTokenBytes = 32
 
 // HTTPHandler serves the MCP server over streamable HTTP behind a
@@ -310,7 +310,7 @@ const MinTokenBytes = 32
 // token: the process boundary and the identity file are the gate.
 func HTTPHandler(bridge Bridge, token string) (http.Handler, error) {
 	if len(token) < MinTokenBytes {
-		return nil, fmt.Errorf("bridgemcp: HTTP token must be at least %d bytes; refusing to serve the host identity behind a short token", MinTokenBytes)
+		return nil, fmt.Errorf("bridgemcp: HTTP token must be at least %d bytes; choosing not to serve the host identity behind a short token", MinTokenBytes)
 	}
 	server := NewServer(bridge)
 	inner := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server {

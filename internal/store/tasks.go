@@ -15,8 +15,8 @@ import (
 
 // Task lifecycle states (Task 7). The maestro store is the record:
 // every transition is audited with actor and reason, and no
-// transition happens off-record (the service refuses lifecycle
-// mail that bypasses the maestro).
+// transition happens off-record (the service does not accept lifecycle
+// mail that sits outside the maestro).
 //
 //	available            in the available queue, awaiting dispatch
 //	assigned             offered to a named member, awaiting accept
@@ -24,11 +24,11 @@ import (
 //	awaiting_review      result submitted, review round open (Task 8)
 //	awaiting_tiebreak    split verdicts; maestro decides (Task 8)
 //	repair               returned to the executor with findings (Task 8)
-//	escalated_owner      repair cap reached; owner decides (Task 8)
+//	noted to the maestro_owner      repair cap reached; owner decides (Task 8)
 //	rejected             review rejected the result (Task 8)
 //	accepted             first review-accepted result won (terminal)
 //	awaiting_assignment  declined / resolved-not-happened; maestro reassigns
-//	stuck                escalated to the maestro before any reassignment
+//	stuck                noted to the maestro before any reassignment
 //	outcome_unknown      never-auto-retry fate unresolved; blocks reassign
 //	outcome_resolved     never-auto-retry confirmed happened (terminal)
 //	awaiting_owner_approval sensitive work parked at the owner gate (Task 9)
@@ -64,7 +64,7 @@ const (
 // Result dispositions in the append-only task_results log. A late
 // result (after reassignment, after a pending result, after
 // acceptance) is logged and never substitutes; a rejected result
-// (unknown task, stranger, no accept) is logged with its refusal.
+// (unknown task, stranger, no accept) is logged with its decline.
 const (
 	ResultPendingReview   = "pending_review"
 	ResultAccepted        = "accepted"
@@ -133,7 +133,7 @@ type Task struct {
 	AcceptedResultEnvelopeID string
 	OutcomeResolution        OutcomeResolution
 	// RepairRounds counts repair rounds ordered so far (Task 8);
-	// at MaxRepairRounds the next repair outcome escalates to
+	// at MaxRepairRounds the next repair outcome notes to the maestro to
 	// the owner instead of ordering another round.
 	RepairRounds int
 	// Owner gates (Task 9): the recorded classification, the
@@ -141,7 +141,7 @@ type Task struct {
 	// state/request, and the pause bookkeeping. PlanRevision
 	// moves when the plan changes under the member (narrowing
 	// resume); lifecycle replies answering an older revision
-	// are stale and refused.
+	// are stale and not accepted.
 	ClassificationReason string
 	SensitiveActions     []task.SensitiveAction
 	OwnerApprovalState   task.OwnerApprovalState
@@ -580,7 +580,7 @@ func createTaskTx(tx *sql.Tx, params CreateTaskParams, now time.Time) (Task, err
 	return created, nil
 }
 
-// TaskOutcome reports what one lifecycle envelope did. Refusal and
+// TaskOutcome reports what one lifecycle envelope did. Decline and
 // Disposition are recorded outcomes, not errors: a refused accept
 // or a late result is audited and visible, and the envelope still
 // lands in the maestro inbox.
@@ -590,7 +590,7 @@ type TaskOutcome struct {
 	Found       bool
 	Accepted    bool   // accept only
 	Recorded    bool   // progress only
-	Refusal     string // refusal code, "" when applied
+	Decline     string // decline code, "" when applied
 	Disposition string // result only
 	// ErrorCode/ErrorDetail/ContextHandle are the verification
 	// gate's structured return (result only, disposition
@@ -668,27 +668,27 @@ func applyTaskEventTx(tx *sql.Tx, env protocol.Envelope, event TaskEvent, now ti
 }
 
 func applyAcceptTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event TaskEvent, now time.Time, outcome TaskOutcome) (TaskOutcome, error) {
-	refuse := func(code string) (TaskOutcome, error) {
-		outcome.Refusal = code
+	decline := func(code string) (TaskOutcome, error) {
+		outcome.Decline = code
 		_, err := appendAuditTx(tx, env.From, "task.accept_refused", env.TaskID,
 			map[string]any{"envelope_id": env.ID, "reason": code,
 				"state": string(t.State), "assignee": t.Assignee}, now)
 		return outcome, err
 	}
 	if !found {
-		return refuse("unknown_task")
+		return decline("unknown_task")
 	}
 	if env.From != t.Assignee {
-		return refuse("not_assignee")
+		return decline("not_assignee")
 	}
-	if code := gateRefusalCode(t); code != "" {
-		return refuse(code)
+	if code := gateDeclineCode(t); code != "" {
+		return decline(code)
 	}
 	if event.PlanRevision != 0 && event.PlanRevision != t.PlanRevision {
-		return refuse("stale_plan")
+		return decline("stale_plan")
 	}
 	if t.State != TaskAssigned {
-		return refuse("wrong_state")
+		return decline("wrong_state")
 	}
 	if !event.Accepted {
 		// Decline: named tasks wait for the maestro; available
@@ -706,7 +706,7 @@ func applyAcceptTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 			return outcome, err
 		}
 		outcome.Task = t
-		outcome.Refusal = "declined"
+		outcome.Decline = "declined"
 		_, err := appendAuditTx(tx, env.From, "task.declined", t.ID,
 			map[string]any{"envelope_id": env.ID, "attempt": t.Attempt,
 				"next_state":   string(t.State),
@@ -720,7 +720,7 @@ func applyAcceptTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 		return outcome, err
 	} else if busy {
 		_ = busyID
-		return refuse("member_busy")
+		return decline("member_busy")
 	}
 	acceptedAt := now.UTC()
 	t.State = TaskRunning
@@ -737,42 +737,42 @@ func applyAcceptTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 }
 
 func applyProgressTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event TaskEvent, now time.Time, outcome TaskOutcome) (TaskOutcome, error) {
-	refuse := func(code string) (TaskOutcome, error) {
-		outcome.Refusal = code
+	decline := func(code string) (TaskOutcome, error) {
+		outcome.Decline = code
 		_, err := appendAuditTx(tx, env.From, "task.progress_refused", env.TaskID,
 			map[string]any{"envelope_id": env.ID, "reason": code,
 				"state": string(t.State), "assignee": t.Assignee}, now)
 		return outcome, err
 	}
 	if !found {
-		return refuse("unknown_task")
+		return decline("unknown_task")
 	}
 	if env.From != t.Assignee {
-		return refuse("not_assignee")
+		return decline("not_assignee")
 	}
-	if code := gateRefusalCode(t); code != "" {
-		return refuse(code)
+	if code := gateDeclineCode(t); code != "" {
+		return decline(code)
 	}
 	if event.PlanRevision != 0 && event.PlanRevision != t.PlanRevision {
-		return refuse("stale_plan")
+		return decline("stale_plan")
 	}
 	switch t.State {
 	case TaskRunning, TaskRepair:
 		// normal progress (repair work reports like running work)
 	case TaskStuck:
 		if t.StuckFrom != TaskRunning && t.StuckFrom != TaskRepair {
-			return refuse("wrong_state")
+			return decline("wrong_state")
 		}
 		// Revival must not produce a second occupying task: if
 		// another task already occupies the member (e.g. a record
 		// written before stuck-from-running counted as occupying),
-		// the progress is refused and recorded, task stays stuck.
+		// the progress is not accepted and recorded, task stays stuck.
 		if _, busy, err := occupyingTaskForTx(tx, env.From, t.ID); err != nil {
 			return outcome, err
 		} else if busy {
-			return refuse("member_busy")
+			return decline("member_busy")
 		}
-		// Progress proves life: the stuck escalation clears.
+		// Progress proves life: the stuck note to the maestro clears.
 		t.State = t.StuckFrom
 		t.StuckAt = nil
 		t.StuckReason = ""
@@ -782,7 +782,7 @@ func applyProgressTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, even
 		// never-auto-retry attempt; only a result or an explicit
 		// maestro/owner resolution does.
 	default:
-		return refuse("wrong_state")
+		return decline("wrong_state")
 	}
 	progressAt := now.UTC()
 	t.LastProgressAt = &progressAt
@@ -811,12 +811,12 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 	}
 	disposition := ResultRejected
 	auditKind := "task.result_rejected"
-	refusalCode := ""
+	declineCode := ""
 	if found {
-		if code := gateRefusalCode(t); code != "" {
-			refusalCode = code
+		if code := gateDeclineCode(t); code != "" {
+			declineCode = code
 		} else if event.PlanRevision != 0 && event.PlanRevision != t.PlanRevision {
-			refusalCode = "stale_plan"
+			declineCode = "stale_plan"
 		}
 	}
 	// Verification gate (ADR-0008, effects linkage ADR-0009
@@ -846,18 +846,18 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 		(t.State == TaskAssigned ||
 			(t.State == TaskStuck && t.StuckFrom == TaskAssigned))
 	implicitApplied := false
-	if implicitAccept && refusalCode == "" {
+	if implicitAccept && declineCode == "" {
 		// One occupying task per member is a record invariant, not
 		// waived by implicit accept: a member already running other
-		// work gets a recorded member_busy refusal, exactly as an
+		// work gets a recorded member_busy decline, exactly as an
 		// explicit accept would.
 		if _, busy, err := occupyingTaskForTx(tx, env.From, t.ID); err != nil {
 			return outcome, err
 		} else if busy {
-			refusalCode = "member_busy"
+			declineCode = "member_busy"
 		}
 	}
-	if found && refusalCode == "" && env.From == t.Assignee &&
+	if found && declineCode == "" && env.From == t.Assignee &&
 		(t.State == TaskRunning || t.State == TaskRepair ||
 			t.State == TaskOutcomeUnknown || implicitAccept ||
 			(t.State == TaskStuck && (t.StuckFrom == TaskRunning || t.StuckFrom == TaskRepair))) {
@@ -889,7 +889,7 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 				returned = true
 				disposition = ResultReturnedUnverified
 				auditKind = "task.result_returned"
-				refusalCode = string(code)
+				declineCode = string(code)
 				outcome.ErrorCode = code
 				// Cap at the record boundary too: this detail
 				// rides the false_commits row, the audit record
@@ -922,7 +922,7 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 			}
 		}
 	}
-	if found && refusalCode == "" && !returned {
+	if found && declineCode == "" && !returned {
 		switch {
 		case env.From == t.Assignee && (t.State == TaskRunning || t.State == TaskRepair ||
 			implicitAccept ||
@@ -1010,13 +1010,13 @@ func applyResultTx(tx *sql.Tx, t Task, found bool, env protocol.Envelope, event 
 		outcome.Task = t
 	}
 	outcome.Disposition = disposition
-	outcome.Refusal = refusalCode
+	outcome.Decline = declineCode
 	// An honest structured error is returned and logged with
 	// its code, but it is not a false commit.
 	honest := returned && outcome.ErrorCode == task.ErrCodeHonestError
 	_, err = appendAuditTx(tx, env.From, auditKind, env.TaskID,
 		map[string]any{"envelope_id": env.ID, "disposition": disposition,
-			"reason": refusalCode, "code": string(outcome.ErrorCode),
+			"reason": declineCode, "code": string(outcome.ErrorCode),
 			"detail": outcome.ErrorDetail, "false_commit": returned && !honest,
 			"honest_error":   honest,
 			"context_handle": outcome.ContextHandle, "implicit_accept": implicitApplied,
@@ -1096,10 +1096,10 @@ func (s *Store) TaskResults(taskID string) ([]TaskResultRecord, error) {
 // RecordAcceptedResult re-records the winning result idempotently.
 // Since Task 8 there is no direct acceptance path: a result wins
 // only through a completed review round (quorum verdicts, maestro
-// tie-break, or owner decision on escalation), applied inside the
+// tie-break, or owner decision on note to the maestro), applied inside the
 // verdict/decision transaction. Calling this for a result no round
-// accepted is refused — first review-accepted result wins,
-// permanently, and nothing bypasses the quorum.
+// accepted is not accepted — first review-accepted result wins,
+// permanently, and nothing sits outside the quorum.
 func (s *Store) RecordAcceptedResult(taskID, envelopeID, actor string, now time.Time) (Task, error) {
 	if err := requireNow(now); err != nil {
 		return Task{}, err
@@ -1124,7 +1124,7 @@ func (s *Store) RecordAcceptedResult(taskID, envelopeID, actor string, now time.
 }
 
 // StuckCandidate is one task meeting the stuck definition, with
-// the reason code the escalation will carry.
+// the reason code the note to the maestro will carry.
 type StuckCandidate struct {
 	Task   Task
 	Reason string
@@ -1196,11 +1196,11 @@ func (s *Store) StuckCandidates(now time.Time, acceptTimeout, progressTimeout, h
 	return candidates, nil
 }
 
-// MarkStuck escalates one task to the maestro. A running
-// never-auto-retry task escalates to outcome_unknown instead: its
+// MarkStuck notes to the maestro one task to the maestro. A running
+// never-auto-retry task notes to the maestro to outcome_unknown instead: its
 // attempt may already have happened, so reassignment blocks until
 // resolution. Returns changed=false when the task was no longer
-// assigned/running (already escalated or moved on).
+// assigned/running (already noted to the maestro or moved on).
 func (s *Store) MarkStuck(taskID, reason string, now time.Time) (Task, bool, error) {
 	if err := requireNow(now); err != nil {
 		return Task{}, false, err
@@ -1341,8 +1341,8 @@ func (s *Store) AvailableMembers(t Task, now time.Time, seenWithin time.Duration
 
 // ReassignTask moves a task to a member: dispatch from the
 // available queue, recovery after decline, or reassignment after
-// stuck escalation. A running task refuses — escalation to the
-// maestro comes first, always. An outcome_unknown task refuses
+// stuck note to the maestro. A running task does not accept — raise it with the
+// maestro comes first, always. An outcome_unknown task does not accept
 // until its fate is resolved. Explicit maestro reassignment to a
 // member who declined earlier is allowed and clears the exclusion
 // (a decision, audited with its reason).
@@ -1375,7 +1375,7 @@ func (s *Store) ReassignTask(taskID, member, actor, reason string, now time.Time
 		case TaskOutcomeUnknown:
 			return &rejection{fmt.Errorf("%w: task %s", ErrOutcomeUnknown, taskID)}
 		default:
-			return &rejection{fmt.Errorf("%w: task %s is %s; stuck escalation precedes reassignment",
+			return &rejection{fmt.Errorf("%w: task %s is %s; stuck note to the maestro precedes reassignment",
 				ErrTaskTransition, taskID, t.State)}
 		}
 		if _, err := eligibleMemberTx(tx, member, t.Sensitivity, true); err != nil {
@@ -1453,7 +1453,7 @@ func (s *Store) DispatchTask(taskID, member string, now time.Time) (Task, bool, 
 
 // ResumeTask returns a stuck task to its pre-stuck state with the
 // relevant clock reset — the maestro checked, the member is on it.
-// Resuming into running refuses while another task occupies the
+// Resuming into running does not accept while another task occupies the
 // member, so resume can never create a second occupying task.
 func (s *Store) ResumeTask(taskID, actor, reason string, now time.Time) (Task, error) {
 	if err := requireNow(now); err != nil {

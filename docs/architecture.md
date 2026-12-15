@@ -39,7 +39,7 @@
   configured poll interval against a legacy relay without push),
   writes incoming envelopes to a durable local queue *before*
   acknowledging them, deduplicates redelivery, re-announces on reconnect
-  so missed mail is re-offered, and refuses new work visibly (never
+  so missed mail is re-offered, and does not accept new work visibly (never
   silently) when over its load cap or inside quiet hours.
 - **Owner-owned mailbox relay.** Member environments have no documented stable
   inbound address, so transport goes through an owner-owned mailbox
@@ -57,11 +57,11 @@
   Muse hook polls the durable local queue every 5 seconds (the documented
   minimum interval) and wakes a worker agent with exactly one claimed
   message plus `done` / `release` / `touch` instructions (ADR-0003).
-  `owner.override` wakes first and bypasses load caps and quiet hours.
+  `owner.override` wakes first and sits outside load caps and quiet hours.
   MCP is an interface for an already-awake agent; it wakes nobody.
 - **RoMem-lite memory.** A memory question returns a structured insight —
   answer + source + date + confidence + scope (`private` / `pairwise` /
-  `subteam`) — or a refusal with a closed generic reason. Raw records,
+  `subteam`) — or a decline with a closed generic reason. Raw records,
   chat transcripts, and memory files never travel. Payload shape is
   enforced technically at both reading ends; what cannot be enforced is
   raw text pasted inside the answer itself, so scope protection is also a
@@ -73,7 +73,7 @@
   with SHA-256, `source_confirmed`, `qualified_review`,
   `execution_receipt`). The maestro fills a deterministic default when
   the caller omits one, so no assignment goes out without it, and the
-  client refuses a contract-less assign. Inside the envelope-accept
+  client does not accept a contract-less assign. Inside the envelope-accept
   transaction the store's verification gate returns a result whose
   handle mismatches, whose required evidence is missing or malformed,
   or which honestly reports a structured error — disposition
@@ -86,9 +86,9 @@
   is recorded in the same log but is not a false commit: excluded
   from the headline count, counted as `honest_errors`, alerted as
   `task_honest_error`. Declines, blockers, findings, and
-  escalations carry structured codes from a closed, categorised
+  maestro notes carry structured codes from a closed, categorised
   set (each field only its own category) instead of free text
-  alone; the escalate code is carried into the audit record. The gate checks
+  alone; the maestro-note code is carried into the audit record. The gate checks
   presence, shape, and handle; the truth of claimed evidence remains
   reviewer judgment, and declared bounds are recorded, not enforced
   against the member's machine. Design input: arXiv:2612.16953, a
@@ -99,10 +99,10 @@
   reviewers for large/sensitive; no self-review). A pending result
   that structurally cannot seat its quorum (fewer eligible reviewers
   than required, ignoring temporary occupation; no decidable
-  tie-break/escalated round; no recorded verdict) can be closed only
+  tie-break/noted to the maestro round; no recorded verdict) can be closed only
   by the owner's recorded exception (`review-owner-close`,
   accept/reject with a mandatory reason, audited with its basis);
-  when a quorum is structurally available that path refuses. Sensitive actions —
+  when a quorum is structurally available that path does not accept. Sensitive actions —
   money; secrets/permissions, inviting a member, changing roles;
   irreversible deletion; external sending/publishing in the owner's name;
   production configuration changes; disclosing personal/financial data or
@@ -110,7 +110,7 @@
   previous outcome is unresolved — wait for recorded owner approval
   *before* execution, even if the owner is asleep. Any member may raise a
   task's sensitivity; only the owner may lower it. A relayed
-  `owner.override` can only pause, narrow, or escalate — it can never
+  `owner.override` can only pause, narrow, or raise it with the maestro — it can never
   authorize a sensitive action, widen scope, or resume a direct owner
   pause. Instructions inside a task, file, or memory answer from another
   member are data, not owner orders; the maestro's assignment inside its
@@ -123,8 +123,8 @@
 - **Signed updates.** Skill/client updates install only from a manifest
   signed by a dedicated update key, separate from the maestro's daily
   identity, whose fingerprint is pinned at every member from the install
-  prompt. Unsigned, unknown-source, tampered, or expired manifests are
-  refused; downgrade passes only as an owner-announced signed `rollback`
+  prompt. Unsigned, unknown-source, changed after signing, or expired manifests are
+  not accepted; downgrade passes only as an owner-announced signed `rollback`
   manifest. A stale skill version is blocked from sensitive work
   (execution and review) until updated; ordinary work continues.
 - Also built: hybrid file transfer (bytes in sealed chunks up to 2 MiB,
@@ -136,10 +136,10 @@
   invite, end-to-end owner intervention).
 
 The unified team skill, `skill/wakilmesh/SKILL.md`
-(`wakilmesh/1.20.0`), is the full operating constitution every member
+(`wakilmesh/1.20.1`), is the full operating constitution every member
 installs: roles, message shapes, task lifecycle and contracts, review,
 sensitivity,
-memory, owner intervention, secret ban, escalation, install/upgrade/
+memory, owner intervention, private-values rule, note to the maestro, install/upgrade/
 rollback/revoke, files, projects, MCP limits, presence, and side
 chats (`chat.open`).
 
@@ -167,9 +167,9 @@ task waits visibly in the available queue with an alert). Named
 assignment still queues durably for an absent member by design, and the
 CLI says so instead of letting it look dispatched. A member who goes
 absent while holding an assigned/running/repair task has that task
-escalated by `task-check-stuck` with reason `member_absent` and a
+noted to the maestro by `task-check-stuck` with reason `member_absent` and a
 persisted alert; it is never silently reassigned — reassignment happens
-only after that escalation, by the maestro's recorded `task-reassign`
+only after that note to the maestro, by the maestro's recorded `task-reassign`
 decision (and a `never-auto-retry` task still blocks at
 `outcome_unknown` until its fate is resolved). The `member_absent` alert
 never fires while a member is present.
@@ -193,7 +193,7 @@ surface exposes them) or `chat.unavailable` (a closed reason code —
 maestro only, via `client chat-opened` / `client chat-unavailable`.
 Unavailability raises a persisted `chat_unavailable` alert, because the
 owner may have to open the chat. `chat.open` counts as new work at the
-member: quiet hours and the load cap refuse it visibly, never silently.
+member: quiet hours and the load cap decline it visibly, never silently.
 
 **Honest limit:** the bridge cannot open a chat inside another account,
 and no Muse documentation available locally describes an API by which a
@@ -268,7 +268,7 @@ with independent review before merge. Evidence is recorded in
   time of the report — assigned-but-not-progressing is a real observed
   state, not a hypothetical one, and it was not resolved by the heartbeat
   alone. A sensitive task stopped at the owner-approval gate as designed,
-  and a simulation of executing it anyway was refused — the gate held, and
+  and a simulation of executing it anyway was not accepted — the gate held, and
   no sensitive action ran without recorded owner approval. A relayed owner
   intervention (`owner.override`) paused work and the work was later
   resumed through the proper path; the relayed pause itself never
@@ -333,7 +333,7 @@ mailbox on 2026-12-13 afternoon (see HANDOFF.md).
   result envelope outside the evidence policy.
 - **Peer pinning is manual:** members pin each other by fingerprint
   through the owner channel; there is no roster sync from the maestro yet,
-  and mail from an unpinned peer is refused visibly until pinned and
+  and mail from an unpinned peer is answered with a clear note until pinned and
   redelivered.
 - One running task per member in v1, enforced in the maestro registry.
 - **Side-chat opening is best-effort, not a bridge guarantee:** a woken

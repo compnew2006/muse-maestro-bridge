@@ -265,7 +265,7 @@ func TestRotationCannotChangeRole(t *testing.T) {
 		if !ok || got.Role != RoleWorker {
 			t.Fatalf("registry role after rejected rotation = %q, %v; want worker", got.Role, ok)
 		}
-		// The escalated keys must not gain owner.override authority.
+		// The rotated keys must not gain owner.override authority.
 		recv := NewReceiver(reg)
 		override := mustEnvelope(t, "alice", "bob", MessageOwnerOverride, `{"stop":true}`)
 		if err := override.Sign(escalated); err != nil {

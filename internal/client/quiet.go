@@ -8,7 +8,7 @@ import (
 )
 
 // QuietWindow is a daily quiet-hours window in one timezone. New
-// work arriving inside it is refused visibly (escalated to the
+// work arriving inside it is answered with a clear note (noted to the maestro, to the
 // maestro) instead of silently queueing until morning, and queued
 // work is not woken inside it. Owner override always wakes.
 type QuietWindow struct {
@@ -19,7 +19,7 @@ type QuietWindow struct {
 
 // ParseQuietWindow parses "HH:MM" start/end. Both empty disables
 // quiet hours. A window may wrap midnight (23:00-07:00). Equal
-// start and end is ambiguous (never vs always) and is refused.
+// start and end is ambiguous (never vs always) and is not accepted.
 func ParseQuietWindow(start, end string, loc *time.Location) (QuietWindow, bool, error) {
 	if start == "" && end == "" {
 		return QuietWindow{}, false, nil

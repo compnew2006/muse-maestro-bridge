@@ -17,7 +17,7 @@
 //   - Canonical home: the maestro. Members upload versions to the
 //     maestro, which holds every version and the canonical
 //     (accepted) pointer; distribution is maestro → member on
-//     request. Peer-to-peer file bytes never bypass the record.
+//     request. Peer-to-peer file bytes use the recorded path rather than go around the record.
 //   - A version becomes canonical only by an explicit accept at
 //     the maestro; a submission based on a stale base is kept as a
 //     visible conflict version, never a silent overwrite.
@@ -42,7 +42,7 @@ import (
 )
 
 // ErrInvalidPayload marks a file payload that fails the strict
-// shape, size, name, or hash rules: refused visibly at whichever
+// shape, size, name, or hash rules: answered with a clear note at whichever
 // end can read it, never assembled, never written.
 var ErrInvalidPayload = errors.New("files: invalid payload")
 
@@ -144,11 +144,11 @@ func validArtifactID(id string) bool {
 	return !strings.Contains(id, "..")
 }
 
-// forbiddenExts never travel through the bridge, in any path
+// excludedExts never travel through the bridge, in any path
 // segment's extension: executables, installers, scripts, and
 // credential material. An artifact that must move as one of these
 // moves over the owner's own channel, by owner decision, not here.
-var forbiddenExts = map[string]bool{
+var excludedExts = map[string]bool{
 	".exe": true, ".dll": true, ".so": true, ".dylib": true,
 	".msi": true, ".dmg": true, ".pkg": true, ".deb": true,
 	".rpm": true, ".com": true, ".scr": true, ".bat": true,
@@ -158,8 +158,8 @@ var forbiddenExts = map[string]bool{
 	".keystore": true, ".kdbx": true,
 }
 
-// forbiddenBaseNames are credential files by name, any directory.
-var forbiddenBaseNames = map[string]bool{
+// excludedBaseNames are credential files by name, any directory.
+var excludedBaseNames = map[string]bool{
 	".env": true, ".envrc": true, "id_rsa": true, "id_ed25519": true,
 	"id_ecdsa": true, "id_dsa": true, ".netrc": true,
 	"credentials": true, "credentials.json": true,
@@ -168,14 +168,14 @@ var forbiddenBaseNames = map[string]bool{
 // credentialStems are credential files by stem: a copy or rename
 // (id_rsa.bak, credentials.txt, credentials.yaml, .netrc.old) is
 // the same material under a new suffix, so any separator suffix
-// after the stem is refused too. The one exception is an SSH
+// after the stem is not accepted too. The one exception is an SSH
 // public key (id_rsa.pub), which is not secret.
 var credentialStems = []string{
 	"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credentials", ".netrc",
 }
 
 func isCredentialName(lower string) bool {
-	if forbiddenBaseNames[lower] {
+	if excludedBaseNames[lower] {
 		return true
 	}
 	// .env variants: .env.local, .env-backup, .envrc.bak, …
@@ -202,7 +202,7 @@ func isCredentialName(lower string) bool {
 // ValidateName checks an artifact's relative path: slash-separated,
 // no traversal, no absolute or drive forms, no backslash, no
 // control characters, no hidden credential directories, and no
-// forbidden type in any segment. The name is a label inside the
+// outside the agreed scope type in any segment. The name is a label inside the
 // artifact store, never a path the sender chooses on the
 // recipient's disk beyond the files root (see SafeJoin).
 func ValidateName(name string) error {
@@ -238,19 +238,19 @@ func ValidateName(name string) error {
 			return fmt.Errorf("%w: name %q declares itself secret material", ErrInvalidPayload, name)
 		}
 		// Every dotted suffix is checked, so x.exe.txt and
-		// x.txt.exe are both refused.
+		// x.txt.exe are both not accepted.
 		for rest := lower; ; {
 			i := strings.Index(rest, ".")
 			if i < 0 {
 				break
 			}
 			rest = rest[i:]
-			if ext := rest; forbiddenExts[ext] {
-				return fmt.Errorf("%w: name %q has forbidden type %s", ErrInvalidPayload, name, ext)
+			if ext := rest; excludedExts[ext] {
+				return fmt.Errorf("%w: name %q has an excluded type %s", ErrInvalidPayload, name, ext)
 			}
 			// Also check the first extension alone: x.exe.txt.
-			if j := strings.Index(rest[1:], "."); j >= 0 && forbiddenExts[rest[:j+1]] {
-				return fmt.Errorf("%w: name %q has forbidden type %s", ErrInvalidPayload, name, rest[:j+1])
+			if j := strings.Index(rest[1:], "."); j >= 0 && excludedExts[rest[:j+1]] {
+				return fmt.Errorf("%w: name %q has an excluded type %s", ErrInvalidPayload, name, rest[:j+1])
 			}
 			rest = rest[1:]
 		}
@@ -267,7 +267,7 @@ var machOMagics = [][]byte{
 	{0xca, 0xfe, 0xba, 0xbf}, {0xbf, 0xba, 0xfe, 0xca},
 }
 
-// validateContent refuses executable magic under an innocent name:
+// validateContent does not accept executable magic under an innocent name:
 // MZ (Windows), ELF, Mach-O, and shebang scripts. The bridge
 // carries deliverables, not programs to run.
 func validateContent(data []byte) error {
@@ -295,7 +295,7 @@ func validateContent(data []byte) error {
 // (api_key, apikey, api-key, X-Amz-Credential, auth, …). Matching
 // is on the separator-stripped name for the strong families and
 // on whole components for short names, so a benign ?author= stays
-// allowed while ?auth= is refused.
+// allowed while ?auth= is not accepted.
 func credentialParamKey(key string) bool {
 	lower := strings.ToLower(key)
 	norm := strings.NewReplacer("-", "", "_", "", ".", "").Replace(lower)
@@ -322,7 +322,7 @@ func credentialParamKey(key string) bool {
 // paramsCarryCredential scans a parameter string (a URL fragment
 // or a repo path) for key=value / key:value pairs whose key names
 // credential material, and for user:pass@ forms. A fragment is
-// not a safe hiding place: #token=… is refused like ?token=….
+// not a safe hiding place: #token=… is not accepted like ?token=….
 func paramsCarryCredential(s string) bool {
 	if i := strings.Index(s, "@"); i > 0 && strings.Contains(s[:i], ":") {
 		return true
@@ -518,7 +518,7 @@ func (r Request) Validate() error {
 }
 
 // Split builds the transfer manifest and chunks for data, refusing
-// oversize, forbidden names, and executable content before any
+// oversize, outside the agreed scope names, and executable content before any
 // envelope is sealed.
 func Split(artifactID, name string, baseVersion int, data []byte) (Manifest, []Chunk, error) {
 	if len(data) > MaxTransferBytes {
@@ -608,7 +608,7 @@ func Assemble(m Manifest, chunks map[int]Chunk) ([]byte, error) {
 }
 
 // SafeJoin joins name under root, refusing anything that would
-// land outside root. ValidateName already refuses traversal; this
+// land outside root. ValidateName already does not accept traversal; this
 // is the second lock at the filesystem boundary.
 func SafeJoin(root, name string) (string, error) {
 	if err := ValidateName(name); err != nil {
@@ -628,7 +628,7 @@ func SafeJoin(root, name string) (string, error) {
 
 // WriteAssembled writes verified bytes under root/name (0600,
 // directories 0700), refusing symlinked path components and
-// refusing to overwrite different existing content (ErrConflict);
+// keeping the existing file instead of overwriting different existing content (ErrConflict);
 // rewriting identical content is a no-op success.
 func WriteAssembled(root, name string, data []byte) error {
 	target, err := SafeJoin(root, name)

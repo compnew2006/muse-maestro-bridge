@@ -86,7 +86,7 @@ func TestOversizeTransferRejectedReferenceAllowed(t *testing.T) {
 		t.Fatalf("reference manifest: %+v", ref)
 	}
 	// Reference over the reference cap, with credentials, or with a
-	// secret-bearing query is refused.
+	// secret-bearing query is not accepted.
 	for _, bad := range []struct {
 		size int64
 		loc  string
@@ -138,7 +138,7 @@ func TestOversizeTransferRejectedReferenceAllowed(t *testing.T) {
 	}
 }
 
-func TestTraversalAndForbiddenTypesRejected(t *testing.T) {
+func TestTraversalAndExcludedTypesRejected(t *testing.T) {
 	for _, name := range []string{
 		"../escape.txt", "a/../../escape.txt", "/abs.txt", `a\windows.txt`,
 		"C:/windows.txt", "a//b.txt", "./a.txt", "a/./b.txt", "", "a/",
@@ -152,7 +152,7 @@ func TestTraversalAndForbiddenTypesRejected(t *testing.T) {
 		"script.ps1", "archive.jar", ".git/config", "a/.ssh/known_hosts",
 	} {
 		if err := files.ValidateName(name); err == nil {
-			t.Fatalf("forbidden/traversal name accepted: %q", name)
+			t.Fatalf("outside the agreed scope/traversal name accepted: %q", name)
 		}
 	}
 	for _, name := range []string{"report.md", "a/b/c data.csv", "photo-1.png", "deck.final.pdf"} {
@@ -160,7 +160,7 @@ func TestTraversalAndForbiddenTypesRejected(t *testing.T) {
 			t.Fatalf("good name rejected %q: %v", name, err)
 		}
 	}
-	// Executable magic under an innocent name is refused by content.
+	// Executable magic under an innocent name is not accepted by content.
 	for _, magic := range [][]byte{
 		{'M', 'Z', 0x90, 0x00}, {0x7f, 'E', 'L', 'F'}, []byte("#!/bin/sh\necho hi\n"),
 		{0xfe, 0xed, 0xfa, 0xce}, {0xce, 0xfa, 0xed, 0xfe},
@@ -190,7 +190,7 @@ func TestTraversalAndForbiddenTypesRejected(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(outside, "evil.txt")); !os.IsNotExist(err) {
 		t.Fatal("symlink write landed outside")
 	}
-	// Normal write is 0600 and refuses to overwrite different content.
+	// Normal write is 0600 and does not accept to overwrite different content.
 	if err := files.WriteAssembled(root, "a/b.txt", []byte("one")); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestTraversalAndForbiddenTypesRejected(t *testing.T) {
 		t.Fatalf("mode: %v err=%v", info.Mode(), err)
 	}
 	if err := files.WriteAssembled(root, "a/b.txt", []byte("one")); err != nil {
-		t.Fatalf("identical rewrite refused: %v", err)
+		t.Fatalf("identical rewrite not accepted: %v", err)
 	}
 	if err := files.WriteAssembled(root, "a/b.txt", []byte("two")); err == nil {
 		t.Fatal("conflicting overwrite accepted")

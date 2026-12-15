@@ -41,7 +41,7 @@ func TestParseAssignStrict(t *testing.T) {
 	if _, err := ParseAssign([]byte(withDeadline)); err != nil {
 		t.Fatal(err)
 	}
-	// Oversize goal is a dump, refused.
+	// Oversize goal is a dump, not accepted.
 	big := strings.Replace(validAssign, "correct totals", strings.Repeat("x", MaxGoalBytes+1), 1)
 	if _, err := ParseAssign([]byte(big)); err == nil {
 		t.Fatal("ParseAssign accepted oversize goal")

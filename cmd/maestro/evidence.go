@@ -22,7 +22,7 @@ import (
 )
 
 // cmdEvidenceExport writes one task's evidence bundle for the
-// owner: 0600, refuses to overwrite, intent audited before
+// owner: 0600, does not accept to overwrite, intent audited before
 // writing and completion audited with the bundle hash. If the
 // completion audit fails the file is removed.
 func (c *cliEnv) cmdEvidenceExport(args []string) error {
@@ -56,7 +56,7 @@ func (c *cliEnv) cmdEvidenceExport(args []string) error {
 		map[string]any{
 			"file": filepath.Base(*outPath), "artifact_content": *includeContent,
 		}, time.Now().UTC()); err != nil {
-		return fmt.Errorf("evidence export refused: audit failed: %w", err)
+		return fmt.Errorf("evidence export stopped: audit failed: %w", err)
 	}
 	raw, err := json.MarshalIndent(bundle, "", "  ")
 	if err != nil {

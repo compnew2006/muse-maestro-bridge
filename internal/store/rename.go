@@ -24,7 +24,7 @@ import (
 // The old name stays reserved (member_aliases, state=reserved):
 // in-flight envelopes signed/sealed under it still verify against
 // the same keys and route to the new name, while invite, join,
-// registration, and rename onto it are refused. Releasing the old
+// registration, and rename onto it are not accepted. Releasing the old
 // name for a fresh join is a separate explicit owner-approved act
 // (RequestMemberNameRelease), because after a release plus a new
 // join, late mail under the old name belongs to the new holder —
@@ -105,7 +105,7 @@ func reservedAliasTx(tx *sql.Tx, name string) (MemberAlias, bool, error) {
 	return a, true, nil
 }
 
-// guardReservedNameTx refuses claiming a reserved old name
+// guardReservedNameTx does not accept claiming a reserved old name
 // (invite issue, join, registration). The error names where the
 // name now routes so the operator is never guessing.
 func guardReservedNameTx(tx *sql.Tx, name string) error {
@@ -123,7 +123,7 @@ func guardReservedNameTx(tx *sql.Tx, name string) error {
 // ResolveMemberName maps a name to the roster member it currently
 // means: the name itself when it is a member, the rename target
 // when it is a reserved old name (viaAlias=true), or the name
-// unchanged when it means nobody (callers then refuse as unknown).
+// unchanged when it means nobody (callers then decline as unknown).
 func (s *Store) ResolveMemberName(name string) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -294,7 +294,7 @@ type RenameResult struct {
 // ExecuteMemberRename spends an approved rename approval once and
 // moves the member in one transaction. State is re-validated
 // before the approval is consumed, so a stale approval (name
-// taken meanwhile, member revoked) refuses without burning it.
+// taken meanwhile, member revoked) does not accept without burning it.
 func (s *Store) ExecuteMemberRename(approvalID, actor string, now time.Time) (RenameResult, error) {
 	if err := requireNow(now); err != nil {
 		return RenameResult{}, err
@@ -306,7 +306,7 @@ func (s *Store) ExecuteMemberRename(approvalID, actor string, now time.Time) (Re
 			return err
 		}
 		if !found || req.Kind != ApprovalKindMemberRename || req.State != ApprovalApproved {
-			// Let consumeApprovalTx produce the canonical refusal.
+			// Let consumeApprovalTx produce the canonical decline.
 			_, err := consumeApprovalTx(tx, approvalID, ApprovalKindMemberRename, now)
 			return err
 		}
@@ -620,7 +620,7 @@ func unackedOldNameMailTx(tx *sql.Tx, oldName, newName string) (int, error) {
 }
 
 // UnackedOldNameMail reports how many unacked queue envelopes
-// still carry a reserved old name; release execution refuses
+// still carry a reserved old name; release execution does not accept
 // while it is non-zero, and the request warns with the count.
 func (s *Store) UnackedOldNameMail(oldName string) (int, error) {
 	var count int
@@ -678,7 +678,7 @@ func (s *Store) RequestMemberNameRelease(oldName, actor, reason string, now time
 		key, _ := json.Marshal(releaseKey{OldName: oldName, NewName: a.NewName, Reason: reason})
 		req, err = createApprovalTx(tx, ApprovalKindMemberNameRelease, oldName, "",
 			string(key), []task.SensitiveAction{task.SensitiveSecretsPermissions},
-			fmt.Sprintf("release renamed-away name %s (now %s) for a fresh join: %s; WARNING: %d unacked queue envelope(s) still carry %s — drain them first, execution refuses until they are acked, and after a fresh join late mail under %s belongs to the new holder",
+			fmt.Sprintf("release renamed-away name %s (now %s) for a fresh join: %s; WARNING: %d unacked queue envelope(s) still carry %s — drain them first, execution does not accept until they are acked, and after a fresh join late mail under %s belongs to the new holder",
 				oldName, a.NewName, reason, unacked, oldName, oldName), actor, now)
 		return err
 	})
@@ -687,7 +687,7 @@ func (s *Store) RequestMemberNameRelease(oldName, actor, reason string, now time
 
 // ExecuteMemberNameRelease spends an approved release approval
 // once: the alias row stays as history, state=released, and the
-// name may be invited/joined again. Execution refuses (without
+// name may be invited/joined again. Execution does not accept (without
 // burning the approval) while unacked queue envelopes still
 // carry the old name — after a new join claims the name, such
 // mail would be the new holder's.
@@ -723,11 +723,11 @@ func (s *Store) ExecuteMemberNameRelease(approvalID, actor string, now time.Time
 			return err
 		}
 		if unacked > 0 {
-			// Refuse without burning the approval: drain
+			// Decline without burning the approval: drain
 			// (member polls/acks under the new name), then
 			// execute the same approval.
 			return &rejection{fmt.Errorf(
-				"store: refusing to release %q: %d unacked queue envelope(s) still carry the old name; drain them first, then execute this approval again",
+				"store: choosing not to release %q: %d unacked queue envelope(s) still carry the old name; drain them first, then execute this approval again",
 				key.OldName, unacked)}
 		}
 		if _, err := consumeApprovalTx(tx, approvalID, ApprovalKindMemberNameRelease, now); err != nil {

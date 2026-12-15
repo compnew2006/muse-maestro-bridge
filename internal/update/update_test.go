@@ -91,7 +91,7 @@ func TestKeyExportImportAndManifestStrictDecode(t *testing.T) {
 	}
 }
 
-// Even a validly signed manifest is refused when it names no
+// Even a validly signed manifest is not accepted when it names no
 // artifacts or never expires, and an unparseable installed
 // version fails closed instead of skipping the downgrade check.
 func TestVerifyRejectsEmptyNoExpiryAndUnparseableCurrent(t *testing.T) {

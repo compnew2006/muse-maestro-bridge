@@ -188,7 +188,7 @@ func TestEvidenceRetentionLegacyOverdueWarnsFirstAndHoldBlocks(t *testing.T) {
 	if err != nil || len(res.Purged) != 1 {
 		t.Fatalf("released retention = %+v err=%v", res, err)
 	}
-	// A hold after purge refuses visibly.
+	// A hold after purge answers with a clear note.
 	if err := st.SetEvidenceHold("task-1", true, "owner", "too late", late.Add(32*24*time.Hour)); err == nil {
 		t.Fatal("hold after purge accepted")
 	}

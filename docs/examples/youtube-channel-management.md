@@ -6,7 +6,7 @@ in the owner's name, and any monetization/payment action are sensitive
 actions (skill section 6) and wait for recorded owner approval — unless the
 owner has given a standing, recorded publishing authorization for this
 channel and this content type, in which case work inside that authorization
-and escalate anything outside it. Channel credentials and API keys never
+and note to the maestro anything outside it. Channel credentials and API keys never
 travel over the bridge. Every factual/medical/financial claim in a video is
 checked against a trusted source named in the result; unclear rights or an
 unverifiable claim stops the task, it is never published as-is.

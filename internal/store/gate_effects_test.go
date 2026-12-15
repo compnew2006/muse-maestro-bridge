@@ -70,7 +70,7 @@ func confirmedInternalWrite(t *testing.T, st *Store, taskID string,
 		EffectID: out.Record.ID, IdempotencyKey: key,
 		Receipt: "written", PlanRevision: 1,
 	})
-	if confirm.Refusal != "" || !confirm.Record.Confirmed {
+	if confirm.Decline != "" || !confirm.Record.Confirmed {
 		t.Fatalf("confirm = %+v, want confirmed", confirm)
 	}
 	return out.Record.ID
@@ -382,12 +382,12 @@ func submitResultAs(t *testing.T, st *Store, taskID, member, envelope string,
 
 // Review fix P0: confirmation (and duplicate re-issuing an allow)
 // after the result entered review would create a confirmed effect
-// the reviewed result never declared. Both are refused/denied
+// the reviewed result never declared. Both are not accepted/denied
 // without consuming anything; a late owner approval does not
 // change that.
 func TestGateEffectsConfirmBlockedInReview(t *testing.T) {
 	// Unconfirmed allow, result with empty claim passes, then
-	// confirm during review is refused and stays unconfirmed.
+	// confirm during review is not accepted and stays unconfirmed.
 	st, _ := openTemp(t)
 	seedTeam(t, st)
 	contract := createEffectTask(t, st, "task-review-fx",
@@ -410,8 +410,8 @@ func TestGateEffectsConfirmBlockedInReview(t *testing.T) {
 		EffectID: allowed.Record.ID, IdempotencyKey: "eff-review-1",
 		Receipt: "written", PlanRevision: 1,
 	})
-	if confirm.Refusal != "task_not_executing" {
-		t.Fatalf("confirm in review = %+v, want task_not_executing refusal", confirm)
+	if confirm.Decline != "task_not_executing" {
+		t.Fatalf("confirm in review = %+v, want task_not_executing decline", confirm)
 	}
 	if effects, err := st.Effects("task-review-fx"); err != nil ||
 		len(effects) != 1 || effects[0].Confirmed {
@@ -425,7 +425,7 @@ func TestGateEffectsConfirmBlockedInReview(t *testing.T) {
 	}
 
 	// Late owner approval during review: duplicate does not hand
-	// back allow, confirm is refused, approval stays unconsumed.
+	// back allow, confirm is not accepted, approval stays unconsumed.
 	st, _ = openTemp(t)
 	seedTeam(t, st)
 	contract = createEffectTask(t, st, "task-late-appr",
@@ -457,8 +457,8 @@ func TestGateEffectsConfirmBlockedInReview(t *testing.T) {
 		EffectID: pending.Record.ID, IdempotencyKey: "eff-late-1",
 		Receipt: "sent", PlanRevision: 1,
 	})
-	if confirm.Refusal != "task_not_executing" {
-		t.Fatalf("confirm after late approval = %+v, want refusal", confirm)
+	if confirm.Decline != "task_not_executing" {
+		t.Fatalf("confirm after late approval = %+v, want decline", confirm)
 	}
 	if req, found, err := st.GetApproval(pending.Record.ApprovalID); err != nil ||
 		!found || req.State != ApprovalApproved {
@@ -539,8 +539,8 @@ func TestGateEffectsConfirmOnlyProposer(t *testing.T) {
 			EffectID: pending.Record.ID, IdempotencyKey: "eff-prop-1",
 			Receipt: "sent", PlanRevision: 1,
 		})
-	if confirm.Refusal != "not_proposer" {
-		t.Fatalf("successor confirm = %+v, want not_proposer refusal", confirm)
+	if confirm.Decline != "not_proposer" {
+		t.Fatalf("successor confirm = %+v, want not_proposer decline", confirm)
 	}
 	if req, found, err := st.GetApproval(pending.Record.ApprovalID); err != nil ||
 		!found || req.State != ApprovalApproved {
@@ -592,7 +592,7 @@ func insertConfirmedEffects(t *testing.T, st *Store, taskID string, n int) []int
 // Review fix P2: no fixed cap can make a correct result
 // impossible — a task with more confirmed effects than
 // MaxExecutedEffects completes by declaring them all, while a
-// claim longer than the log justifies is still refused. The
+// claim longer than the log justifies is still not accepted. The
 // undeclared detail stays bounded with a count at scale.
 func TestGateEffectsClaimBoundScalesWithLog(t *testing.T) {
 	st, _ := openTemp(t)

@@ -40,7 +40,7 @@ import (
 )
 
 // ErrEvidencePurgeRefused reports a purge request/execution the
-// record refuses: unknown task, or a task whose state is not
+// record does not accept: unknown task, or a task whose state is not
 // purgeable-terminal.
 var ErrEvidencePurgeRefused = errors.New("store: evidence purge refused")
 
@@ -57,7 +57,7 @@ func PurgeableTaskState(state TaskState) bool {
 }
 
 // ArtifactAccess is the access decision for one artifact fetch:
-// whether the member may fetch, and when the refusal is the
+// whether the member may fetch, and when the decline is the
 // ADR-0013 participant-access expiry (as opposed to never having
 // had access), so the caller can audit and notice the real reason.
 type ArtifactAccess struct {
@@ -72,13 +72,13 @@ type ArtifactAccess struct {
 // CanAccessArtifact resolves the requested version (0 = canonical)
 // and reports whether member may fetch it at now. The version
 // record is returned either way so the caller can audit the
-// refusal with the real version number; an unknown
+// decline with the real version number; an unknown
 // artifact/version or a missing canonical version is an error,
 // not a silent no.
 //
 // Participant access expires (ADR-0013): for an artifact submitted
 // under a task that has closed, every member fetch — submitter,
-// creator, assignee, past assignee, seated reviewer — is refused
+// creator, assignee, past assignee, seated reviewer — is not accepted
 // once now reaches closed_at + the policy's participant-access
 // days. Owner export and maestro file-send do not pass here and
 // do not expire. An artifact with no task, or whose task is still
@@ -207,7 +207,7 @@ type EvidencePurgeResult struct {
 
 // evidencePurgeScope is what the owner is shown and what the
 // approval binds: exact counts and the envelope digest at
-// request time. Execution recomputes it and refuses unspent on
+// request time. Execution recomputes it and does not accept unspent on
 // any mismatch, so an approval never deletes more (or different
 // content) than the owner approved.
 type evidencePurgeScope struct {
@@ -372,7 +372,7 @@ func (s *Store) ExecuteEvidencePurge(approvalID, actor string, now time.Time) (E
 	var result EvidencePurgeResult
 	err := s.withTxAudited(func(tx *sql.Tx) error {
 		// Validate before consuming: a stale approval (task back
-		// at work, binding mismatch) refuses without burning.
+		// at work, binding mismatch) does not accept without burning.
 		req, found, err := getApprovalTx(tx, approvalID)
 		if err != nil {
 			return err
@@ -403,7 +403,7 @@ func (s *Store) ExecuteEvidencePurge(approvalID, actor string, now time.Time) (E
 		}
 		// The approval binds the exact scope the owner saw;
 		// anything changed since (mail acked, late artifact,
-		// an earlier purge) refuses unspent — re-request.
+		// an earlier purge) does not accept unspent — re-request.
 		scope, err := purgeScopeTx(tx, key.TaskID, false)
 		if err != nil {
 			return err

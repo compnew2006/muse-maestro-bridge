@@ -18,7 +18,7 @@ import (
 // work), ask_memory through SendAsMaestro, team_status reads the
 // roster and task record. submit_result and review_verdict are
 // refused: the maestro cannot fabricate a member's result or
-// verdict, exactly as the native path refuses it.
+// verdict, exactly as the native path does not accept it.
 type MaestroBridge struct {
 	svc *maestro.Service
 }
@@ -38,7 +38,7 @@ func (b *MaestroBridge) SendTask(ctx context.Context, in SendTaskInput) (SendTas
 	}
 	var effects []task.EffectType
 	if in.AllowedEffects != nil {
-		// Preserve an explicit empty list: FillContract refuses
+		// Preserve an explicit empty list: FillContract does not accept
 		// it instead of silently widening to the default.
 		effects = []task.EffectType{}
 	}

@@ -81,7 +81,7 @@ func (s OwnerApprovalState) Valid() bool {
 // OverrideAction is a relayed owner override (owner.override,
 // maestro → member). ADR-0006: the envelope proves the maestro
 // claims the owner intervened, not the intervention itself, so the
-// action set is the safe direction only — pause, narrow, escalate.
+// action set is the safe direction only — pause, narrow, note to the maestro.
 // Approve/resume/widen/lower are not representable here at all.
 type OverrideAction string
 
@@ -100,7 +100,7 @@ func (a OverrideAction) Valid() bool {
 }
 
 // OwnerOverride is the strict owner.override payload. NarrowedScope
-// is required for narrow and forbidden otherwise: a relayed claim
+// is required for narrow and outside the agreed scope otherwise: a relayed claim
 // may only ever shrink the work.
 type OwnerOverride struct {
 	Action        OverrideAction `json:"action"`
@@ -116,7 +116,7 @@ func ParseOwnerOverride(payload []byte) (OwnerOverride, error) {
 	}
 	if !override.Action.Valid() {
 		return OwnerOverride{}, fmt.Errorf(
-			"task: relayed owner override action %q refused; relayed claims may only pause, narrow, or escalate — never approve, resume, widen, or lower",
+			"task: relayed owner override action %q refused; relayed claims may only pause, narrow, or raise it with the maestro — never approve, resume, widen, or lower",
 			override.Action)
 	}
 	if err := requireText("detail", override.Detail, MaxReasonBytes); err != nil {
@@ -161,7 +161,7 @@ func (a DirectAction) Valid() bool {
 	return false
 }
 
-// Escalate kinds with strict shapes (Task 9). Other escalate kinds
+// Note to the maestro kinds with strict shapes (Task 9). Other note to the maestro kinds
 // (lifecycle notices, refusals) keep the free-form notice shape.
 const (
 	EscalateOwnerApproval       = "owner-approval"
@@ -169,7 +169,7 @@ const (
 	EscalateSensitivityRaise    = "sensitivity-raise"
 )
 
-// Escalate is the strict shape for owner-gate escalations a member
+// Note to the maestro is the strict shape for owner-gate maestro notes a member
 // sends the maestro: an approval request at the gate, a direct
 // owner intervention report, or a sensitivity raise. TaskID binds
 // it to the task record; the envelope task_id must match. Code is
@@ -188,7 +188,7 @@ type Escalate struct {
 	SensitiveActions []SensitiveAction `json:"sensitive_actions,omitempty"`
 }
 
-// EscalateKind reports the kind field of an escalate payload
+// EscalateKind reports the kind field of a note to the maestro payload
 // without validating the rest, so callers can route strict kinds
 // to ParseEscalate and leave notices free-form.
 func EscalateKind(payload []byte) string {
@@ -212,7 +212,7 @@ func IsOwnerEscalateKind(kind string) bool {
 	return false
 }
 
-// ParseEscalate strictly decodes an owner-gate escalate payload.
+// ParseEscalate strictly decodes an owner-gate note to the maestro payload.
 func ParseEscalate(payload []byte) (Escalate, error) {
 	var raw struct {
 		Kind             string             `json:"kind"`
@@ -229,7 +229,7 @@ func ParseEscalate(payload []byte) (Escalate, error) {
 		return Escalate{}, err
 	}
 	if !IsOwnerEscalateKind(raw.Kind) {
-		return Escalate{}, fmt.Errorf("task: escalate kind %q has no strict owner-gate shape", raw.Kind)
+		return Escalate{}, fmt.Errorf("task: note to the maestro kind %q has no strict owner-gate shape", raw.Kind)
 	}
 	if err := requireText("task_id", raw.TaskID, 128); err != nil {
 		return Escalate{}, err
@@ -242,7 +242,7 @@ func ParseEscalate(payload []byte) (Escalate, error) {
 	}
 	if raw.Code != "" && !raw.Code.IsEscalateCode() {
 		return Escalate{}, fmt.Errorf(
-			"task: escalate code %q is not a result-error or blocker code", raw.Code)
+			"task: maestro-note code %q is not a result-error or blocker code", raw.Code)
 	}
 	esc := Escalate{
 		Kind: raw.Kind, TaskID: raw.TaskID, Detail: raw.Detail,

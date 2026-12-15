@@ -160,7 +160,7 @@ func (s *Service) resultUnderReview(round store.ReviewRound) (task.Result, error
 }
 
 // DecideReview records a maestro tie-break or an owner decision
-// on escalation, then surfaces the outcome like a verdict outcome.
+// on note to the maestro, then surfaces the outcome like a verdict outcome.
 func (s *Service) DecideReview(ctx context.Context, taskID string, decision task.Verdict, actor, reason string) (store.Task, error) {
 	updated, round, err := s.store.DecideReview(taskID, decision, actor, reason, s.now())
 	if err != nil {
@@ -175,7 +175,7 @@ func (s *Service) DecideReview(ctx context.Context, taskID string, decision task
 // gate: execution/review stops, the assignee is told to stop, and
 // the gate alerts immediately. The store widened an open round
 // inside the raise transaction — reopening an undecided
-// tie-break/escalation that carried an unconfirmed verdict,
+// tie-break/note to the maestro that carried an unconfirmed verdict,
 // invalidated on record — but top-up dispatch waits for owner
 // approval, never decided on the old quorum.
 func (s *Service) RaiseSensitivity(ctx context.Context, taskID, actor, reason string) (store.Task, error) {
@@ -221,13 +221,13 @@ func (s *Service) RaiseSensitivityWithActions(ctx context.Context, taskID, actor
 // the executor and, where the owner or maestro must act or know,
 // raise the persisted alert that is their surface.
 func (s *Service) afterReviewOutcome(ctx context.Context, env protocol.Envelope, outcome *store.TaskOutcome) {
-	if outcome.Refusal != "" {
+	if outcome.Decline != "" {
 		s.raiseAlert(ctx, "review_verdict_refused", s.canonical(env.From),
 			fmt.Sprintf("verdict %s from %s for task %s refused (%s); recorded, no transition",
-				env.ID, env.From, env.TaskID, outcome.Refusal))
+				env.ID, env.From, env.TaskID, outcome.Decline))
 		s.notifyMember(ctx, env.From, "review_verdict_refused", env.TaskID,
 			fmt.Sprintf("your verdict on task %s was refused (%s); it changed nothing",
-				env.TaskID, outcome.Refusal),
+				env.TaskID, outcome.Decline),
 			"task-notice:"+env.ID+":review_verdict_refused")
 		return
 	}
@@ -270,12 +270,12 @@ func (s *Service) afterReviewDecision(ctx context.Context, t store.Task, round s
 				t.ID, t.Title, round.Round, round.ResultEnvelopeID))
 	case store.ReviewEscalatedOwner:
 		s.raiseAlert(ctx, "review_escalated_owner", t.Assignee,
-			fmt.Sprintf("task %s (%s) reached the %d-repair cap and escalates to the owner; result %s awaits the owner's decision (review-decide --actor owner)",
+			fmt.Sprintf("task %s (%s) reached the %d-repair cap and raises it to the owner; result %s awaits the owner's decision (review-decide --actor owner)",
 				t.ID, t.Title, store.MaxRepairRounds, round.ResultEnvelopeID))
 		s.notifyMember(ctx, t.Assignee, "task_escalated_owner", t.ID,
-			fmt.Sprintf("task %s reached the repair cap and escalates to the owner; wait for the decision, do not start another repair round",
+			fmt.Sprintf("task %s reached the repair cap and raises it to the owner; wait for the decision, do not start another repair round",
 				t.ID),
-			fmt.Sprintf("task-notice:escalated:%s:%d", t.ID, round.Round))
+			fmt.Sprintf("task-notice:noted to the maestro:%s:%d", t.ID, round.Round))
 	}
 	// A decided round may accept a project step (releasing its
 	// dependents) or reject it (blocking them visibly).
@@ -366,7 +366,7 @@ func (s *Service) ReplaceReviewer(ctx context.Context, taskID, old, new, reason 
 
 // OwnerExceptionClose closes a structurally unreviewable pending
 // result by the owner's recorded exception (accept/reject only;
-// the store refuses when a quorum is structurally available, when
+// the store does not accept when a quorum is structurally available, when
 // a decidable round exists, or when a verdict is already
 // recorded). The executor is notified, the stale review_unassigned
 // alert is cleared, and a fresh owner alert records the exception

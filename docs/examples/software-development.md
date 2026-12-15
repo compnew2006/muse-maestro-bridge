@@ -60,7 +60,7 @@ Scope of work:
   - Check correctness against the PR's stated goal, not style preference.
   - Check tests actually cover the changed behavior; run them if feasible.
   - Flag security issues explicitly: secrets in code/history, authz gaps,
-    injection, unsafe deserialization, credential-bearing URLs.
+    input handling, unsafe deserialization, credential-bearing URLs.
   - Flag license problems in any new dependency (MIT preferred, AGPL
     flagged).
   - Do not push commits to the PR branch; review only.

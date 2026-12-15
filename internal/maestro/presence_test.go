@@ -119,10 +119,10 @@ func TestDispatchSkipsStaleMember(t *testing.T) {
 	}
 }
 
-// A member who goes absent with a running task is escalated through
+// A member who goes absent with a running task is noted to the maestro through
 // CheckStuck with an explicit member_absent reason and alert; the
 // task is never silently reassigned — the assignee stays recorded
-// until the maestro reassigns after the escalation.
+// until the maestro reassigns after the note to the maestro.
 func TestAbsentMemberRunningTaskEscalatesNotReassigned(t *testing.T) {
 	f := newFixture(t, Config{})
 	f.registerDirect(t)
@@ -134,7 +134,7 @@ func TestAbsentMemberRunningTaskEscalatesNotReassigned(t *testing.T) {
 		"task-absent", []byte(`{"accepted":true,"plan_revision":1}`))
 	// Progress is fresh but the member then vanishes: last seen is
 	// backdated past the absent window while progress stays recent,
-	// so only the absence rule can escalate this task.
+	// so only the absence rule ca note to the maestro this task.
 	f.now = t0.Add(110 * time.Minute)
 	f.submitFrom(t, f.worker, "env-prog-absent", protocol.MessageTaskProgress,
 		"task-absent", []byte(`{"state":"running","done":"half","next":"rest","plan_revision":1}`))
@@ -147,7 +147,7 @@ func TestAbsentMemberRunningTaskEscalatesNotReassigned(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(escalated) != 1 || escalated[0].ID != "task-absent" {
-		t.Fatalf("escalated = %+v, want task-absent", escalated)
+		t.Fatalf("noted to the maestro = %+v, want task-absent", escalated)
 	}
 	got, _, _ := f.st.GetTask("task-absent")
 	if got.State != store.TaskStuck || got.StuckReason != "member_absent" {
@@ -171,7 +171,7 @@ func TestAbsentMemberRunningTaskEscalatesNotReassigned(t *testing.T) {
 		t.Fatalf("member_absent stuck alert missing: %+v", alerts)
 	}
 	// Presence shows the running task on the absent member's row
-	// before escalation would also be visible; after escalation the
+	// before note to the maestro would also be visible; after note to the maestro the
 	// task still lists as in flight for worker-a.
 	rows, err := f.svc.Presence()
 	if err != nil {

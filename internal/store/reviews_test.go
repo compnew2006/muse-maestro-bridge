@@ -78,7 +78,7 @@ func approveGate(t *testing.T, st *Store, id string, at time.Time) Task {
 
 // Quorum by sensitivity: normal needs one reviewer, sensitive two;
 // opening with the wrong count, a duplicate, the executor, or a
-// non-reviewer is refused; one accept of two does not accept.
+// non-reviewer is not accepted; one accept of two does not accept.
 func TestReviewQuorumBySensitivity(t *testing.T) {
 	st, _ := openTemp(t)
 	seedTeam(t, st)
@@ -116,7 +116,7 @@ func TestReviewQuorumBySensitivity(t *testing.T) {
 	}
 	out, err := st.recordTaskEvent("task-s", "reviewer-a", "env-v1",
 		verdictEvent(task.VerdictAccept, "env-rs", 1), t0.Add(time.Hour))
-	if err != nil || out.Refusal != "" || out.ReviewState != ReviewOpen {
+	if err != nil || out.Decline != "" || out.ReviewState != ReviewOpen {
 		t.Fatalf("first verdict = %+v err=%v", out, err)
 	}
 	got, _, _ := st.GetTask("task-s")
@@ -136,7 +136,7 @@ func TestReviewQuorumBySensitivity(t *testing.T) {
 
 // No self-review, even after a role change: the executor turned
 // reviewer cannot be assigned, and a verdict from them (or from an
-// unassigned member, or a second verdict) is refused and recorded.
+// unassigned member, or a second verdict) is not accepted and recorded.
 func TestReviewSelfReviewRejectedAfterRoleChange(t *testing.T) {
 	st, _ := openTemp(t)
 	seedTeam(t, st)
@@ -151,7 +151,7 @@ func TestReviewSelfReviewRejectedAfterRoleChange(t *testing.T) {
 	}
 	out, err := st.recordTaskEvent("task-1", "worker-a", "env-self",
 		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(time.Hour))
-	if err != nil || out.Refusal != "self_review" {
+	if err != nil || out.Decline != "self_review" {
 		t.Fatalf("self verdict = %+v err=%v", out, err)
 	}
 	out, err = st.recordTaskEvent("task-1", "reviewer-a", "env-v1",
@@ -166,7 +166,7 @@ func TestReviewSelfReviewRejectedAfterRoleChange(t *testing.T) {
 	// A second verdict for the closed round changes nothing.
 	out, err = st.recordTaskEvent("task-1", "reviewer-a", "env-v2",
 		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(3*time.Hour))
-	if err != nil || out.Refusal == "" {
+	if err != nil || out.Decline == "" {
 		t.Fatalf("verdict after close = %+v err=%v", out, err)
 	}
 	got, _, _ = st.GetTask("task-1")
@@ -179,7 +179,7 @@ func TestReviewSelfReviewRejectedAfterRoleChange(t *testing.T) {
 }
 
 // Repair cap: two repair rounds, then the next repair outcome
-// escalates to the owner instead of ordering a third round; only
+// raises it to the owner instead of ordering a third round; only
 // an owner decision moves it from there.
 func TestReviewRepairCapEscalatesToOwner(t *testing.T) {
 	st, _ := openTemp(t)
@@ -212,14 +212,14 @@ func TestReviewRepairCapEscalatesToOwner(t *testing.T) {
 		} else {
 			if out.ReviewState != ReviewEscalatedOwner || got.State != TaskEscalatedOwner ||
 				got.RepairRounds != 2 {
-				t.Fatalf("cap round = %+v task %+v, want owner escalation at 2 repairs", out, got)
+				t.Fatalf("cap round = %+v task %+v, want owner note to the maestro at 2 repairs", out, got)
 			}
 		}
 		at = at.Add(3 * time.Hour)
 	}
-	// Maestro cannot decide an owner escalation; the owner can.
+	// Maestro cannot decide an owner note to the maestro; the owner can.
 	if _, _, err := st.DecideReview("task-1", task.VerdictAccept, "maestro", "looks fine", at); err == nil {
-		t.Fatal("maestro decided an owner escalation")
+		t.Fatal("maestro decided an owner note to the maestro")
 	}
 	decided, _, err := st.DecideReview("task-1", task.VerdictAccept, "owner", "owner accepts", at)
 	if err != nil || decided.State != TaskAccepted || decided.AcceptedResultEnvelopeID != "env-r3" {
@@ -315,7 +315,7 @@ func TestReviewSeatReplacementAndBusyReviewer(t *testing.T) {
 	// seat's verdict records.
 	out, err := st.recordTaskEvent("task-1", "reviewer-b", "env-vb",
 		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(2*time.Hour))
-	if err != nil || out.Refusal != "not_assigned_reviewer" {
+	if err != nil || out.Decline != "not_assigned_reviewer" {
 		t.Fatalf("replaced verdict = %+v err=%v", out, err)
 	}
 	if _, err := st.recordTaskEvent("task-1", "reviewer-c", "env-vc",
@@ -385,7 +385,7 @@ func TestRaiseSensitivityWidensOpenRoundWithoutSecondSeat(t *testing.T) {
 	}
 	out, err := st.recordTaskEvent("task-1", "reviewer-a", "env-v1",
 		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(2*time.Hour))
-	if err != nil || out.Refusal != "" || out.ReviewState != ReviewOpen {
+	if err != nil || out.Decline != "" || out.ReviewState != ReviewOpen {
 		t.Fatalf("lone verdict after raise = %+v err=%v, want recorded, round open", out, err)
 	}
 	got, _, _ := st.GetTask("task-1")
@@ -406,8 +406,8 @@ func TestRaiseSensitivityWidensOpenRoundWithoutSecondSeat(t *testing.T) {
 
 // Regression (PR #12 review): a large round may seat an
 // unconfirmed-fingerprint reviewer; raising to sensitive makes
-// that seat ineligible — dispatch/top-up refuses until the seat is
-// replaced, and the unconfirmed reviewer's verdict is refused on
+// that seat ineligible — dispatch/top-up does not accept until the seat is
+// replaced, and the unconfirmed reviewer's verdict is not accepted on
 // record instead of counting toward a sensitive decision.
 func TestRaiseSensitivityLargeUnconfirmedSeatRefusedAndReplaced(t *testing.T) {
 	st, _ := openTemp(t)
@@ -428,16 +428,16 @@ func TestRaiseSensitivityLargeUnconfirmedSeatRefusedAndReplaced(t *testing.T) {
 		t.Fatalf("round after large->sensitive raise = %+v err=%v", rounds, err)
 	}
 	approveGate(t, st, "task-1", t0.Add(time.Hour))
-	// Re-dispatch/top-up refuses while the unconfirmed seat stands.
+	// Re-dispatch/top-up does not accept while the unconfirmed seat stands.
 	if _, err := st.OpenReview("task-1", nil, "maestro", t0.Add(time.Hour)); err == nil {
 		t.Fatal("open/top-up succeeded with unconfirmed seat on sensitive round")
 	}
-	// Their verdict is refused and changes nothing; the seat stays
+	// Their verdict is not accepted and changes nothing; the seat stays
 	// unrecorded, hence replaceable.
 	out, err := st.recordTaskEvent("task-1", "reviewer-u", "env-vu",
 		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(2*time.Hour))
-	if err != nil || out.Refusal != "unconfirmed_reviewer" {
-		t.Fatalf("unconfirmed verdict = %+v err=%v, want refusal unconfirmed_reviewer", out, err)
+	if err != nil || out.Decline != "unconfirmed_reviewer" {
+		t.Fatalf("unconfirmed verdict = %+v err=%v, want decline unconfirmed_reviewer", out, err)
 	}
 	if _, err := st.ReplaceReviewer("task-1", "reviewer-u", "reviewer-b", "maestro",
 		"unconfirmed fingerprint after sensitivity raise", t0.Add(3*time.Hour)); err != nil {
@@ -474,7 +474,7 @@ func TestRaiseSensitivityInvalidatesUnconfirmedRecordedVerdict(t *testing.T) {
 	}
 	out, err := st.recordTaskEvent("task-1", "reviewer-u", "env-vu",
 		verdictEvent(task.VerdictAccept, "env-r1", 1), t0.Add(time.Hour))
-	if err != nil || out.Refusal != "" || out.ReviewState != ReviewOpen {
+	if err != nil || out.Decline != "" || out.ReviewState != ReviewOpen {
 		t.Fatalf("large verdict = %+v err=%v", out, err)
 	}
 	if _, err := st.RaiseSensitivity("task-1", "reviewer-a", "now sensitive", t0.Add(2*time.Hour)); err != nil {
@@ -608,7 +608,7 @@ func TestRaiseSensitivityDuringTieBreakReopensRound(t *testing.T) {
 // round that still carries a recorded unconfirmed verdict (a raise
 // persisted before this fix, simulated by writing the task's
 // sensitivity directly) must not be decided at all — DecideReview
-// refuses. Re-raising then reconciles the round the same way:
+// does not accept. Re-raising then reconciles the round the same way:
 // invalidate, reopen, replace, two confirmed verdicts.
 func TestDecideReviewRefusesSensitiveTieBreakWithUnconfirmedVerdict(t *testing.T) {
 	st, _ := openTemp(t)
@@ -714,11 +714,11 @@ func TestRaiseSensitivityDuringTieBreakAllConfirmedStaysDecidable(t *testing.T) 
 }
 
 // The same undecided-round handling covers a repair-cap owner
-// escalation carrying an unconfirmed verdict: the raise reopens
+// note to the maestro carrying an unconfirmed verdict: the raise reopens
 // it instead of letting the owner decision ride on that verdict,
 // and the round completes on confirmed verdicts (split again →
 // tie-break → maestro decision).
-func TestRaiseSensitivityDuringOwnerEscalationReopensRound(t *testing.T) {
+func TestRaiseSensitivityDuringOwnerEscalateReopensRound(t *testing.T) {
 	st, _ := openTemp(t)
 	seedTeam(t, st)
 	addReviewer(t, st, "reviewer-b")
@@ -759,7 +759,7 @@ func TestRaiseSensitivityDuringOwnerEscalationReopensRound(t *testing.T) {
 	}
 	got, _, _ := st.GetTask("task-1")
 	if got.State != TaskEscalatedOwner {
-		t.Fatalf("task = %+v, want escalated to owner", got)
+		t.Fatalf("task = %+v, want noted to the maestro to owner", got)
 	}
 	raised, err := st.RaiseSensitivity("task-1", "reviewer-a", "now sensitive", at)
 	if err != nil || raised.State != TaskAwaitingOwnerApproval ||

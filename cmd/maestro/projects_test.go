@@ -13,7 +13,7 @@ import (
 
 // Project CLI: create from a strict spec (only roots activate),
 // list/show roll-up, checkpoint, resume, cancel; a cyclic or
-// malformed spec is refused whole.
+// malformed spec is not accepted whole.
 func TestProjectCLI(t *testing.T) {
 	c := newCLI(t)
 	c.init()
@@ -87,7 +87,7 @@ func TestProjectCLI(t *testing.T) {
 		!strings.Contains(out, "kind=manual") {
 		t.Fatalf("project-show output:\n%s", out)
 	}
-	// Cyclic spec refused whole.
+	// Cyclic spec not accepted as a whole.
 	cyclic := strings.Replace(spec, `"depends_on":[]`, `"depends_on":["b"]`, 1)
 	cyclic = strings.Replace(cyclic, `"project_id":"proj-1"`, `"project_id":"proj-cycle"`, 1)
 	if err := os.WriteFile(specPath, []byte(cyclic), 0o600); err != nil {

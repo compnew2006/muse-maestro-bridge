@@ -10,7 +10,7 @@ import (
 )
 
 // Repair: --approval executes exactly the approved rename/release;
-// a --member/--to that disagrees is refused, never an override.
+// a --member/--to that disagrees is not accepted, never an override.
 func TestRenameApprovalNameMismatchRefused(t *testing.T) {
 	c := newCLI(t)
 	c.init()

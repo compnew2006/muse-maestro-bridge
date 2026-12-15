@@ -17,7 +17,7 @@ import (
 
 // Long multi-step projects (Task 11). A project is a durable DAG
 // of steps; each step is an ordinary lifecycle task (assignment,
-// review by sensitivity, owner gates, stuck escalation — Tasks
+// review by sensitivity, owner gates, stuck note to the maestro — Tasks
 // 7-9) whose record is created only after every dependency is
 // review-accepted. That ordering is enforced here, in the store
 // transaction that marks the step started, not by the maestro
