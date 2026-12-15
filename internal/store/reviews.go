@@ -464,6 +464,47 @@ func (s *Store) ReviewRounds(taskID string) ([]ReviewDetail, error) {
 	return details, err
 }
 
+// OpenReviewSeat is one review seat still owed a verdict: the
+// task, who holds the seat, and when they were asked.
+type OpenReviewSeat struct {
+	TaskID      string
+	Reviewer    string
+	RequestedAt time.Time
+}
+
+// OpenReviewSeats lists every seat with no verdict recorded in a
+// task's latest round while that round is still open or in
+// tie-break — the reviewers currently occupied by review work, for
+// the team board (ADR-0016). A recorded verdict ends the seat's
+// occupation even while the round waits on others or the maestro.
+func (s *Store) OpenReviewSeats() ([]OpenReviewSeat, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(
+		`SELECT r.task_id, a.reviewer, a.requested_at
+		 FROM review_assignments a
+		 JOIN review_rounds r ON r.id = a.round_id
+		 WHERE r.state IN (?, ?) AND a.verdict = ''
+		   AND r.round = (SELECT MAX(round) FROM review_rounds WHERE task_id = r.task_id)
+		 ORDER BY a.reviewer, r.task_id`,
+		ReviewOpen, ReviewTieBreak)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var seats []OpenReviewSeat
+	for rows.Next() {
+		var seat OpenReviewSeat
+		var requested int64
+		if err := rows.Scan(&seat.TaskID, &seat.Reviewer, &requested); err != nil {
+			return nil, err
+		}
+		seat.RequestedAt = fromNanos(requested)
+		seats = append(seats, seat)
+	}
+	return seats, rows.Err()
+}
+
 // RaiseSensitivity raises a task's classification to sensitive
 // (ADR-0006: any member may raise, only the owner may lower —
 // lowering is not implemented here and no caller may fake it).

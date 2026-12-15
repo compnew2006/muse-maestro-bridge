@@ -145,7 +145,7 @@ invent a new message type; the types are a closed set:
 | `evidence.delete` | maestro → member only | `task_id`, `reason` (`retention_expired`/`owner_purge`), `closed_at`, `purge_digest` — signed deletion order, ADR-0013; executed by your client, never sent by a member |
 | `evidence.deleted` | member → maestro only | `task_id`, `order_envelope_id`, `scope` (`client_store`), deletion counts, `completed_at` — signed acknowledgement queued by your client when it executes an order; never send it manually |
 | `team.board_request` | member → maestro only | empty object `{}` — ask for the team board, section 18 |
-| `team.board` | maestro → asking member only | `generated_at`, `members[]` (`name`, `role`, `presence`, `current_tasks[]` with `task_id`/`title`/`state`/`started_at`, or `sensitive: true` with no title/id) — section 18 |
+| `team.board` | maestro → asking member only | `generated_at`, `members[]` (`name`, `role`, `presence`, `current_tasks[]` with `task_id`/`title`/`state`/`started_at`, `reviewing: true` for a review seat still owed a verdict, or `sensitive: true` / `withheld: true` with no title/id), `omitted_members`/`omitted_tasks` counts when the size limit left rows out — section 18 |
 
 Shape rules:
 
@@ -1207,14 +1207,21 @@ asking around.
   received, with `board_generated_at` saying how fresh the rows
   are. At the maestro, `maestro team` prints the same board.
 - **What a row shows:** the member's name, current role, presence
-  (`present`/`stale`/`absent`, section 17 thresholds), and their
-  current tasks — work that still occupies them, including tasks
-  waiting on review, a tie-break, the owner, or an owner pause.
-  Finished work never appears, and neither do pending or revoked
-  members.
+  (`present`/`stale`/`absent`, section 17 thresholds; the maestro
+  row is present — it generated the board), and their current
+  tasks — work that still occupies them, including tasks waiting
+  on review, a tie-break, the owner, or an owner pause, and a
+  review seat you still owe a verdict on (marked `reviewing`), so
+  a seated reviewer never looks free. Finished work never
+  appears, and neither do pending or revoked members. If the
+  board size limit left rows out, the board says so
+  (`omitted_members` / `omitted_tasks`, "+N more … not shown") —
+  a trimmed board never pretends to be whole.
 - **Sensitive work stays with its member:** a sensitive task shows
   as a plain sensitive marker with its state and start time — no
-  title and no task id. Results, evidence, task briefs,
+  title and no task id. The same marker shape, marked `withheld`,
+  covers a task record that does not fit the board shape; either
+  way the details stay off the board. Results, evidence, task briefs,
   classification reasons, and sensitive actions never appear on the
   board, for anyone. Do not ask a teammate to fill in what the
   board deliberately leaves out; if you need something from a busy
@@ -1222,7 +1229,12 @@ asking around.
 - **Freshness:** there is no push on every change — that would wake
   everyone for every teammate's state move. The board is a snapshot
   at `generated_at`; ask again when you need a fresher one. Asking
-  is cheap, but do not poll it in a loop.
+  is cheap, but do not poll it in a loop: `team_status` does not
+  re-ask while your newest board is seconds old, and the maestro
+  answers one member at most once per 30 seconds — a repeat ask
+  inside that window gets a clear note saying when to ask again,
+  and a board that cannot be built gets a clear failure note,
+  never silence.
 - **Who may ask:** confirmed members only. Before the owner confirms
   your fingerprint the maestro answers with a clear note instead of
   a board, and a revoked identity's request is not accepted. A

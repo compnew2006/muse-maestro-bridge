@@ -216,8 +216,16 @@ time). A member asks with `client team` (one small sealed
 member only, sealed, with `team.board`; the board is stored
 locally at the member without waking its agent, `client team --show` prints the
 newest received, the MCP `team_status` tool requests a fresh board
-and shows the newest rows, and `maestro team` prints the same board
-from the store. "Current" includes tasks waiting on review, a
+(coalesced while the newest is seconds old; the maestro likewise
+answers one member at most once per 30 seconds, with a visible
+note inside the window) and shows the newest rows plus any pinned
+peers the board does not list, and `maestro team` prints the same
+board from the store. Review seats still owed a verdict show as
+`reviewing` rows, the maestro row is present (it generated the
+board), rows past the size caps are counted as omitted rather than
+truncated silently, a task record that does not fit the board
+shape degrades to a `withheld` marker, and any board failure is a
+visible note to the requester plus an audit row. "Current" includes tasks waiting on review, a
 tie-break, the owner, or an owner pause; finished work, pending
 members, and revoked members never appear. A sensitive task shows
 as a plain sensitive marker with state and start time — no title and

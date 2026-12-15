@@ -103,3 +103,40 @@ func TestTeamBoardClientDirectionAndLatest(t *testing.T) {
 		t.Fatalf("latest board = %+v", board)
 	}
 }
+
+// Coalescing at the member end: no board yet -> ask; a board
+// seconds old -> do not re-ask; once it ages past the window ->
+// ask again. The boolean is honest about which happened.
+func TestRequestTeamBoardIfStaleCoalesces(t *testing.T) {
+	f := newFixture(t, nil)
+	f.join()
+	ctx := context.Background()
+
+	requested, err := f.client.RequestTeamBoardIfStale(ctx, 0)
+	if err != nil || !requested {
+		t.Fatalf("first ask requested=%v err=%v, want true", requested, err)
+	}
+	payload, err := teamboard.MarshalBoard(teamboard.Board{
+		GeneratedAt: t0,
+		Members: []teamboard.Member{
+			{Name: "worker-a", Role: protocol.RoleWorker, Presence: teamboard.PresencePresent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.deliverFromMaestro("board-fresh", protocol.MessageTeamBoard, "", payload)
+	if _, err := f.client.PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Board generated at t0, clock at t0: fresh enough, no re-ask.
+	requested, err = f.client.RequestTeamBoardIfStale(ctx, 0)
+	if err != nil || requested {
+		t.Fatalf("fresh board ask requested=%v err=%v, want false (coalesced)", requested, err)
+	}
+	f.now = t0.Add(client.TeamBoardFreshWindow + time.Second)
+	requested, err = f.client.RequestTeamBoardIfStale(ctx, 0)
+	if err != nil || !requested {
+		t.Fatalf("stale board ask requested=%v err=%v, want true", requested, err)
+	}
+}

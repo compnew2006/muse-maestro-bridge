@@ -49,7 +49,7 @@ func TestTeamCLI(t *testing.T) {
 	out := c.mustRun("team", "--db", c.db)
 	for _, want := range []string{
 		"team board generated", "worker-a role=worker presence=present",
-		"current task: none", "maestro role=maestro",
+		"current task: none", "maestro role=maestro presence=present",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("team output lacks %q:\n%s", want, out)

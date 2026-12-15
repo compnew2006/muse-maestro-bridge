@@ -21,8 +21,18 @@
   same rows beside the full record). No push on change — that would
   wake everyone for every state move; the board is fresh at each
   request and stamped `generated_at` (ADR-0016). Skill
-  `wakilmesh/1.22.0` (section 18). Not yet live-tested with real
-  members; independent review pending on the PR.
+  `wakilmesh/1.22.0` (section 18). Independent review 2026-12-15
+  returned REPAIR (silent truncation/false size claim, maestro
+  always absent, silent board failure + space-id poison, unscoped
+  answer dedup, seated reviewers looking free, pinned peers
+  dropped in MCP, no coalescing, ADR range typo); all eight
+  repaired on the same branch with tests: caps sized to the
+  sealed envelope with a hard byte budget and omitted-row counts,
+  maestro row present, withheld-marker degrade + visible failure
+  note/audit, requester-scoped answer keys, `reviewing` seat
+  rows, pinned peers merged in MCP with an honest conditional
+  note, 30s coalescing both ends. Not yet live-tested with real
+  members; re-review pending on the PR.
 
 - **Team-language pass (2026-12-15, owner order 05:36 Cairo):**
   prompts, skill, current docs, code comments, and visible

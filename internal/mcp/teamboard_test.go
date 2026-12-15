@@ -151,12 +151,14 @@ func TestMemberTeamStatusIncludesTeamBoard(t *testing.T) {
 	workerPub := workerID.Public()
 	started := t0.Add(-time.Hour)
 	payload, err := teamboard.MarshalBoard(teamboard.Board{
-		GeneratedAt: t0,
+		GeneratedAt:    t0,
+		OmittedMembers: 2,
 		Members: []teamboard.Member{
 			{Name: "worker-a", Role: protocol.RoleWorker, Presence: teamboard.PresencePresent},
 			{Name: "reviewer-a", Role: protocol.RoleReviewer, Presence: teamboard.PresencePresent,
+				OmittedTasks: 1,
 				CurrentTasks: []teamboard.CurrentTask{
-					{TaskID: "task-1", Title: "Review pricing", State: "running", StartedAt: &started},
+					{TaskID: "task-1", Title: "Review pricing", State: "awaiting_review", StartedAt: &started, Reviewing: true},
 					{State: "running", StartedAt: &started, Sensitive: true},
 				}},
 		},
@@ -187,8 +189,27 @@ func TestMemberTeamStatusIncludesTeamBoard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.BoardGeneratedAt == "" || len(out.Members) != 2 {
+	// Board rows (worker-a, reviewer-a) plus the pinned maestro
+	// peer the board does not list: pinned peers are merged, not
+	// dropped once a board exists. The board is seconds old
+	// (generated at the client clock), so no fresh board is
+	// re-requested and the note says so instead of claiming one.
+	if out.BoardGeneratedAt == "" || len(out.Members) != 3 || out.OmittedMembers != 2 {
 		t.Fatalf("team_status with board: %+v", out)
+	}
+	if out.BoardRequested || !strings.Contains(out.Note, "coalesced") ||
+		strings.Contains(out.Note, "A fresh board was requested") {
+		t.Fatalf("coalesced team_status note/requested dishonest: requested=%v note=%q",
+			out.BoardRequested, out.Note)
+	}
+	maestroPeer := false
+	for _, member := range out.Members {
+		if member.Name == "maestro" && !member.Confirmed {
+			maestroPeer = true
+		}
+	}
+	if !maestroPeer {
+		t.Fatalf("pinned maestro peer dropped once board exists: %+v", out.Members)
 	}
 	var reviewer *bridgemcp.MemberStatus
 	for i := range out.Members {
@@ -198,8 +219,10 @@ func TestMemberTeamStatusIncludesTeamBoard(t *testing.T) {
 	}
 	if reviewer == nil || reviewer.Role != "reviewer" ||
 		reviewer.Presence != "present" || !reviewer.Confirmed ||
+		reviewer.OmittedTasks != 1 ||
 		len(reviewer.CurrentTasks) != 2 ||
 		reviewer.CurrentTasks[0].Title != "Review pricing" ||
+		!reviewer.CurrentTasks[0].Reviewing ||
 		!reviewer.CurrentTasks[1].Sensitive ||
 		reviewer.CurrentTasks[1].Title != "" || reviewer.CurrentTasks[1].TaskID != "" {
 		t.Fatalf("reviewer board row: %+v", reviewer)

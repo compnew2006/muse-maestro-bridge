@@ -34,6 +34,40 @@ func (c *Client) RequestTeamBoard(ctx context.Context, idempotencyKey string) (S
 	})
 }
 
+// TeamBoardFreshWindow is how young the newest received board
+// may be before a coalesced request is skipped: asking again
+// seconds later would rebuild the same snapshot at the maestro
+// and wake nobody usefully. The maestro coalesces at the same
+// interval, so the two ends agree.
+const TeamBoardFreshWindow = 30 * time.Second
+
+// RequestTeamBoardIfStale asks for a fresh board unless the
+// newest one already received was generated within maxAge
+// (TeamBoardFreshWindow when maxAge <= 0). It reports whether a
+// request was actually queued, so callers never claim a fresh
+// board was requested when the held one was fresh enough. An
+// explicit `client team` still always asks (RequestTeamBoard);
+// this is for repeated status looks.
+func (c *Client) RequestTeamBoardIfStale(ctx context.Context, maxAge time.Duration) (bool, error) {
+	if maxAge <= 0 {
+		maxAge = TeamBoardFreshWindow
+	}
+	board, _, found, err := c.LatestTeamBoard()
+	if err != nil {
+		return false, err
+	}
+	// A generated_at slightly in the future is clock skew on a
+	// fresh board; far in the future it must not coalesce asks
+	// forever, so the window bounds both sides.
+	if age := c.now().UTC().Sub(board.GeneratedAt); found && age < maxAge && age > -maxAge {
+		return false, nil
+	}
+	if _, err := c.RequestTeamBoard(ctx, ""); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // LatestTeamBoard returns the newest team.board this client has
 // received, and when it arrived. found=false means no board has
 // arrived yet — request one with RequestTeamBoard (`client

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"wakilmesh/internal/maestro"
+	"wakilmesh/internal/teamboard"
 )
 
 // Team board CLI (owner order 2026-12-15, ADR-0016): `maestro
@@ -30,25 +31,6 @@ func (c *cliEnv) cmdTeam(args []string) error {
 	}
 	fmt.Fprintf(c.stdout, "team board generated %s (confirmed members; sensitive tasks show no title or id)\n",
 		board.GeneratedAt.Format(time.RFC3339))
-	for _, member := range board.Members {
-		fmt.Fprintf(c.stdout, "%s role=%s presence=%s\n", member.Name, member.Role, member.Presence)
-		if len(member.CurrentTasks) == 0 {
-			fmt.Fprintln(c.stdout, "  current task: none")
-			continue
-		}
-		for _, current := range member.CurrentTasks {
-			started := "unknown"
-			if current.StartedAt != nil {
-				started = current.StartedAt.Format(time.RFC3339)
-			}
-			if current.Sensitive {
-				fmt.Fprintf(c.stdout, "  current task: sensitive work (details stay with the member) state=%s started=%s\n",
-					current.State, started)
-				continue
-			}
-			fmt.Fprintf(c.stdout, "  current task: %s %q state=%s started=%s\n",
-				current.TaskID, current.Title, current.State, started)
-		}
-	}
+	fmt.Fprint(c.stdout, teamboard.Render(board))
 	return nil
 }

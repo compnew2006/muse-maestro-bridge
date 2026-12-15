@@ -154,6 +154,12 @@ type Service struct {
 	// from another process (CLI beside serve) is absorbed by the
 	// conflict re-lookup in SendAsMaestro instead.
 	sendMu sync.Mutex
+	// teamBoardAnswered is the last full team-board answer time
+	// per canonical member, for request coalescing (ADR-0016).
+	// In-memory only: a maestro restart simply allows one fresh
+	// answer per member again.
+	teamBoardMu       sync.Mutex
+	teamBoardAnswered map[string]time.Time
 }
 
 // NewService wires the service and verifies the maestro identity is

@@ -82,12 +82,14 @@ func TestClientTeamCLI(t *testing.T) {
 	}
 	started := time.Now().UTC().Add(-time.Hour)
 	payload, err := teamboard.MarshalBoard(teamboard.Board{
-		GeneratedAt: time.Now().UTC(),
+		GeneratedAt:    time.Now().UTC(),
+		OmittedMembers: 1,
 		Members: []teamboard.Member{
 			{Name: "worker-a", Role: protocol.RoleWorker, Presence: teamboard.PresencePresent},
 			{Name: "reviewer-a", Role: protocol.RoleReviewer, Presence: teamboard.PresencePresent,
+				OmittedTasks: 2,
 				CurrentTasks: []teamboard.CurrentTask{
-					{TaskID: "task-1", Title: "Review pricing", State: "running", StartedAt: &started},
+					{TaskID: "task-1", Title: "Review pricing", State: "awaiting_review", StartedAt: &started, Reviewing: true},
 					{State: "running", StartedAt: &started, Sensitive: true},
 				}},
 		},
@@ -121,8 +123,10 @@ func TestClientTeamCLI(t *testing.T) {
 	}
 	for _, want := range []string{
 		"team board generated", "reviewer-a role=reviewer presence=present",
-		`current task: task-1 "Review pricing" state=running`,
+		`reviewing task: task-1 "Review pricing" state=awaiting_review`,
 		"current task: sensitive work (details stay with the member)",
+		"+2 more current task(s) not shown (board size limit)",
+		"+1 more member(s) not shown (board size limit)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("team --show output lacks %q:\n%s", want, out)

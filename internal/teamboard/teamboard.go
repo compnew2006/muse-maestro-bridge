@@ -43,15 +43,29 @@ import (
 var ErrInvalidPayload = errors.New("teamboard: invalid payload")
 
 // Payload size caps. A board is a roster snapshot, not a task
-// record: the caps keep one answer comfortably inside one sealed
-// envelope even for a large team, and a title matches the task
-// title cap the maestro already enforces at assignment.
+// record. The row caps are sized so a fully maxed board fits one
+// sealed envelope: at the caps below, the worst unescaped board is
+// roughly 128 members x (~120 bytes of row + 8 tasks x ~490 bytes)
+// ≈ 0.52 MB, inside the ~1 MB sealed-payload budget. JSON escaping
+// (a title full of '<' grows sixfold) can still push a pathological
+// board past the budget, so the caps are not the guarantee on
+// their own: MaxBoardBytes is, enforced by Validate, MarshalBoard,
+// and ParseBoard, and the maestro builder trims rows to fit it,
+// counting what it omitted (Board.OmittedMembers,
+// Member.OmittedTasks) instead of truncating silently. A title
+// matches the task title cap the maestro already enforces at
+// assignment.
 const (
-	MaxMembers        = 256
-	MaxTasksPerMember = 32
+	MaxMembers        = 128
+	MaxTasksPerMember = 8
 	MaxTitleBytes     = 200
 	MaxTaskIDBytes    = 128
 	MaxStateBytes     = 64
+	// MaxBoardBytes bounds one encoded board payload: the sealed
+	// envelope payload budget (protocol.MaxPayloadBytes) minus the
+	// AES-GCM tag the seal adds, so a board at this size still
+	// seals into one envelope.
+	MaxBoardBytes = protocol.MaxPayloadBytes - 16
 )
 
 // Presence values a board row can carry. They mirror the maestro
@@ -84,29 +98,45 @@ type Request struct{}
 // when the work started. For a sensitive task Sensitive is true
 // and TaskID and Title are empty — teammates see that the member
 // is busy with sensitive work, and nothing about what it is.
+// Withheld is the same empty shape for a non-sensitive task whose
+// record does not fit the board shape (for example a task id with
+// spaces, which task creation allows but the board id shape does
+// not): the row degrades to a marker instead of poisoning every
+// board. Reviewing marks a review seat the member still owes a
+// verdict on, so a seated reviewer never looks free; StartedAt is
+// then when the seat was asked. The sensitive and withheld rules
+// apply to reviewing rows exactly as to executor rows.
 type CurrentTask struct {
 	TaskID    string     `json:"task_id,omitempty"`
 	Title     string     `json:"title,omitempty"`
 	State     string     `json:"state"`
 	StartedAt *time.Time `json:"started_at,omitempty"`
 	Sensitive bool       `json:"sensitive,omitempty"`
+	Withheld  bool       `json:"withheld,omitempty"`
+	Reviewing bool       `json:"reviewing,omitempty"`
 }
 
 // Member is one team board row: who the member is, their current
 // role, whether they are around, and their current tasks (empty
-// when they are free).
+// when they are free). OmittedTasks counts current tasks the row
+// cap or the byte budget left out, so a trimmed row says so
+// instead of looking complete.
 type Member struct {
 	Name         string        `json:"name"`
 	Role         protocol.Role `json:"role"`
 	Presence     string        `json:"presence"`
 	CurrentTasks []CurrentTask `json:"current_tasks"`
+	OmittedTasks int           `json:"omitted_tasks,omitempty"`
 }
 
 // Board is a team.board payload (maestro -> the asking member
 // only): the confirmed, non-revoked roster at GeneratedAt.
+// OmittedMembers counts confirmed members the row cap or the byte
+// budget left out; zero means the roster shown is whole.
 type Board struct {
-	GeneratedAt time.Time `json:"generated_at"`
-	Members     []Member  `json:"members"`
+	GeneratedAt    time.Time `json:"generated_at"`
+	Members        []Member  `json:"members"`
+	OmittedMembers int       `json:"omitted_members,omitempty"`
 }
 
 func decodeStrict(payload []byte, into any) error {
@@ -134,6 +164,17 @@ func ParseRequest(payload []byte) (Request, error) {
 // MarshalRequest renders the empty request payload.
 func MarshalRequest() []byte { return []byte(`{}`) }
 
+// TaskRowFits reports whether a normal task's id and title fit
+// the board shape. The maestro builder degrades a task that does
+// not fit (an id with spaces, say, which task creation allows) to
+// a withheld marker row instead of failing the whole board.
+func TaskRowFits(taskID, title string) bool {
+	if taskID == "" || validTaskID(taskID) != nil {
+		return false
+	}
+	return strings.TrimSpace(title) != "" && len(title) <= MaxTitleBytes
+}
+
 func validTaskID(taskID string) error {
 	if len(taskID) > MaxTaskIDBytes {
 		return fmt.Errorf("%w: task_id is %d bytes, cap is %d", ErrInvalidPayload, len(taskID), MaxTaskIDBytes)
@@ -146,14 +187,34 @@ func validTaskID(taskID string) error {
 	return nil
 }
 
-// Validate checks a board's shape: known roles and presence
-// values, bounded rows, and the sensitive-task rule — a
-// sensitive row must carry no title and no task id, and a normal
-// row must carry both, so a board can never half-hide a task or
-// leak one by accident.
+// Validate checks a board's shape and size: known roles and
+// presence values, bounded rows, the sensitive/withheld rule — a
+// sensitive or withheld row must carry no title and no task id,
+// and a normal row must carry both, so a board can never
+// half-hide a task or leak one by accident — and the encoded size
+// against MaxBoardBytes, so a valid board always fits one sealed
+// envelope.
 func (b Board) Validate() error {
+	if err := b.validateShape(); err != nil {
+		return err
+	}
+	size, err := b.EncodedLen()
+	if err != nil {
+		return err
+	}
+	if size > MaxBoardBytes {
+		return fmt.Errorf("%w: board encodes to %d bytes, cap is %d",
+			ErrInvalidPayload, size, MaxBoardBytes)
+	}
+	return nil
+}
+
+func (b Board) validateShape() error {
 	if b.GeneratedAt.IsZero() {
 		return fmt.Errorf("%w: generated_at is required", ErrInvalidPayload)
+	}
+	if b.OmittedMembers < 0 {
+		return fmt.Errorf("%w: omitted_members is %d", ErrInvalidPayload, b.OmittedMembers)
 	}
 	if len(b.Members) > MaxMembers {
 		return fmt.Errorf("%w: %d members, cap is %d", ErrInvalidPayload, len(b.Members), MaxMembers)
@@ -173,6 +234,10 @@ func (b Board) Validate() error {
 		if !ValidPresence(member.Presence) {
 			return fmt.Errorf("%w: member %q has unknown presence %q", ErrInvalidPayload, member.Name, member.Presence)
 		}
+		if member.OmittedTasks < 0 {
+			return fmt.Errorf("%w: member %q omitted_tasks is %d",
+				ErrInvalidPayload, member.Name, member.OmittedTasks)
+		}
 		if len(member.CurrentTasks) > MaxTasksPerMember {
 			return fmt.Errorf("%w: member %q has %d current tasks, cap is %d",
 				ErrInvalidPayload, member.Name, len(member.CurrentTasks), MaxTasksPerMember)
@@ -187,9 +252,13 @@ func (b Board) Validate() error {
 					return fmt.Errorf("%w: invalid task state %q", ErrInvalidPayload, current.State)
 				}
 			}
-			if current.Sensitive {
+			if current.Sensitive && current.Withheld {
+				return fmt.Errorf("%w: task for %q is both sensitive and withheld",
+					ErrInvalidPayload, member.Name)
+			}
+			if current.Sensitive || current.Withheld {
 				if current.TaskID != "" || current.Title != "" {
-					return fmt.Errorf("%w: sensitive task for %q carries a title or task id",
+					return fmt.Errorf("%w: sensitive/withheld task for %q carries a title or task id",
 						ErrInvalidPayload, member.Name)
 				}
 				continue
@@ -210,6 +279,10 @@ func (b Board) Validate() error {
 
 // ParseBoard strictly decodes and validates a team.board payload.
 func ParseBoard(payload []byte) (Board, error) {
+	if len(payload) > MaxBoardBytes {
+		return Board{}, fmt.Errorf("%w: board payload is %d bytes, cap is %d",
+			ErrInvalidPayload, len(payload), MaxBoardBytes)
+	}
 	var board Board
 	if err := decodeStrict(payload, &board); err != nil {
 		return Board{}, err
@@ -217,31 +290,43 @@ func ParseBoard(payload []byte) (Board, error) {
 	if err := board.Validate(); err != nil {
 		return Board{}, err
 	}
-	// Normalise empty lists so readers never distinguish "no
-	// tasks" spellings.
-	if board.Members == nil {
-		board.Members = []Member{}
+	board.normalize()
+	return board, nil
+}
+
+// normalize makes empty lists present so readers never distinguish
+// "no tasks" spellings.
+func (b *Board) normalize() {
+	if b.Members == nil {
+		b.Members = []Member{}
 	}
-	for i := range board.Members {
-		if board.Members[i].CurrentTasks == nil {
-			board.Members[i].CurrentTasks = []CurrentTask{}
+	for i := range b.Members {
+		if b.Members[i].CurrentTasks == nil {
+			b.Members[i].CurrentTasks = []CurrentTask{}
 		}
 	}
-	return board, nil
+}
+
+// EncodedLen is the board's encoded size in bytes, without the
+// MaxBoardBytes rejection: the maestro builder measures with it
+// while trimming a board down to the budget.
+func (b Board) EncodedLen() (int, error) {
+	b.normalize()
+	if err := b.validateShape(); err != nil {
+		return 0, err
+	}
+	payload, err := json.Marshal(b)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %v", ErrInvalidPayload, err)
+	}
+	return len(payload), nil
 }
 
 // MarshalBoard validates and renders a board payload. Member and
 // task lists are always present (possibly empty) so the shape a
 // reader sees never depends on how the board was built.
 func MarshalBoard(board Board) ([]byte, error) {
-	if board.Members == nil {
-		board.Members = []Member{}
-	}
-	for i := range board.Members {
-		if board.Members[i].CurrentTasks == nil {
-			board.Members[i].CurrentTasks = []CurrentTask{}
-		}
-	}
+	board.normalize()
 	if err := board.Validate(); err != nil {
 		return nil, err
 	}
@@ -256,6 +341,51 @@ func IsTeamBoardType(typ protocol.MessageType) bool {
 		return true
 	}
 	return false
+}
+
+// Render prints the board rows for the CLIs (`client team`,
+// `maestro team`), one member per block, so both surfaces describe
+// the same board the same way — including what was omitted, review
+// seats, and sensitive/withheld markers.
+func Render(board Board) string {
+	var out strings.Builder
+	for _, member := range board.Members {
+		fmt.Fprintf(&out, "%s role=%s presence=%s\n", member.Name, member.Role, member.Presence)
+		if len(member.CurrentTasks) == 0 && member.OmittedTasks == 0 {
+			out.WriteString("  current task: none\n")
+			continue
+		}
+		for _, current := range member.CurrentTasks {
+			started := "unknown"
+			if current.StartedAt != nil {
+				started = current.StartedAt.Format(time.RFC3339)
+			}
+			label := "current task"
+			if current.Reviewing {
+				label = "reviewing task"
+			}
+			switch {
+			case current.Sensitive:
+				fmt.Fprintf(&out, "  %s: sensitive work (details stay with the member) state=%s started=%s\n",
+					label, current.State, started)
+			case current.Withheld:
+				fmt.Fprintf(&out, "  %s: details withheld (task record does not fit the board shape) state=%s started=%s\n",
+					label, current.State, started)
+			default:
+				fmt.Fprintf(&out, "  %s: %s %q state=%s started=%s\n",
+					label, current.TaskID, current.Title, current.State, started)
+			}
+		}
+		if member.OmittedTasks > 0 {
+			fmt.Fprintf(&out, "  +%d more current task(s) not shown (board size limit)\n",
+				member.OmittedTasks)
+		}
+	}
+	if board.OmittedMembers > 0 {
+		fmt.Fprintf(&out, "+%d more member(s) not shown (board size limit)\n",
+			board.OmittedMembers)
+	}
+	return out.String()
 }
 
 // ValidatePayload validates a payload if its type is a team board

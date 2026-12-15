@@ -129,38 +129,55 @@ func (b *MemberBridge) TeamStatus(ctx context.Context, _ TeamStatusInput) (TeamS
 		},
 	}
 	// Team board (ADR-0016): ask the maestro for a fresh board
-	// and show the newest one already received. MCP never waits
-	// for a reply, so the rows can lag one poll behind the
-	// request; board_generated_at says how fresh they are.
-	if _, err := b.client.RequestTeamBoard(ctx, ""); err == nil {
-		out.BoardRequested = true
-	}
+	// unless the newest one received is seconds old (coalesced,
+	// so repeated status looks do not queue a request each), and
+	// show the newest board received. MCP never waits for a
+	// reply, so the rows can lag one poll behind the request;
+	// board_generated_at says how fresh they are, and the note
+	// says exactly whether a request was queued, skipped as
+	// fresh enough, or failed.
+	requested, requestErr := b.client.RequestTeamBoardIfStale(ctx, 0)
+	out.BoardRequested = requested
 	board, _, found, err := b.client.LatestTeamBoard()
 	if err != nil {
 		return TeamStatusOutput{}, err
 	}
+	boardNote := func() string {
+		switch {
+		case requestErr != nil:
+			return fmt.Sprintf("A fresh board request failed (%v); rows are the newest received, if any.", requestErr)
+		case requested:
+			return "A fresh board was requested; rows are the newest received."
+		default:
+			return "The newest board is seconds old, so no fresh board was re-requested (coalesced)."
+		}
+	}
 	if found {
 		out.BoardGeneratedAt = board.GeneratedAt.UTC().Format(time.RFC3339)
+		out.OmittedMembers = board.OmittedMembers
+		onBoard := make(map[string]bool, len(board.Members))
 		for _, member := range board.Members {
-			line := MemberStatus{
-				Name: member.Name, Role: string(member.Role),
-				// The board lists confirmed, non-revoked members
-				// only, so a board row is a confirmed teammate.
-				Confirmed: true, Presence: member.Presence,
-			}
-			for _, current := range member.CurrentTasks {
-				taskLine := CurrentTaskStatus{
-					TaskID: current.TaskID, Title: current.Title,
-					State: current.State, Sensitive: current.Sensitive,
-				}
-				if current.StartedAt != nil {
-					taskLine.StartedAt = current.StartedAt.UTC().Format(time.RFC3339)
-				}
-				line.CurrentTasks = append(line.CurrentTasks, taskLine)
-			}
-			out.Members = append(out.Members, line)
+			onBoard[member.Name] = true
+			out.Members = append(out.Members, boardMemberStatus(member))
 		}
-		out.Note = "Member scope: self, own queue, and the team board (names, roles, presence, current tasks; sensitive tasks show no title or id, and results/evidence never appear). A fresh board was requested; rows are the newest received. " + noWake
+		// Pinned peers the board does not list stay visible:
+		// the board is the confirmed roster, a pinned peer may
+		// be pending, revoked, or simply not confirmed yet, and
+		// dropping them once a board exists would hide exactly
+		// the peers the member pinned by hand.
+		for _, peer := range peers {
+			if onBoard[peer.Identity.Member] {
+				continue
+			}
+			out.Members = append(out.Members, MemberStatus{
+				// A pinned peer is not an owner-confirmation
+				// claim: confirmation lives on the maestro
+				// roster.
+				Name: peer.Identity.Member, Role: string(peer.Identity.Role),
+				Confirmed: false, Revoked: peer.Revoked,
+			})
+		}
+		out.Note = "Member scope: self, own queue, the team board (names, roles, presence, current tasks; sensitive tasks show no title or id, and results/evidence never appear), and any pinned peers the board does not list. " + boardNote() + " " + noWake
 		return out, nil
 	}
 	for _, peer := range peers {
@@ -171,7 +188,7 @@ func (b *MemberBridge) TeamStatus(ctx context.Context, _ TeamStatusInput) (TeamS
 			Confirmed: false, Revoked: peer.Revoked,
 		})
 	}
-	out.Note = "Member scope: self, pinned peers, and own queue; no team board received yet — one was requested, so look again after the next poll. " + noWake
+	out.Note = "Member scope: self, pinned peers, and own queue; no team board received yet. " + boardNote() + " Look again after the next poll. " + noWake
 	return out, nil
 }
 

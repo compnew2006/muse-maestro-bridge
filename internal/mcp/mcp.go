@@ -180,13 +180,17 @@ type EnvelopeOutput struct {
 // (ADR-0016): title, state, and start time for normal work; a
 // sensitive task carries only the sensitive marker, its state,
 // and its start — never its title or id, and never results or
-// evidence.
+// evidence. Withheld is the same marker for a task record that
+// does not fit the board shape; Reviewing marks a review seat
+// still owed a verdict.
 type CurrentTaskStatus struct {
 	TaskID    string `json:"task_id,omitempty"`
 	Title     string `json:"title,omitempty"`
 	State     string `json:"state"`
 	StartedAt string `json:"started_at,omitempty"`
 	Sensitive bool   `json:"sensitive,omitempty"`
+	Withheld  bool   `json:"withheld,omitempty"`
+	Reviewing bool   `json:"reviewing,omitempty"`
 }
 
 // MemberStatus is one roster/peer line: identity metadata only, no
@@ -202,6 +206,10 @@ type MemberStatus struct {
 	LastSeenAt   string              `json:"last_seen_at,omitempty"`
 	Presence     string              `json:"presence,omitempty"`
 	CurrentTasks []CurrentTaskStatus `json:"current_tasks,omitempty"`
+	// OmittedTasks counts current tasks the board size limit
+	// left off this row; the row is not the whole picture when
+	// it is non-zero.
+	OmittedTasks int `json:"omitted_tasks,omitempty"`
 }
 
 // TaskStatus is one task line from the maestro record.
@@ -234,7 +242,11 @@ type TeamStatusOutput struct {
 	Queue            map[string]int `json:"queue,omitempty"`
 	BoardGeneratedAt string         `json:"board_generated_at,omitempty"`
 	BoardRequested   bool           `json:"board_requested,omitempty"`
-	Note             string         `json:"note"`
+	// OmittedMembers counts confirmed members the board size
+	// limit left off; the roster shown is not whole when it is
+	// non-zero.
+	OmittedMembers int    `json:"omitted_members,omitempty"`
+	Note           string `json:"note"`
 }
 
 // Bridge is the port the MCP tools call. Two adapters implement it
@@ -310,7 +322,7 @@ func NewServer(bridge Bridge) *sdk.Server {
 	})
 	sdk.AddTool(server, &sdk.Tool{
 		Name:        "team_status",
-		Description: "Team status scoped by your host identity: roster and tasks at the maestro; at a member, self/peers/queue plus the team board (names, roles, presence, current tasks; sensitive tasks show no title or id), requesting a fresh board for the next look.",
+		Description: "Team status scoped by your host identity: roster and tasks at the maestro; at a member, self/peers/queue plus the team board (names, roles, presence, current tasks; sensitive tasks show no title or id), requesting a fresh board for the next look unless the newest is seconds old (coalesced; the note says which).",
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in TeamStatusInput) (*sdk.CallToolResult, TeamStatusOutput, error) {
 		out, err := bridge.TeamStatus(ctx, in)
 		return nil, out, err

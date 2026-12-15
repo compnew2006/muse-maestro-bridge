@@ -2,11 +2,13 @@ package maestro
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"wakilmesh/internal/protocol"
+	"wakilmesh/internal/store"
 	"wakilmesh/internal/task"
 	"wakilmesh/internal/teamboard"
 )
@@ -109,8 +111,11 @@ func TestTeamBoardMemberSeesTeammateCurrentTask(t *testing.T) {
 		worker.CurrentTasks[0].State != "awaiting_owner_approval" {
 		t.Fatalf("worker sensitive row = %+v, want marker only", worker.CurrentTasks)
 	}
-	if maestro := boardMember(t, board, "maestro"); maestro.Role != protocol.RoleMaestro {
-		t.Fatalf("maestro row = %+v", maestro)
+	if maestro := boardMember(t, board, "maestro"); maestro.Role != protocol.RoleMaestro ||
+		maestro.Presence != teamboard.PresencePresent {
+		// The maestro generated this board; it is present, never
+		// absent by its own missing last-seen signal.
+		t.Fatalf("maestro row = %+v, want present maestro", maestro)
 	}
 	// Nothing sensitive, and no results/evidence/keys, in the bytes.
 	for _, banned := range []string{
@@ -271,5 +276,279 @@ func TestTeamBoardDirectionAndShapeEnforced(t *testing.T) {
 	if _, _, err := f.svc.SendAsMaestro(ctx, "worker-a", protocol.MessageTeamBoardRequest,
 		"", protocol.ScopePrivate, "", teamboard.MarshalRequest()); err == nil {
 		t.Fatal("generic send carried team.board_request")
+	}
+}
+
+// Truncation is counted, never silent: a member with more current
+// tasks than the row cap shows the cap and an omitted count, and
+// the board still validates inside the sealed-envelope budget.
+func TestTeamBoardTruncationIsCounted(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	ctx := context.Background()
+	total := teamboard.MaxTasksPerMember + 3
+	for i := 0; i < total; i++ {
+		id := "task-many-" + string(rune('a'+i))
+		if _, err := f.svc.AssignTask(ctx, assignParams(id, "worker-a", task.SideEffectRepeatable)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	board, err := f.svc.TeamBoard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := boardMember(t, board, "worker-a")
+	if len(worker.CurrentTasks) != teamboard.MaxTasksPerMember || worker.OmittedTasks != 3 {
+		t.Fatalf("worker row tasks=%d omitted=%d, want %d shown + 3 omitted",
+			len(worker.CurrentTasks), worker.OmittedTasks, teamboard.MaxTasksPerMember)
+	}
+	if board.OmittedMembers != 0 {
+		t.Fatalf("omitted members = %d, want 0", board.OmittedMembers)
+	}
+	if _, err := teamboard.MarshalBoard(board); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The byte-budget trim is guaranteed and counted: a board built
+// from escaping titles is shrunk until it fits one sealed
+// envelope, with the removed rows in the omitted counts.
+func TestTrimBoardToBudgetCountsRemovals(t *testing.T) {
+	started := t0
+	board := teamboard.Board{GeneratedAt: t0}
+	for i := 0; i < teamboard.MaxMembers; i++ {
+		member := teamboard.Member{
+			Name:     "member-" + strings.Repeat("a", 40) + string(rune('a'+i%26)) + string(rune('0'+i/26)),
+			Role:     protocol.RoleWorker,
+			Presence: teamboard.PresencePresent,
+		}
+		for j := 0; j < teamboard.MaxTasksPerMember; j++ {
+			member.CurrentTasks = append(member.CurrentTasks, teamboard.CurrentTask{
+				TaskID:    "task-" + string(rune('0'+j)),
+				Title:     strings.Repeat("<", teamboard.MaxTitleBytes),
+				State:     "running",
+				StartedAt: &started,
+			})
+		}
+		board.Members = append(board.Members, member)
+	}
+	if size, err := board.EncodedLen(); err != nil || size <= teamboard.MaxBoardBytes {
+		t.Fatalf("pre-trim size = %d err=%v, want over budget", size, err)
+	}
+	if err := trimBoardToBudget(&board); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := teamboard.MarshalBoard(board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(payload) > teamboard.MaxBoardBytes {
+		t.Fatalf("trimmed board %d bytes, budget %d", len(payload), teamboard.MaxBoardBytes)
+	}
+	shown, omitted := 0, board.OmittedMembers
+	for _, member := range board.Members {
+		shown += len(member.CurrentTasks)
+		omitted += member.OmittedTasks
+	}
+	if omitted == 0 || shown == 0 {
+		t.Fatalf("trim shown=%d omitted=%d, want both non-zero", shown, omitted)
+	}
+}
+
+// A task id with spaces (allowed by task creation, outside the
+// board id shape) degrades to a withheld marker instead of
+// poisoning every board: the requester still gets a board, and
+// the task's title and id stay off it.
+func TestTeamBoardSpaceTaskIDDegradesToWithheld(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	if _, err := f.st.CreateTask(storeCreateParamsForBoardTest(), t0); err != nil {
+		t.Fatal(err)
+	}
+	f.now = t0.Add(time.Minute)
+	f.submitFrom(t, f.worker, "env-board-space", protocol.MessageTeamBoardRequest, "",
+		teamboard.MarshalRequest())
+	payload, count := boardFor(t, f, "worker-a", f.worker)
+	if count != 1 {
+		t.Fatalf("boards for worker-a = %d, want 1 (space id must not poison the board)", count)
+	}
+	board, err := teamboard.ParseBoard(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := boardMember(t, board, "worker-a")
+	if len(worker.CurrentTasks) != 1 || !worker.CurrentTasks[0].Withheld ||
+		worker.CurrentTasks[0].Sensitive || worker.CurrentTasks[0].Title != "" ||
+		worker.CurrentTasks[0].TaskID != "" {
+		t.Fatalf("worker row = %+v, want one withheld marker", worker.CurrentTasks)
+	}
+	for _, banned := range []string{"task with spaces", "Space Title"} {
+		if strings.Contains(string(payload), banned) {
+			t.Fatalf("board payload leaks %q", banned)
+		}
+	}
+}
+
+// A board failure is visible to the requester and the record:
+// a team_board_failed note queued for the member and a
+// team_board.failed audit row with the stage.
+func TestTeamBoardFailureIsVisible(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	env := sealedEnv(t, f.worker, f.maestro.Public(), "env-board-fail",
+		protocol.MessageTeamBoardRequest, "", teamboard.MarshalRequest(), f.now)
+	f.svc.failTeamBoard(context.Background(), env, "worker-a", "build",
+		errBoardTest)
+	pending, err := f.st.PendingFor("worker-a", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noted := false
+	for _, item := range pending {
+		if item.Envelope.Type == protocol.MessageEscalate {
+			payload, err := item.Envelope.OpenPayload(f.worker)
+			if err == nil && strings.Contains(string(payload), "team_board_failed") &&
+				strings.Contains(string(payload), "ask again") {
+				noted = true
+			}
+		}
+	}
+	if !noted {
+		t.Fatalf("no team_board_failed note queued: %+v", pending)
+	}
+	entries, err := f.st.AuditEntries(0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audited := false
+	for _, entry := range entries {
+		if entry.Kind == "team_board.failed" && entry.Actor == "worker-a" &&
+			strings.Contains(entry.Detail, "build") {
+			audited = true
+		}
+	}
+	if !audited {
+		t.Fatal("team_board.failed audit row missing")
+	}
+}
+
+// Two members reusing the same request envelope id each get their
+// own board: the answer key is scoped to the requester.
+func TestTeamBoardSameEnvelopeIDTwoMembers(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	f.submitFrom(t, f.worker, "env-board-same", protocol.MessageTeamBoardRequest, "",
+		teamboard.MarshalRequest())
+	f.submitFrom(t, f.reviewer, "env-board-same", protocol.MessageTeamBoardRequest, "",
+		teamboard.MarshalRequest())
+	if _, count := boardFor(t, f, "worker-a", f.worker); count != 1 {
+		t.Fatalf("worker boards = %d, want 1", count)
+	}
+	if _, count := boardFor(t, f, "reviewer-a", f.reviewer); count != 1 {
+		t.Fatalf("reviewer boards = %d, want 1 (same envelope id must not swallow it)", count)
+	}
+}
+
+// A seated reviewer shows as reviewing, not free: after the
+// executor submits, the board carries the task on the executor's
+// row (awaiting_review) and on the reviewer's row as a reviewing
+// seat. The sensitive marker rule covers reviewing rows too.
+func TestTeamBoardSeatedReviewerShowsReviewing(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	ctx := context.Background()
+	if _, err := f.svc.AssignTask(ctx, assignParams("task-review", "worker-a", task.SideEffectRepeatable)); err != nil {
+		t.Fatal(err)
+	}
+	f.submitFrom(t, f.worker, "env-acc-review", protocol.MessageTaskAccept,
+		"task-review", []byte(`{"accepted":true,"plan_revision":1}`))
+	f.now = t0.Add(3 * time.Minute)
+	f.submitFrom(t, f.worker, "env-res-review", protocol.MessageTaskResult,
+		"task-review", []byte(`{"outcome":"done","evidence":"ran it","open_risks":[],"plan_revision":1,"context_handle":"ctx-task-review","verification":[{"kind":"execution_receipt","detail":"ran it"}]}`))
+	board, err := f.svc.TeamBoard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewer := boardMember(t, board, "reviewer-a")
+	if len(reviewer.CurrentTasks) != 1 || !reviewer.CurrentTasks[0].Reviewing ||
+		reviewer.CurrentTasks[0].TaskID != "task-review" ||
+		reviewer.CurrentTasks[0].State != "awaiting_review" ||
+		reviewer.CurrentTasks[0].StartedAt == nil {
+		t.Fatalf("reviewer row = %+v, want one reviewing seat", reviewer.CurrentTasks)
+	}
+	worker := boardMember(t, board, "worker-a")
+	if len(worker.CurrentTasks) != 1 || worker.CurrentTasks[0].Reviewing ||
+		worker.CurrentTasks[0].State != "awaiting_review" {
+		t.Fatalf("worker row = %+v, want executor row awaiting_review", worker.CurrentTasks)
+	}
+	// Sensitive reviewing rows keep the marker rule.
+	secret := boardTaskRow(storeTaskForBoardTest(), true, &f.now)
+	if !secret.Sensitive || !secret.Reviewing || secret.Title != "" || secret.TaskID != "" {
+		t.Fatalf("sensitive reviewing row = %+v, want marker only", secret)
+	}
+}
+
+// Coalescing: a second distinct request inside the answer
+// interval gets a visible rate-limit note and no second board;
+// after the interval a fresh ask is answered again. A duplicate
+// of the original request still re-offers (covered above).
+func TestTeamBoardCoalescingRateLimit(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	f.submitFrom(t, f.worker, "env-board-first", protocol.MessageTeamBoardRequest, "",
+		teamboard.MarshalRequest())
+	if _, count := boardFor(t, f, "worker-a", f.worker); count != 1 {
+		t.Fatalf("boards after first ask = %d, want 1", count)
+	}
+	f.now = t0.Add(5 * time.Second)
+	f.submitFrom(t, f.worker, "env-board-second", protocol.MessageTeamBoardRequest, "",
+		teamboard.MarshalRequest())
+	if _, count := boardFor(t, f, "worker-a", f.worker); count != 1 {
+		t.Fatalf("boards after repeat ask inside interval = %d, want still 1", count)
+	}
+	pending, err := f.st.PendingFor("worker-a", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noted := false
+	for _, item := range pending {
+		if item.Envelope.Type == protocol.MessageEscalate {
+			payload, err := item.Envelope.OpenPayload(f.worker)
+			if err == nil && strings.Contains(string(payload), "team_board_rate_limited") {
+				noted = true
+			}
+		}
+	}
+	if !noted {
+		t.Fatal("no team_board_rate_limited note for repeat ask")
+	}
+	f.now = t0.Add(teamBoardAnswerInterval + time.Second)
+	f.submitFrom(t, f.worker, "env-board-third", protocol.MessageTeamBoardRequest, "",
+		teamboard.MarshalRequest())
+	if _, count := boardFor(t, f, "worker-a", f.worker); count != 2 {
+		t.Fatalf("boards after interval = %d, want 2", count)
+	}
+}
+
+var errBoardTest = errors.New("board test failure")
+
+// storeCreateParamsForBoardTest is a task whose id carries spaces:
+// task creation allows it, the board id shape does not.
+func storeCreateParamsForBoardTest() store.CreateTaskParams {
+	return store.CreateTaskParams{
+		ID: "task with spaces", Title: "Space Title",
+		Mode: task.ModeNamed, Assignee: "worker-a",
+		Sensitivity: task.SensitivityNormal, ClassificationReason: "routine",
+		SideEffectClass: task.SideEffectRepeatable,
+		AssignPayload:   []byte(`{"title":"Space Title"}`),
+		Actor:           "maestro",
+	}
+}
+
+func storeTaskForBoardTest() store.Task {
+	return store.Task{
+		ID: "secret-task", Title: "Secret Title",
+		State: store.TaskAwaitingReview, Assignee: "worker-a",
+		Sensitivity: task.SensitivitySensitive,
 	}
 }
