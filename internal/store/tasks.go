@@ -133,7 +133,7 @@ type Task struct {
 	AcceptedResultEnvelopeID string
 	OutcomeResolution        OutcomeResolution
 	// RepairRounds counts repair rounds ordered so far (Task 8);
-	// at MaxRepairRounds the next repair outcome notes to the maestro to
+	// at MaxRepairRounds the next repair outcome raises it to
 	// the owner instead of ordering another round.
 	RepairRounds int
 	// Owner gates (Task 9): the recorded classification, the
@@ -1196,8 +1196,8 @@ func (s *Store) StuckCandidates(now time.Time, acceptTimeout, progressTimeout, h
 	return candidates, nil
 }
 
-// MarkStuck notes to the maestro one task to the maestro. A running
-// never-auto-retry task notes to the maestro to outcome_unknown instead: its
+// MarkStuck notes one task to the maestro. A running
+// never-auto-retry task moves to outcome_unknown instead: its
 // attempt may already have happened, so reassignment blocks until
 // resolution. Returns changed=false when the task was no longer
 // assigned/running (already noted to the maestro or moved on).

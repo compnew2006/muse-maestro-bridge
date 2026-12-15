@@ -57,7 +57,7 @@ func TestEvidenceExportAndPurgeCLI(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), `"correct totals"`) {
 		t.Fatalf("export content: %v %s", err, raw)
 	}
-	// Does not accept to overwrite.
+	// Keeps the existing file instead of overwriting.
 	if code := c.run("evidence-export", "--db", c.db, "--identity", c.ident,
 		"--task", "task-1", "--out", outPath); code == 0 {
 		t.Fatal("export overwrote an existing file")

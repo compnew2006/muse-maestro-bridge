@@ -253,7 +253,7 @@ func TestStuckEscalatesBeforeReassignAndNeverAutoRetryBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// task-1 (reassigned, never accepted) also notes to the maestro by accept
+	// task-1 (reassigned, never accepted) also raises by accept
 	// timeout; task-pay must be outcome_unknown.
 	foundUnknown := false
 	for _, escalated := range stuck {

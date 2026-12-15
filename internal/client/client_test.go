@@ -685,7 +685,7 @@ func TestForeignUnknownAndPoisonRejectedVisibly(t *testing.T) {
 			t.Fatalf("rejected %s: %+v ok=%v, want reason %s", id, item, ok, reason)
 		}
 	}
-	// Note to the maestros reached the maestro, sealed, naming the reason.
+	// Maestro notes reached the maestro, sealed, naming the reason.
 	escalations := 0
 	for _, env := range f.mailbox.envelopesFor(t, "maestro") {
 		if env.Type != protocol.MessageEscalate {

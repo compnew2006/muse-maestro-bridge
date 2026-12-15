@@ -920,7 +920,7 @@ func applyReviewDecisionTx(tx *sql.Tx, t *Task, round *ReviewRound, decision tas
 // DecideReview records the maestro's tie-break on a split round,
 // or the owner's decision on a repair-cap note to the maestro. The maestro
 // cannot decide an owner note to the maestro, and a maestro repair at the
-// cap notes to the maestro instead of ordering a third round; an owner repair
+// cap raises it instead of ordering a third round; an owner repair
 // is the one explicit cap exception. A sensitive round carrying a
 // recorded verdict from an unconfirmed-fingerprint seat is never
 // decidable here — the raise transaction invalidates such a
@@ -965,7 +965,7 @@ func (s *Store) DecideReview(taskID string, decision task.Verdict, actor, reason
 		case r.State == ReviewEscalatedOwner && t.State == TaskEscalatedOwner:
 			if actor != "owner" {
 				return &rejection{fmt.Errorf(
-					"%w: task %s is noted to the maestro to the owner; only the owner decides",
+					"%w: task %s is raised to the owner; only the owner decides",
 					ErrTaskTransition, taskID)}
 			}
 		default:

@@ -623,7 +623,7 @@ func effectTaskBlocked(t Task) bool {
 // neither confirmation nor a duplicate proposal re-issuing an
 // allow may land there: an effect confirmed after the result
 // entered review would be executed-and-confirmed yet undeclared
-// in the reviewed result, go arounding the phase-4 gate. A repair
+// in the reviewed result, bypassing the phase-4 gate. A repair
 // verdict returns the task to repair and execution resumes;
 // refused confirmations consume nothing.
 func effectExecutionPhase(t Task) bool {
@@ -900,7 +900,7 @@ func confirmEffectTx(tx *sql.Tx, t Task, env protocol.Envelope, c task.EffectCon
 		// Past execution (awaiting_review/tiebreak/noted to the maestro, or
 		// not yet accepted): confirming now would create a
 		// confirmed effect the submitted result never declared,
-		// go arounding the gate. Refused and audited, approval not
+		// bypassing the gate. Refused and audited, approval not
 		// consumed; a repair verdict returns the task to repair,
 		// where confirmation is legitimate again.
 		if _, err := appendAuditTx(tx, env.From, "effect.confirm_refused", t.ID,

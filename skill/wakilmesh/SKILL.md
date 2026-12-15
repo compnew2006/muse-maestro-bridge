@@ -38,7 +38,7 @@ record), `GLOSSARY.md` (one meaning per term), ADR-0002 (RoMem-lite),
 ADR-0006 (trust root and the sensitive-action list the owner approved on
 2026-12-12), ADR-0008 (Agent Contract Protocol), and
 `docs/threat-model.md`. On an apparent conflict between
-this skill and those documents: stop sensitive work, note to the maestro to the
+this skill and those documents: stop sensitive work, raise it with the
 maestro, and do not guess.
 
 ## 1. Who you are in the team
@@ -274,9 +274,9 @@ and recorded, and a reply on an old `plan_revision` is not accepted as
   progress together: assigned with no acceptance past the acceptance
   deadline, or running with silent progress past its deadline and your
   heartbeat absent past its deadline, or silent for twice the progress
-  deadline even with heartbeat present. A stuck task is noted to the maestro to the
+  deadline even with heartbeat present. A stuck task is raised with the
   maestro with a saved alert **before** any reassignment — reassigning a
-  running task is not accepted in the registry until it is noted to the maestro — and the
+  running task is not accepted in the registry until it is raised — and the
   maestro decides: resume (`task-resume`), reassign (`task-reassign`, and
   the previous assignee is told to stop), or cancel. Your progress after
   the note to the maestro proves you are alive and returns the task to running.
@@ -475,8 +475,8 @@ bounds and the bar for "done" are never negotiated after the fact:
   `reviewer → maestro` only, a verdict addressed to another reviewer is
   not accepted and not relayed, and no reviewer learns anything about the round
   before every seat is recorded. If another reviewer's verdict reaches
-  you by any route before yours, declare that in your verdict and note to the maestro
-  to the maestro.
+  you by any route before yours, declare that in your verdict and raise it with
+  the maestro.
 - No self-review, ever, even if your role changed after execution: the
   executor and every previous assignee are ineligible for the task's
   review seats, and their verdict is not accepted and recorded
@@ -489,7 +489,7 @@ bounds and the bar for "done" are never negotiated after the fact:
   → `awaiting_tiebreak`, decided by the maestro (`maestro review-decide`
   accept/repair/reject with a recorded reason) or returned for repair.
 - At most two repair rounds; a third repair verdict does not order a
-  third round but notes to the maestro to the owner (`escalated_owner` + saved alert)
+  third round but raises it to the owner (`escalated_owner` + saved alert)
   and only the owner decides it (`review-decide --actor owner`), with an
   owner-ordered repair the single recorded exception to the ceiling. No
   third round by side agreement.
@@ -827,7 +827,7 @@ only; there is no web dashboard.
   version even if assigned. Ordinary work continues.
 - **Rollback:** only on an explicit owner order and with a signed
   `rollback` manifest, for a specific earlier version; replaying an old
-  manifest with no rollback mark is a older version not accepted even if signed.
+  manifest with no rollback mark is an older version not accepted even if signed.
   Announce the rolled-back version at connect and record the reason at the
   maestro. Rollback never cancels an identity or touches a durable queue.
 - **Key rotation:** an announcement signed with the old key and the same
@@ -1134,7 +1134,7 @@ explicitly where needed.
   member who is not around. Named assignment still queues durably for
   an absent member, and the CLI says so.
 - If you go absent while holding an assigned/running task, the maestro
-  notes to the maestro it through `task-check-stuck` (reason `member_absent`)
+  raises it through `task-check-stuck` (reason `member_absent`)
   with a persisted alert. Your task is **never silently reassigned**:
   reassignment happens only after that note to the maestro, by the maestro's
   recorded decision. When you return, announce/heartbeat first, then

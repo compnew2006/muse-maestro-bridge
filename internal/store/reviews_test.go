@@ -759,7 +759,7 @@ func TestRaiseSensitivityDuringOwnerEscalateReopensRound(t *testing.T) {
 	}
 	got, _, _ := st.GetTask("task-1")
 	if got.State != TaskEscalatedOwner {
-		t.Fatalf("task = %+v, want noted to the maestro to owner", got)
+		t.Fatalf("task = %+v, want raised to owner", got)
 	}
 	raised, err := st.RaiseSensitivity("task-1", "reviewer-a", "now sensitive", at)
 	if err != nil || raised.State != TaskAwaitingOwnerApproval ||

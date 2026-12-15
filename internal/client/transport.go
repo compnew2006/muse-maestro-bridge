@@ -655,7 +655,7 @@ type PollResult struct {
 
 // PollOnce pulls the relay inbox, durably queues accepted mail
 // (fsync via synchronous=FULL commit) before acking each relay
-// message, records refusals/rejections visibly, notes to the maestro them to
+// message, records refusals/rejections visibly, notes them to
 // the maestro, and flushes outbound. A crash or ack failure
 // redelivers; dedup absorbs the repeat without a second wake.
 func (c *Client) PollOnce(ctx context.Context) (PollResult, error) {
@@ -1071,7 +1071,7 @@ type rejectedRecord struct {
 }
 
 // recordRejected stores a visible rejection (metadata only) and
-// notes to the maestro it to the maestro, rate-limited. A redelivery of the
+// notes it to the maestro, rate-limited. A redelivery of the
 // same rejected envelope is a duplicate, not a second note to the maestro.
 func (c *Client) recordRejected(rec rejectedRecord) (processOutcome, error) {
 	var outcome processOutcome

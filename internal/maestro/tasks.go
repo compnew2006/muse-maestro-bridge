@@ -310,16 +310,16 @@ func (s *Service) DispatchAvailable(ctx context.Context) (int, error) {
 	return dispatched, nil
 }
 
-// CheckStuck notes to the maestro every task meeting the stuck definition
+// CheckStuck notes every task meeting the stuck definition
 // (heartbeat + progress timeouts; see store.StuckCandidates) to
 // the maestro with a persisted alert. Note to the maestro precedes any
 // reassignment — ReassignTask does not accept a running task — and a
-// running never-auto-retry task notes to the maestro to outcome_unknown,
+// running never-auto-retry task moves to outcome_unknown,
 // blocking reassignment until ResolveOutcome.
 //
 // Presence adds one explicit rule (owner addition 2026-12-13): a
 // member who is absent (unseen past the stale window, or revoked)
-// while holding an assigned/running/repair task notes to the maestro that
+// while holding an assigned/running/repair task notes that
 // task with reason member_absent even when progress is recent —
 // absence with work in flight is surfaced, never silently
 // reassigned. Reassignment happens only after this note to the maestro, by
