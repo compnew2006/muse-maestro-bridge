@@ -68,9 +68,23 @@ re-export with `--no-schema` rather than importing it over the
 relay-created schema.
 
 ```sh
+# Port must be free before starting the schema-creating instance:
+if ss -ltn | grep -qE ':8787[[:space:]]'; then
+  echo "STOP: port 8787 is already in use"; ss -ltnp | grep -E ':8787[[:space:]]'
+else echo "port 8787 free"; fi
 sudo -u wakilmesh-relay /usr/local/bin/wakilmesh-relay serve \
   -db /var/lib/wakilmesh-relay/relay.db -addr 127.0.0.1:8787 &
-# wait for healthz, stop it (Ctrl-C / SIGTERM), then import.
+# Wait for healthz (schema now exists), then stop the background
+# instance explicitly — do not import while it is still running:
+until curl -sf http://127.0.0.1:8787/healthz >/dev/null; do sleep 1; done
+kill %1
+wait %1 2>/dev/null || true
+# Verify the port is actually free before importing; if something
+# still listens (e.g. the child survived sudo), stop, kill that
+# pid (shown below), and re-check — never import under a live relay:
+if ss -ltn | grep -qE ':8787[[:space:]]'; then
+  echo "STOP: port 8787 still in use, do not import yet"; ss -ltnp | grep -E ':8787[[:space:]]'
+else echo "port 8787 free, safe to import"; fi
 # The 0600 export is handed to the service user inside its 0700
 # state directory so sqlite3 (running as that user) can read it
 # without widening permissions:
@@ -108,6 +122,12 @@ sudo cp deploy/nginx-relay.conf.example \
   /etc/nginx/sites-available/wakilmesh-relay   # edit domain + certs
 sudo ln -s ../sites-available/wakilmesh-relay /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
+# Port must be free before the service starts (a leftover
+# schema-creating instance or anything else on 8787 would make
+# the unit fail or, worse, answer in its place):
+if ss -ltn | grep -qE ':8787[[:space:]]'; then
+  echo "STOP: port 8787 is already in use"; ss -ltnp | grep -E ':8787[[:space:]]'
+else echo "port 8787 free"; fi
 sudo systemctl enable --now wakilmesh-relay
 curl -s https://relay.example.com/healthz   # {"ok":true,...} (503 if the DB is down)
 ```
@@ -159,28 +179,47 @@ Mail that landed on the Worker between the step-2 export and
 the last member switching is still only in D1. This step is
 **not optional** and the migration is not complete without it:
 
-1. In D1, count and list what is still unacked there:
+1. In D1, count what is still unacked there, and the table total
+   (the total is what the export's id count is checked against):
    `SELECT COUNT(*) FROM messages WHERE acked_at IS NULL;`
-2. Export just those rows, data-only, and protect the file
-   (`0600`, delete after use) exactly as in step 2. With
-   wrangler, export `messages` with `--no-schema` and keep only
-   the unacked rows, or dump the rows from the dashboard query.
+   `SELECT COUNT(*) FROM messages;`
+2. Export **all** `messages` rows, data-only — do not hand-pick
+   the unacked ones. With wrangler, export `messages` with
+   `--no-schema`, or dump the table from the dashboard. Set
+   `umask 077` in the shell **before** creating the export file
+   and protect it (`0600`, delete after use) exactly as in
+   step 2. Importing every row is safe and simpler than
+   filtering: `messages.id` is the primary key, so
+   `INSERT OR IGNORE` skips every row the relay already has
+   (its acked state there wins — nothing acked is resurrected),
+   stragglers land exactly once, and any acked row the relay
+   lacked imports as acked, so it is never delivered (the inbox
+   only serves `acked_at IS NULL`) and retention purges it.
+   Hand-filtering unacked rows only adds a way to drop one.
 3. Rewrite the inserts to `INSERT OR IGNORE` (anchored to line
-   starts, so message bodies are untouched) and import with
-   `.bail on`. `OR IGNORE` makes the re-import idempotent: rows
-   already in the relay (same message id) are skipped, stragglers
-   land exactly once.
+   starts, so message bodies are untouched; the pattern accepts
+   both `INSERT INTO messages` and the quoted
+   `INSERT INTO "messages"` form D1/wrangler may emit), count
+   the ids, and import with `.bail on`:
 
    ```sh
-   sed 's/^INSERT INTO messages/INSERT OR IGNORE INTO messages/' \
-     d1-unacked.sql > d1-unacked-ignore.sql
-   chmod 600 d1-unacked-ignore.sql
+   umask 077
+   # ... produce d1-messages.sql (data-only, ALL messages rows) ...
+   chmod 600 d1-messages.sql
+   sed -E 's/^INSERT INTO ("messages"|messages)([^A-Za-z0-9_]|$)/INSERT OR IGNORE INTO messages\2/' \
+     d1-messages.sql > d1-messages-ignore.sql
+   chmod 600 d1-messages-ignore.sql
+   # Count ids BEFORE anything is shredded: the first count must
+   # equal the D1 messages total from step 1, and the second must
+   # equal the first — a mismatch means the export is incomplete
+   # or sed missed an insert form; stop and inspect, do not import:
+   grep -cE '^INSERT INTO ("messages"|messages)([^A-Za-z0-9_]|$)' d1-messages.sql
+   grep -c '^INSERT OR IGNORE INTO messages' d1-messages-ignore.sql
    sudo install -m 0600 -o wakilmesh-relay -g wakilmesh-relay \
-     d1-unacked-ignore.sql /var/lib/wakilmesh-relay/import.sql
+     d1-messages-ignore.sql /var/lib/wakilmesh-relay/import.sql
    sudo -u wakilmesh-relay sqlite3 /var/lib/wakilmesh-relay/relay.db \
      ".bail on" ".read /var/lib/wakilmesh-relay/import.sql"
-   sudo shred -u /var/lib/wakilmesh-relay/import.sql 2>/dev/null || \
-     sudo rm -f /var/lib/wakilmesh-relay/import.sql
+   echo "import exit: $?"   # must be 0; anything else = stop, do NOT shred, fix and redo
    ```
 
 4. Recount unacked in the relay and confirm every D1-unacked id
@@ -189,7 +228,11 @@ the last member switching is still only in D1. This step is
    was still pointing at the Worker may have sent late) — the
    migration closes only when D1 shows no unacked mail that the
    relay lacks.
-5. Delete the export files (`shred -u` / `rm -f`).
+5. Only after the import exit code was 0, the id counts matched,
+   and step 4 verified, delete the export files:
+   `sudo shred -u /var/lib/wakilmesh-relay/import.sql` (or
+   `sudo rm -f` it) and `shred -u d1-messages.sql
+   d1-messages-ignore.sql` (or `rm -f` them).
 
 New joins after migration: `relay seed-invite -member <name>`
 prints the one-time invite for that member's install prompt
@@ -219,23 +262,47 @@ Rollback is the mirror of the migration, including the same
 mandatory unacked reconciliation — pointing members back
 without it strands mail that only exists on the relay:
 
-1. Export the relay's unacked rows, protected `0600` as above:
+1. Export **all** the relay's `messages` rows, protected `0600`
+   as above — same reasoning as step 4: `INSERT OR IGNORE` on
+   the `id` primary key skips rows D1 already has (D1's acked
+   state wins), acked rows D1 lacked import as acked and are
+   never delivered, and no unacked row can be dropped by
+   hand-filtering. Set `umask 077` **before** the redirect
+   creates the export file, count the ids before anything is
+   deleted, and rewrite with the same quoted/unquoted pattern:
 
    ```sh
+   umask 077
+   # Record the relay total and unacked count first (same SQL as
+   # step 4.1, against relay.db) — the id count is checked
+   # against the total.
    sudo -u wakilmesh-relay sqlite3 /var/lib/wakilmesh-relay/relay.db \
      ".mode insert messages" \
-     "SELECT * FROM messages WHERE acked_at IS NULL;" \
-     > relay-unacked.sql
-   sed -i 's/^INSERT INTO messages/INSERT OR IGNORE INTO messages/' \
-     relay-unacked.sql
-   chmod 600 relay-unacked.sql
+     "SELECT * FROM messages;" \
+     > relay-messages.sql
+   chmod 600 relay-messages.sql
+   sed -E 's/^INSERT INTO ("messages"|messages)([^A-Za-z0-9_]|$)/INSERT OR IGNORE INTO messages\2/' \
+     relay-messages.sql > relay-messages-ignore.sql
+   chmod 600 relay-messages-ignore.sql
+   # Count ids BEFORE anything is shredded: first count = relay
+   # messages total, second = first; any mismatch = stop:
+   grep -cE '^INSERT INTO ("messages"|messages)([^A-Za-z0-9_]|$)' relay-messages.sql
+   grep -c '^INSERT OR IGNORE INTO messages' relay-messages-ignore.sql
    ```
 
-2. Import them into D1 (`wrangler d1 execute --remote
-   --file=relay-unacked.sql`, or the dashboard). `INSERT OR
-   IGNORE` keeps it idempotent against rows D1 already has.
-   Verify the D1 unacked count now covers every relay-unacked
-   id, then delete the export file.
+2. Import them into D1 and check the exit code before deleting
+   anything:
+
+   ```sh
+   wrangler d1 execute --remote --file=relay-messages-ignore.sql
+   echo "import exit: $?"   # must be 0; anything else = stop, do NOT shred, fix and redo
+   ```
+
+   (Or import via the dashboard.) `INSERT OR IGNORE` keeps it
+   idempotent against rows D1 already has. Verify the D1
+   unacked count now covers every relay-unacked id, and only
+   then delete the export files (`shred -u relay-messages.sql
+   relay-messages-ignore.sql`, or `rm -f` them).
 3. Point members' mailbox URL back at the Worker URL and
    restart. Tokens still match (same hashes both sides, unless
    a member re-joined on the relay, which rotates only that
