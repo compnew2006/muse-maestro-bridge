@@ -65,7 +65,9 @@ import (
 // already-terminal tasks, with the warning grace protecting them
 // from surprise deletion), the evidence lifecycle record
 // (warning/hold/purge stamps per task), and the member deletion
-// order/ack record.
+// order/ack record. v15 (instant join, ADR-0015) adds
+// invites.instant and invites.expected_fingerprint; older invites
+// default to non-instant with no expectation, never retro-confirmed.
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
 // version stamp advances; no older data is touched, except that a

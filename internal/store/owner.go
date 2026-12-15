@@ -1411,15 +1411,13 @@ type inviteKey struct {
 	Role                string `json:"role"`
 	TTLSeconds          int64  `json:"ttl_seconds"`
 	Instant             bool   `json:"instant,omitempty"`
-	ExpectedFingerprint string `json:"expected_fingerprint,omitempty"`
 }
 
 // InviteOptions carries the instant-join binding recorded on an
 // invite at issue time (ADR-0015). Instant never widens the role:
 // worker/reviewer only, one-time, short-lived, bound to one name.
 type InviteOptions struct {
-	Instant             bool
-	ExpectedFingerprint string
+	Instant bool
 }
 
 // RequestInvite records a pending owner approval for inviting a
@@ -1451,12 +1449,11 @@ func (s *Store) RequestInviteWithOptions(member string, role protocol.Role, ttl 
 			return &rejection{err}
 		}
 		key, _ := json.Marshal(inviteKey{Member: member, Role: string(role),
-			TTLSeconds: int64(ttl / time.Second), Instant: opts.Instant,
-			ExpectedFingerprint: NormalizeFingerprint(opts.ExpectedFingerprint)})
+			TTLSeconds: int64(ttl / time.Second), Instant: opts.Instant})
 		var err error
 		req, err = createApprovalTx(tx, ApprovalKindInviteIssue, member, "",
 			string(key), []task.SensitiveAction{task.SensitiveSecretsPermissions},
-			fmt.Sprintf("invite new member %s as %s (ttl %s, instant=%v, expected_fingerprint_recorded=%v): %s", member, role, ttl, opts.Instant, opts.ExpectedFingerprint != "", reason),
+			fmt.Sprintf("invite new member %s as %s (ttl %s, instant=%v): %s", member, role, ttl, opts.Instant, reason),
 			actor, now)
 		return err
 	})
@@ -1494,7 +1491,7 @@ func (s *Store) IssueApprovedInvite(approvalID, actor string, now time.Time) (pr
 			return err
 		}
 		secret, err = issueInviteTx(tx, key.Member, protocol.Role(key.Role),
-			time.Duration(key.TTLSeconds)*time.Second, key.Instant, key.ExpectedFingerprint, actor, now)
+			time.Duration(key.TTLSeconds)*time.Second, key.Instant, actor, now)
 		return err
 	})
 	return secret, err

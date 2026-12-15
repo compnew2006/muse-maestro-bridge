@@ -64,7 +64,7 @@ func TestSkillSupportsEvidenceDelete(t *testing.T) {
 		v    string
 		want bool
 	}{
-		{"wakilmesh/1.18.0", true}, {"wakilmesh/1.19.0", true}, {"wakilmesh/1.21.0", true},
+		{"wakilmesh/1.18.0", true}, {"wakilmesh/1.19.0", true}, {"wakilmesh/1.20.0", true}, {"wakilmesh/1.21.0", true},
 		{"wakilmesh/1.17.0", false}, {"wakilmesh/1.10.0", false},
 		{"muse-bridge/1.18.0", true}, // legacy prefix compares by version, like the sensitive floor {"", false}, {"garbage", false},
 	} {

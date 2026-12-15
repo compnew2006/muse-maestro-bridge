@@ -345,7 +345,6 @@ func (c *cliEnv) cmdInvite(args []string) error {
 	ttl := fs.Duration("ttl", 4*time.Hour, "invite lifetime (max 24h)")
 	reason := fs.String("reason", "", "why invite (required for a request, recorded)")
 	instant := fs.Bool("instant", false, "instant join: auto-confirm on fingerprint match (ADR-0015)")
-	expectedFP := fs.String("expected-fingerprint", "", "recorded expected fingerprint for instant join")
 	approval := fs.String("approval", "", "approved approval id to execute (see owner-approvals)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -361,7 +360,7 @@ func (c *cliEnv) cmdInvite(args []string) error {
 			return fmt.Errorf("--member is required")
 		}
 		req, err := st.RequestInviteWithOptions(*member, protocol.Role(*role), *ttl,
-			store.InviteOptions{Instant: *instant, ExpectedFingerprint: *expectedFP},
+			store.InviteOptions{Instant: *instant},
 			"maestro", *reason, now)
 		if err != nil {
 			return err
@@ -460,7 +459,7 @@ func (c *cliEnv) cmdInstantExpect(args []string) error {
 		return err
 	}
 	defer st.Close()
-	if err := st.ExpectInstantFingerprint(*member, *fingerprint, "owner", time.Now().UTC()); err != nil {
+	if err := st.ExpectInstantFingerprint(*member, *fingerprint, "maestro", time.Now().UTC()); err != nil {
 		return err
 	}
 	fmt.Fprintf(c.stdout, "%s expected fingerprint recorded; matching join auto-confirms\n", *member)

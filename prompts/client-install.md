@@ -291,9 +291,13 @@ path. Secrets enter variables only as in the join step.
    reply value on your instant invite; when your join announcement
    matches it you are confirmed in the same step and the first task
    follows — no evaluation phase and no separate confirmation wait.
-   If you join before replying, or the values do not match, you stay
-   joined-pending (mismatch refuses the join visibly) and sensitive
-   work is neither accepted by you nor assigned to you.
+   **Then stop and wait.** Do not run `client join` until the owner
+   says in this same chat that the fingerprint was recorded
+   (e.g. "recorded, join now"). Joining before that signal consumes
+   the invite as joined-pending and falls back to manual
+   confirmation. If the values do not match, the join refuses
+   visibly and sensitive work is neither accepted by you nor
+   assigned to you.
 
 ## Join, announce, and persistent connection
 

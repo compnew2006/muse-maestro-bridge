@@ -27,7 +27,7 @@ mailbox/              hardened Cloudflare Worker mailbox (legacy/rollback) +
                       node tests + deploy/rollback guide
 prompts/              the two fixed install prompts (canonical copies)
 skill/wakilmesh/    the unified team skill (wakilmesh/1.21.0)
-docs/adr/             architecture decision records 0001-0014
+docs/adr/             architecture decision records 0001-0015
 docs/examples/        ready-to-use example task prompts (software, video,
                       YouTube channels, e-commerce) with sensitivity gates
 sidecar/              DSPy learning sidecar (maestro-only, offline

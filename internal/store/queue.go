@@ -26,7 +26,7 @@ import (
 // a recorded owner approval. The secret is returned exactly once
 // for the owner to hand over; only its SHA-256 hash is stored and
 // the audit entry carries no secret.
-func issueInviteTx(tx *sql.Tx, member string, role protocol.Role, ttl time.Duration, instant bool, expectedFingerprint string, actor string, now time.Time) (protocol.IssuedInvite, error) {
+func issueInviteTx(tx *sql.Tx, member string, role protocol.Role, ttl time.Duration, instant bool, actor string, now time.Time) (protocol.IssuedInvite, error) {
 	// A reserved renamed-away name cannot be invited until the
 	// owner releases it (ADR-0011); re-checked here because an
 	// alias may have appeared after the approval was requested.
@@ -45,13 +45,12 @@ func issueInviteTx(tx *sql.Tx, member string, role protocol.Role, ttl time.Durat
 		return protocol.IssuedInvite{}, err
 	}
 	if _, err := tx.Exec(
-		`INSERT INTO invites (hash, member, role, expires_at, instant, expected_fingerprint) VALUES (?, ?, ?, ?, ?, ?)`,
-		protocol.HashInviteSecret(secret), member, role, nanos(expiresAt), boolInt(instant), NormalizeFingerprint(expectedFingerprint)); err != nil {
+		`INSERT INTO invites (hash, member, role, expires_at, instant) VALUES (?, ?, ?, ?, ?)`,
+		protocol.HashInviteSecret(secret), member, role, nanos(expiresAt), boolInt(instant)); err != nil {
 		return protocol.IssuedInvite{}, err
 	}
 	if _, err := appendAuditTx(tx, actor, "invite.issued", member,
 		map[string]any{"role": string(role), "instant": instant,
-			"expected_fingerprint_recorded": expectedFingerprint != "",
 			"expires_at": expiresAt.Format(time.RFC3339)}, now); err != nil {
 		return protocol.IssuedInvite{}, err
 	}
@@ -173,8 +172,13 @@ func (s *Store) ExpectInstantFingerprint(member, fingerprint, actor string, now 
 		return err
 	}
 	normalized := NormalizeFingerprint(fingerprint)
-	if normalized == "" {
-		return errors.New("store: expected fingerprint is required")
+	if len(normalized) != 64 {
+		return errors.New("store: expected fingerprint must be 64 hex characters (16 groups of 4)")
+	}
+	for _, c := range normalized {
+		if !(c >= '0' && c <= '9' || c >= 'A' && c <= 'F') {
+			return errors.New("store: expected fingerprint must be hexadecimal")
+		}
 	}
 	return s.withTxAudited(func(tx *sql.Tx) error {
 		var expiresAt int64
