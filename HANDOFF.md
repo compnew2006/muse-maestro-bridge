@@ -6,8 +6,10 @@
   published from main `897af4e` with maestro/client linux/amd64,
   SHA256SUMS, and the signed `wakilmesh-1.24.0-manifest.json`
   (SKILL.md + client-linux-amd64) as release assets. Maestro
-  binary deployed from the release (checksum verified, previous
-  kept), serve restarted on the Contabo relay. The first
+  binary first deployed from the release (checksum verified,
+  previous kept), then rebuilt from main after the two fetch
+  fixes below and redeployed; serve restarted on the Contabo
+  relay each time. The first
   broadcast attempts exposed two fetch defects, both fixed,
   independently reviewed, and merged before the successful
   broadcast: PR #62 (manifest fetch now uses the configured
