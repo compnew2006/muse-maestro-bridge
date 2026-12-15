@@ -26,8 +26,8 @@ internal/mcp/         MCP interface for an awake agent (separate module;
 mailbox/              hardened Cloudflare Worker mailbox (legacy/rollback) +
                       node tests + deploy/rollback guide
 prompts/              the two fixed install prompts (canonical copies)
-skill/wakilmesh/    the unified team skill (wakilmesh/1.22.0)
-docs/adr/             architecture decision records 0001-0016
+skill/wakilmesh/    the unified team skill (wakilmesh/1.23.0)
+docs/adr/             architecture decision records 0001-0017
 docs/examples/        ready-to-use example task prompts (software, video,
                       YouTube channels, e-commerce) with sensitivity gates
 sidecar/              DSPy learning sidecar (maestro-only, offline
@@ -84,3 +84,37 @@ variables), then `client serve`, with a 5-second hook running
 Secrets come from 0600 files and environment variables only — never from
 flags, the database, memory, or this repository. In practice, install
 through the install prompts rather than by hand.
+
+## Cutting a release and rolling it out (ADR-0017)
+
+Every release bumps the skill version (even a wording-only one), so
+each member's announcement proves the rollout. The maestro rolls it
+out on its own initiative — the owner is not the relay:
+
+1. Merge the release PR after independent review, tag `vX.Y.Z`, and
+   publish the release from the official source.
+2. **Deploy the maestro binary first** (keep the previous binary as
+   `.prev`, verify the download checksum, restart `maestro serve`,
+   check relay health and presence).
+3. Sign the update manifest and **publish it at the official
+   source** (release asset next to the binaries), so members can
+   fetch it for `client update-verify`; announce it to the owner.
+   Complete invocation:
+   `maestro update-sign --update-key ~/.muse-bridge/maestro-update-key.json
+   --kind skill --version wakilmesh/X.Y.Z --artifact
+   SKILL.md=<path> --out <manifest.json>` (add one `--artifact
+   name=path` per signed file).
+4. Send the team their update tasks over the bridge:
+   `maestro update-broadcast --source <official release URL>
+   --update-fingerprint <from maestro update-public>` (the relay
+   address defaults to `--mailbox-url`; `--respond-within` defaults
+   to 2h). The command refuses a version the running maestro does
+   not carry, reports members already current, and reports members
+   not present as skipped — re-run it when they return; task ids
+   are deterministic, so a re-run never duplicates.
+5. Follow `maestro update-status` until every member announces the
+   new skill version. A member who does not accept by the deadline
+   raises `release_update_overdue`; only then does the owner get
+   involved, with a nudge in that member's own chat.
+6. Record the rollout state (who announced, who is pending and
+   since when) in `HANDOFF.md`.

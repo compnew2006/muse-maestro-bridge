@@ -1289,9 +1289,10 @@ func (s *Service) raiseAlert(ctx context.Context, kind, member, detail string) {
 	}
 }
 
-// CheckAlerts evaluates member absence, queue depth, and audit
-// anchor cadence, raising persisted alerts (and notifying the sink)
-// for new conditions and clearing resolved ones. Returns the newly
+// CheckAlerts evaluates member absence, queue depth, audit
+// anchor cadence, and overdue release-update tasks (ADR-0017),
+// raising persisted alerts (and notifying the sink) for new
+// conditions and clearing resolved ones. Returns the newly
 // raised alerts.
 func (s *Service) CheckAlerts(ctx context.Context) ([]store.Alert, error) {
 	now := s.now()
@@ -1314,6 +1315,7 @@ func (s *Service) CheckAlerts(ctx context.Context) ([]store.Alert, error) {
 			}
 		}
 	}
+	s.checkReleaseUpdates(raise)
 	members, err := s.store.ListMembers()
 	if err != nil {
 		return raised, err
