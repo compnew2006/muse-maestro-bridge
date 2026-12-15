@@ -2,6 +2,20 @@
 
 ## Current status (English summary, 2026-12-15)
 
+- **v1.21.1 live deploy (2026-12-15, owner order 12:11 Cairo):**
+  maestro binary from the v1.21.1 release installed after download
+  checksum verification (previous binary kept as
+  `bin/maestro.prev-1.20.0-20261215`), `maestro serve` restarted
+  12:12 Cairo on the Contabo relay (healthz ok). Note: serve had
+  been down since 07:31 Cairo and the DB was already schema v15,
+  so the old binary could no longer open it. Update tasks sent to
+  both members: instinct781 updated and announced
+  `wakilmesh/1.21.1` at 12:21 Cairo (result awaiting review, no
+  eligible reviewer since he is the only reviewer); member-b
+  client heartbeat is live on 1.19.0 but his agent had not
+  accepted the update task by 12:30 Cairo, so an owner nudge in
+  his own chat is the next step.
+
 - **Team-language pass (2026-12-15, owner order 05:36 Cairo):**
   prompts, skill, current docs, code comments, and visible
   error text were reworded from alarm-style phrasing to calm
