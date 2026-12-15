@@ -473,6 +473,39 @@ func (c *cliEnv) cmdReviewDecide(args []string) error {
 	return nil
 }
 
+// cmdReviewOwnerClose is the owner's exception close for a
+// pending result no reviewer quorum can structurally judge
+// (executor is the only reviewer, say): accept|reject with a
+// recorded reason. The store refuses it when a quorum is
+// structurally available, a decidable round exists, or a verdict
+// is already recorded — it is not a shortcut around review.
+func (c *cliEnv) cmdReviewOwnerClose(args []string) error {
+	fs := c.flags("review-owner-close")
+	dbPath := c.dbFlag(fs)
+	identityPath := c.identityFlag(fs)
+	mailboxURL := c.mailboxFlag(fs)
+	taskID := fs.String("task", "", "task id with a result awaiting review")
+	decision := fs.String("decision", "", "accept|reject (repair is not an owner exception)")
+	reason := fs.String("reason", "", "why (recorded, required)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *taskID == "" {
+		return fmt.Errorf("--task is required")
+	}
+	svc, st, err := c.service(*dbPath, *identityPath, *mailboxURL, maestro.Config{})
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	updated, err := svc.OwnerExceptionClose(c.ctx, *taskID, task.Verdict(*decision), *reason)
+	if err != nil {
+		return err
+	}
+	printTask(c, updated)
+	return nil
+}
+
 func (c *cliEnv) cmdReviewReplaceSeat(args []string) error {
 	fs := c.flags("review-replace-seat")
 	dbPath := c.dbFlag(fs)

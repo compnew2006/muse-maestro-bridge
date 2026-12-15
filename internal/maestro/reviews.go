@@ -363,3 +363,39 @@ func (s *Service) ReplaceReviewer(ctx context.Context, taskID, old, new, reason 
 	}
 	return s.DispatchReview(ctx, taskID, []string{new}, "")
 }
+
+// OwnerExceptionClose closes a structurally unreviewable pending
+// result by the owner's recorded exception (accept/reject only;
+// the store refuses when a quorum is structurally available, when
+// a decidable round exists, or when a verdict is already
+// recorded). The executor is notified, the stale review_unassigned
+// alert is cleared, and a fresh owner alert records the exception
+// with its basis — the owner sees the close on the alert surface
+// and acknowledges it like any other summary.
+func (s *Service) OwnerExceptionClose(ctx context.Context, taskID string, decision task.Verdict, reason string) (store.Task, error) {
+	updated, detail, err := s.store.OwnerExceptionClose(taskID, decision, reason, s.now())
+	if err != nil {
+		return store.Task{}, err
+	}
+	_, _ = s.store.ClearAlerts("review_unassigned", updated.Assignee, s.now())
+	verb := "accepted"
+	kind := "task_accepted"
+	if decision == task.VerdictReject {
+		verb = "rejected"
+		kind = "task_rejected"
+	}
+	s.raiseAlert(ctx, "review_owner_exception_closed", updated.Assignee,
+		fmt.Sprintf("task %s (%s) %s by owner exception close: result %s, %d structurally eligible reviewers for a quorum of %d, round state before %s; reason: %s",
+			updated.ID, updated.Title, verb, detail.ResultEnvelopeID,
+			detail.EligibleReviewers, detail.RequiredReviewers,
+			detail.RoundStateBefore, reason))
+	if updated.Assignee != "" {
+		s.notifyMember(ctx, updated.Assignee, kind, updated.ID,
+			fmt.Sprintf("task %s result %s was %s by the owner's recorded exception close (no structurally eligible reviewer quorum: %d eligible, %d required). Reason: %s",
+				updated.ID, detail.ResultEnvelopeID, verb,
+				detail.EligibleReviewers, detail.RequiredReviewers, reason),
+			fmt.Sprintf("task-notice:owner-exception-close:%s:%s", updated.ID, detail.ResultEnvelopeID))
+	}
+	s.reconcileProjectForTask(ctx, updated.ID)
+	return updated, nil
+}
