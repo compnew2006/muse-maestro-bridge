@@ -151,17 +151,7 @@ func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint, update
 	client := &http.Client{
 		Timeout:   30 * time.Second,
 		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return fmt.Errorf("too many redirects")
-			}
-			if req.URL.Scheme != "https" || req.URL.User != nil ||
-				req.URL.RawQuery != "" || req.URL.Fragment != "" ||
-				!maestro.PublicHost(req.URL.Hostname()) {
-				return fmt.Errorf("redirect to %s refused: public https without credentials only", req.URL.Redacted())
-			}
-			return nil
-		},
+		CheckRedirect: checkManifestRedirect,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -200,6 +190,23 @@ func checkPublishedManifest(c *cliEnv, manifestURL, version, fingerprint, update
 	}
 	if len(names) != 2 || !names["SKILL.md"] || !names["client-linux-amd64"] {
 		return fmt.Errorf("maestro: published manifest must cover exactly SKILL.md and client-linux-amd64")
+	}
+	return nil
+}
+
+// checkManifestRedirect holds every redirect hop to public
+// https without credentials. A query is allowed: release-asset
+// hosts (GitHub) redirect to a signed download address carrying
+// one, and the manifest signature check is what vouches for the
+// bytes either way.
+func checkManifestRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("too many redirects")
+	}
+	if req.URL.Scheme != "https" || req.URL.User != nil ||
+		req.URL.Fragment != "" ||
+		!maestro.PublicHost(req.URL.Hostname()) {
+		return fmt.Errorf("redirect to %s refused: public https without credentials only", req.URL.Redacted())
 	}
 	return nil
 }

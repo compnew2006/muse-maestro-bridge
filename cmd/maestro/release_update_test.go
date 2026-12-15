@@ -67,3 +67,23 @@ func TestManifestTransportChoosesPerRequest(t *testing.T) {
 		t.Fatal("broken proxy config succeeded, want fail-closed error")
 	}
 }
+
+// Release-asset hosts redirect to a signed download address with
+// a query; that hop is allowed, private or credentialed hops are
+// not.
+func TestCheckManifestRedirect(t *testing.T) {
+	for raw, wantErr := range map[string]bool{
+		"https://release-assets.githubusercontent.com/asset?sig=abc": false,
+		"https://127.0.0.1/manifest.json":                             true,
+		"https://user:pass@example.com/manifest.json":                 true,
+		"http://example.com/manifest.json":                            true,
+	} {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkManifestRedirect(req, nil); (err != nil) != wantErr {
+			t.Fatalf("%s err=%v wantErr=%v", raw, err, wantErr)
+		}
+	}
+}
