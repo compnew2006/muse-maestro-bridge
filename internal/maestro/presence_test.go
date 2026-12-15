@@ -134,7 +134,7 @@ func TestAbsentMemberRunningTaskEscalatesNotReassigned(t *testing.T) {
 		"task-absent", []byte(`{"accepted":true,"plan_revision":1}`))
 	// Progress is fresh but the member then vanishes: last seen is
 	// backdated past the absent window while progress stays recent,
-	// so only the absence rule ca note to the maestro this task.
+	// so only the absence rule can raise this task.
 	f.now = t0.Add(110 * time.Minute)
 	f.submitFrom(t, f.worker, "env-prog-absent", protocol.MessageTaskProgress,
 		"task-absent", []byte(`{"state":"running","done":"half","next":"rest","plan_revision":1}`))

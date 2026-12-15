@@ -618,7 +618,7 @@ func effectTaskBlocked(t Task) bool {
 // confirmation can still be declared in the result that revives
 // or resolves the task. Every other state is past or before
 // execution — assigned (not accepted yet), awaiting_review /
-// awaiting_tiebreak / noted to the maestro_owner (a result already passed
+// awaiting_tiebreak / escalated_owner (a result already passed
 // the gate), awaiting assignment, pause/gate, terminal — and
 // neither confirmation nor a duplicate proposal re-issuing an
 // allow may land there: an effect confirmed after the result

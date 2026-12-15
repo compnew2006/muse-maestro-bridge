@@ -852,7 +852,7 @@ func (s *Store) ApplyRelayedOverride(taskID, member, action, detail, narrowedSco
 	if action != string(task.OverridePause) && action != string(task.OverrideNarrow) &&
 		action != string(task.OverrideEscalate) {
 		return Task{}, OverrideEvent{}, fmt.Errorf(
-			"%w: relayed override action %q; only pause/narrow/note to the maestro", ErrOwnerGate, action)
+			"%w: relayed override action %q; only pause/narrow/escalate", ErrOwnerGate, action)
 	}
 	if strings.TrimSpace(detail) == "" || len(detail) > task.MaxReasonBytes {
 		return Task{}, OverrideEvent{}, fmt.Errorf("store: override detail is required")

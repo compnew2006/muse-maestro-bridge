@@ -1127,7 +1127,7 @@ func (c *Client) escalateTx(tx *sql.Tx, kind, reason string, env protocol.Envelo
 	if rateLimited {
 		var recent int
 		_ = tx.QueryRow(`SELECT COUNT(*) FROM outbound
-			WHERE purpose = 'note to the maestro-rejected' AND created_at > ?`,
+			WHERE purpose = 'escalate-rejected' AND created_at > ?`,
 			now.Add(-time.Hour).UnixNano()).Scan(&recent)
 		if recent >= maxRejectedEscalationsPerHour {
 			c.logger.Warn("rejection note to the maestro suppressed by rate limit",

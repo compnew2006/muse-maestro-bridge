@@ -116,7 +116,7 @@ func (c *cliEnv) cmdOwnerOverride(args []string) error {
 	mailboxURL := c.mailboxFlag(fs)
 	taskID := fs.String("task", "", "task id")
 	member := fs.String("member", "", "member to notify (default: assignee)")
-	action := fs.String("action", "", "pause|narrow|note to the maestro (relayed claims never approve/resume/widen/lower)")
+	action := fs.String("action", "", "pause|narrow|escalate (relayed claims never approve/resume/widen/lower)")
 	detail := fs.String("detail", "", "what the owner ordered (recorded)")
 	narrowed := fs.String("narrowed-scope", "", "narrowed scope (required for narrow)")
 	if err := fs.Parse(args); err != nil {

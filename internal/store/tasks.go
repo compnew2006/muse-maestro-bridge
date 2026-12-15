@@ -24,7 +24,7 @@ import (
 //	awaiting_review      result submitted, review round open (Task 8)
 //	awaiting_tiebreak    split verdicts; maestro decides (Task 8)
 //	repair               returned to the executor with findings (Task 8)
-//	noted to the maestro_owner      repair cap reached; owner decides (Task 8)
+//	escalated_owner      repair cap reached; owner decides (Task 8)
 //	rejected             review rejected the result (Task 8)
 //	accepted             first review-accepted result won (terminal)
 //	awaiting_assignment  declined / resolved-not-happened; maestro reassigns

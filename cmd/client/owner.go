@@ -39,7 +39,7 @@ func (c *cliEnv) cmdOwnerDirectReport(args []string) error {
 	dbPath := c.dbFlag(fs)
 	identityPath := c.identityFlag(fs)
 	taskID := fs.String("task", "", "task id")
-	action := fs.String("action", "", "pause|narrow|resume|cancel|approve_sensitive|reject_sensitive|lower_sensitivity|note to the maestro")
+	action := fs.String("action", "", "pause|narrow|resume|cancel|approve_sensitive|reject_sensitive|lower_sensitivity|escalate")
 	detail := fs.String("detail", "", "what the owner ordered in your chat (recorded with you as reporter)")
 	narrowed := fs.String("narrowed-scope", "", "narrowed scope (narrow only)")
 	to := fs.String("to", "", "lower target normal|large (lower_sensitivity only)")

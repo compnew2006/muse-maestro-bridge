@@ -143,7 +143,7 @@ normal on this path; resuming must not create a new identity.
 1. Receive the update the verified way: a signed update
    manifest verified against the pinned update key, or an
    owner-delivered reinstall/upgrade prompt. Never an unsigned
-   binary from an channel outside the team setup.
+   binary from a channel outside the team setup.
 2. Keep `.prev` copies of the old skill and binary.
 3. Install the new skill and client binary; set the announced
    version (`client config --skill wakilmesh/1.20.1`).

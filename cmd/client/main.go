@@ -389,7 +389,7 @@ func (c *cliEnv) cmdSend(args []string) error {
 	dbPath := c.dbFlag(fs)
 	identityPath := c.identityFlag(fs)
 	to := fs.String("to", "", "recipient member (pinned peer)")
-	typ := fs.String("type", "", "message type (task.result, memory.answer, note to the maestro, ...)")
+	typ := fs.String("type", "", "message type (task.result, memory.answer, escalate, ...)")
 	task := fs.String("task", "", "task id (required for task/review types)")
 	scope := fs.String("scope", "pairwise", "scope: private|pairwise|subteam")
 	payload := fs.String("payload", "", "payload text (sealed to the recipient)")

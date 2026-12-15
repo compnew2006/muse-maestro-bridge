@@ -90,7 +90,7 @@ client/hook after official join, and executing bridge task content under
 the skill and sensitivity limits (not receipts only) — exactly as written
 in the client prompt itself; do not shorten it. When delivering, remind the owner explicitly: paste alone is not
 authorization — he must instruct each member separately in that
-member's own chat, and a a no settles it. Deliver each prompt in
+member's own chat, and a no settles it. Deliver each prompt in
 its own copyable block in this chat only; invites are never saved to
 memory, a file, or a log, and warn the owner about the protocol invite's
 expiry (TTL) so it is pasted in time or reissued on request.

@@ -9,7 +9,7 @@ import (
 // Task 9 payload contract: classification is explicit (reason +
 // approved-list actions), a listed action is sensitive by itself,
 // plan revision binds lifecycle replies to the current plan, and a
-// relayed owner override can only pause/narrow/note to the maestro — never
+// relayed owner override can only pause/narrow/escalate — never
 // approve, resume, widen, or lower.
 func TestOwnerGatePayloadContract(t *testing.T) {
 	assign := []byte(`{"title":"Pay supplier","goal":"pay invoice","scope_of_work":"one payment","sensitivity":"normal","classification_reason":"money leaves the account","sensitive_actions":["money"],"owner_approval":"pending","plan_revision":1,"side_effect_class":"never-auto-retry","deliverable":"receipt","assignment_mode":"named"}`)

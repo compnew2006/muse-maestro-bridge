@@ -188,7 +188,7 @@ func (c *cliEnv) cmdTaskAssign(args []string) error {
 func (c *cliEnv) cmdTasks(args []string) error {
 	fs := c.flags("tasks")
 	dbPath := c.dbFlag(fs)
-	state := fs.String("state", "", "only this state (available|assigned|running|awaiting_review|awaiting_tiebreak|repair|noted to the maestro_owner|rejected|accepted|awaiting_assignment|stuck|outcome_unknown|outcome_resolved|awaiting_owner_approval|paused_owner|cancelled)")
+	state := fs.String("state", "", "only this state (available|assigned|running|awaiting_review|awaiting_tiebreak|repair|escalated_owner|rejected|accepted|awaiting_assignment|stuck|outcome_unknown|outcome_resolved|awaiting_owner_approval|paused_owner|cancelled)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

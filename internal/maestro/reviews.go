@@ -275,7 +275,7 @@ func (s *Service) afterReviewDecision(ctx context.Context, t store.Task, round s
 		s.notifyMember(ctx, t.Assignee, "task_escalated_owner", t.ID,
 			fmt.Sprintf("task %s reached the repair cap and raises it to the owner; wait for the decision, do not start another repair round",
 				t.ID),
-			fmt.Sprintf("task-notice:noted to the maestro:%s:%d", t.ID, round.Round))
+			fmt.Sprintf("task-notice:escalated:%s:%d", t.ID, round.Round))
 	}
 	// A decided round may accept a project step (releasing its
 	// dependents) or reject it (blocking them visibly).

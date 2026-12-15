@@ -80,14 +80,14 @@ const usage = `usage: maestro <command> [flags]
   owner-approvals  list owner approval requests (default: pending)
   owner-approve    record owner approval (sensitive work then proceeds)
   owner-reject     record owner rejection (task cancelled)
-  owner-override   relay owner intervention: pause|narrow|note to the maestro only
+  owner-override   relay owner intervention: pause|narrow|escalate only
   owner-resume     resume an owner pause (maestro: relayed only; owner: any)
   task-effects  list a task's effect log (proposals, decisions, approvals, confirmations)
   effects-freeze    owner freeze of sensitive effects (--scope global|member|task --subject --reason)
   effects-unfreeze  owner unfreeze of sensitive effects (same flags)
   effects-freezes   list effect freezes currently in force
   task-dispatch dispatch available-queue tasks to available members
-  task-check-stuck  note to the maestro stuck tasks to the maestro
+  task-check-stuck  raise stuck tasks with the maestro
   traces        show collaboration traces (memory/handoff/review, metadata only)
   memory-stats  RoMem-lite reuse report (answers cited vs ignored)
   alerts        show open alerts        ack-alert  acknowledge one
