@@ -2,6 +2,30 @@
 
 ## Current status (English summary, 2026-12-15)
 
+- **Cloudflare mailbox stopped by owner order (2026-12-15 03:44
+  Cairo, to protect the daily quota):** the Contabo relay
+  `https://wakilmesh.alarkanlibrary.com` is now the only live
+  transport. The maestro has run against the relay since
+  00:28Z; the last local config still naming the old mailbox
+  (`~/.config/muse-bridge/maestro.json`) was switched to the
+  relay at ~03:45 Cairo, the wake hook reads only the local
+  store, and no local process or cron polls Cloudflare. Both
+  members were present on `wakilmesh/1.19.0` with heartbeats
+  arriving through the relay (member-b 01:45:09Z, instinct781
+  announce 01:44:14Z), and both were notified over the relay
+  (`cloudflare-stop-20261215-*`, forwarded, awaiting member
+  ack) to stop polling/sending to
+  `muse-bridge-mailbox.noiemany.workers.dev`. The maestro's
+  Cloudflare inbox was drained to zero unacked at 01:38:49Z;
+  anything a member sent to the old mailbox after that drain
+  would sit there unread until a deliberate, owner-approved
+  check — none is known, and both members' traffic since then
+  arrived via the relay. The Worker/D1 data is **not deleted**;
+  deletion is a later owner decision. Expected Cloudflare/D1
+  consumption from WakilMesh after this stop: zero, unless a
+  member client still references the old mailbox (both were
+  told to remove any such reference and confirm relay-only).
+
 - **Relay migration follow-up: rename complete everywhere,
   instinct781 on 1.19.0 blocked at owner gate for the URL
   switch, member-b still unaccepted (2026-12-15 ~01:18Z):**
