@@ -2,6 +2,20 @@
 
 ## Current status (English summary, 2026-12-15)
 
+- **Signed-manifest gate (2026-12-15, skill `wakilmesh/1.24.0`):**
+  v1.23.0 was published with binaries and SHA256SUMS only — the
+  signed manifest step existed in the release checklist but
+  nothing enforced it, and instinct781 rightly declined the
+  unsigned update. The 1.23.0 manifest was then signed with
+  `maestro update-sign` (SKILL.md + client-linux-amd64) and
+  published as the `wakilmesh-1.23.0-manifest.json` release
+  asset, and members were told over the bridge to verify with
+  `client update-verify` and install. From 1.24.0,
+  `maestro update-broadcast` requires `--manifest-url`, fetches
+  the published manifest before any task goes out, and refuses
+  unless it names the broadcast version, carries the broadcast
+  fingerprint, is unexpired and signed, and covers SKILL.md and
+  client-linux-amd64; the brief names the manifest address.
 - **Release update broadcast (2026-12-15, owner order 12:36 Cairo,
   ADR-0017, skill `wakilmesh/1.23.0`):** with every new release the
   maestro tells the team to update on its own initiative — the

@@ -15,6 +15,7 @@ const testUpdateFingerprint = "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-0000-1111-2222-3333
 func releaseParams() ReleaseUpdateParams {
 	return ReleaseUpdateParams{
 		Source:            "https://github.com/compnew2006/wakilmesh/releases/tag/v1.23.0",
+		ManifestURL:       "https://github.com/compnew2006/wakilmesh/releases/download/v1.23.0/wakilmesh-1.23.0-manifest.json",
 		UpdateFingerprint: testUpdateFingerprint,
 		RelayURL:          "https://relay.example.com",
 	}
@@ -66,6 +67,7 @@ func TestBroadcastReleaseUpdateTargetsPresentStaleMembers(t *testing.T) {
 	}
 	for _, want := range []string{
 		"https://github.com/compnew2006/wakilmesh/releases/tag/v1.23.0",
+		"wakilmesh-1.23.0-manifest.json",
 		testUpdateFingerprint,
 		"https://relay.example.com",
 		protocol.CurrentSkillVersion,
@@ -316,5 +318,19 @@ func TestParseReleaseUpdateTaskID(t *testing.T) {
 	}
 	if _, _, ok := parseReleaseUpdateTaskID("task-123"); ok {
 		t.Fatal("foreign task id parsed as update task")
+	}
+}
+
+// A broadcast without a published signed manifest is refused
+// before any task is assigned (v1.23.0 shipped without one and
+// a member rightly declined the unsigned update).
+func TestBroadcastReleaseUpdateRequiresManifestURL(t *testing.T) {
+	f := newFixture(t, Config{})
+	f.registerDirect(t)
+	params := releaseParams()
+	params.ManifestURL = ""
+	if _, err := f.svc.BroadcastReleaseUpdate(context.Background(), params); err == nil ||
+		!strings.Contains(err.Error(), "--manifest-url") {
+		t.Fatalf("err = %v, want manifest-url refusal", err)
 	}
 }

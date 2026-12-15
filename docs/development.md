@@ -26,7 +26,7 @@ internal/mcp/         MCP interface for an awake agent (separate module;
 mailbox/              hardened Cloudflare Worker mailbox (legacy/rollback) +
                       node tests + deploy/rollback guide
 prompts/              the two fixed install prompts (canonical copies)
-skill/wakilmesh/    the unified team skill (wakilmesh/1.23.0)
+skill/wakilmesh/    the unified team skill (wakilmesh/1.24.0)
 docs/adr/             architecture decision records 0001-0017
 docs/examples/        ready-to-use example task prompts (software, video,
                       YouTube channels, e-commerce) with sensitivity gates
@@ -102,11 +102,19 @@ out on its own initiative — the owner is not the relay:
    Complete invocation:
    `maestro update-sign --update-key ~/.muse-bridge/maestro-update-key.json
    --kind skill --version wakilmesh/X.Y.Z --artifact
-   SKILL.md=<path> --out <manifest.json>` (add one `--artifact
-   name=path` per signed file).
+   SKILL.md=<path> --artifact
+   client-linux-amd64=<path> --out wakilmesh-X.Y.Z-manifest.json`
+   — the manifest covers the skill and the client binary members
+   install, and is uploaded as a release asset with that name.
 4. Send the team their update tasks over the bridge:
    `maestro update-broadcast --source <official release URL>
-   --update-fingerprint <from maestro update-public>` (the relay
+   --manifest-url <published manifest asset URL>
+   --update-fingerprint <from maestro update-public>` — the
+   command fetches the published manifest and refuses to
+   broadcast unless it names this version, carries that
+   fingerprint, is unexpired, and covers SKILL.md and
+   client-linux-amd64, so a release published without its
+   manifest cannot reach members (v1.23.0 lesson). (the relay
    address defaults to `--mailbox-url`; `--respond-within` defaults
    to 2h). The command refuses a version the running maestro does
    not carry, reports members already current, and reports members
