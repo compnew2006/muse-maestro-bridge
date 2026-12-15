@@ -1,6 +1,52 @@
 # HANDOFF — WakilMesh execution record
 
-## Current status (English summary, 2026-12-14)
+## Current status (English summary, 2026-12-15)
+
+- **Self-hosted relay DEPLOYED on Contabo, maestro switched,
+  member migration in progress (2026-12-15, owner order 01:29
+  Cairo):** PR #46 merged at `844932c`; released as
+  [v1.19.0](https://github.com/compnew2006/wakilmesh/releases/tag/v1.19.0)
+  (relay+maestro+client Linux amd64 + `SHA256SUMS`, downloaded
+  assets checksum-verified). Relay live at
+  `https://wakilmesh.alarkanlibrary.com` (DNS A DNS-only TTL 300
+  → Contabo; nginx vhost separate from existing vhosts, Let's
+  Encrypt webroot, `client_max_body_size 128k`, WS timeouts 300s;
+  relay binds `127.0.0.1:8787` only, external direct port refused;
+  systemd unit from `deploy/` with resource limits + sandboxing,
+  binary at `/opt/wakilmesh/releases/1.19.0/` + `current` symlink,
+  env `/etc/wakilmesh-relay.env` 0640, state
+  `/var/lib/wakilmesh-relay` 0700, DB/WAL/SHM 0600; pre-change
+  nginx backup `/root/nginx-backup-20261215-012227.tar.gz` 0600).
+  D1 imported data-only with exact count match at export
+  (members 3, invites 10, messages 2860, unacked 41, auth_log 19);
+  export shredded both sides; tokens unchanged, no re-join.
+  Smoke member join/send/inbox/ack passed over HTTPS, then
+  revoked (its revoked row + 2 invites remain in the relay DB).
+  Maestro binary updated to 1.19.0 and `serve.sh` mailbox URL
+  switched to the new relay (old script kept as
+  `~/.muse-bridge/serve.sh.prev-20261215` for rollback); push
+  connected (`relay push connected member=maestro`), imported
+  unacked backlog acked, no fast polling. Relay restart test:
+  counts identical before/after, maestro push reconnected in ~2s,
+  no loss. Post-switch D1 reconciliation done once (all-messages
+  `INSERT OR IGNORE`: 10 straggler rows imported, relay messages
+  2872 incl. smoke row, D1-unacked covered; reconciled heartbeats
+  reached the maestro) — **repeat the reconciliation after the
+  last member switches and a quiet period before closing the
+  migration** (deploy/README step 4). member-b: migration task
+  `task-2d602f915ec848e2` sent over the OLD relay before the
+  maestro switched (update client+skill to 1.19.0 from the
+  release, switch mailbox URL, same token, result back over the
+  new relay); awaiting its acceptance/round-trip at this writing
+  — Cloudflare Worker/D1 stay as fallback until that proof.
+  Instinct: left on the old relay per operator instruction, not
+  messaged; note it was in fact present (announce 00:27Z,
+  skill wakilmesh/1.17.0) during the switch window, so it still
+  needs its own switch task once the owner/operator decides —
+  until then its mail lands in D1 and only reaches the maestro
+  via reconciliation. Existing Contabo vhosts (mail, hermes2,
+  odoo default) verified still answering; none touched. No live
+  two-real-account proof yet.
 
 - **Self-hosted relay + WebSocket push implemented, NOT deployed
   (2026-12-15, owner order 01:29 Cairo; branch `feat/contabo-relay`):**
