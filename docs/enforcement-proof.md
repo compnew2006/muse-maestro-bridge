@@ -22,7 +22,12 @@ project's documented path, proven on the joined account only.
    was cancelled with the reason recorded and the proof was
    reassigned to `instinct781`
    (`enforcement-proof-instinct781-20261215`, confirmed
-   reviewer, skill `wakilmesh/1.19.0`, present on the relay).
+   reviewer, skill `wakilmesh/1.19.0`, present on the relay;
+   presence evidence 2026-12-15 03:46 Cairo: announce
+   01:44:14Z, heartbeat current, and `member-b` announce
+   01:20:25Z on `wakilmesh/1.19.0` — both members switched to
+   the Contabo relay after the HANDOFF base entry of ~01:18Z,
+   and HANDOFF is updated in this same change).
 2. The task closes (accept, or recorded cancellation after the
    artifact lands if no qualified reviewer is seated — the
    executor is the only reviewer) and the retention clock
@@ -53,6 +58,12 @@ project's documented path, proven on the joined account only.
 (Filled in as each phase is observed live, with Cairo times.
 Any phase not observed is stated as not proven, not assumed.)
 
+- Participant-access expiry refusal: **pending, not yet
+  observed** at this writing — the proof task is assigned and
+  awaiting member execution; this section is updated only when
+  the refusal is seen live.
+- Signed deletion order + acknowledgement: **pending, not yet
+  observed** at this writing, for the same reason.
 - Relay copy state checked read-only on Contabo
   2026-12-15 03:38 Cairo: relay service `active`; 2,990
   messages, all acked, oldest ack 2026-12-12T18:29Z, zero acked

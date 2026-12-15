@@ -59,8 +59,12 @@ Prerequisites, all verified live before starting (record each
 with a Cairo timestamp):
 
 - Executor and both reviewers `present` in `maestro presence`,
-  confirmed, skill at or above the sensitive floor
-  (`wakilmesh/1.10.0`), on the Contabo relay.
+  confirmed, skill at or above `wakilmesh/1.18.0` (the
+  sensitive floor is 1.10.0, but evidence-deletion orders need
+  1.18.0 or they sit visibly `blocked_stale_skill`), on the
+  Contabo relay.
+- A fourth confirmed member seated as non-participant witness
+  for scenario B's nothing-received check.
 - Relay healthz ok; maestro push connected; no open alerts.
 - Owner approval recorded for the sensitive trial task (the
   sensitive gate is part of what is being proven, not bypassed).
@@ -84,14 +88,20 @@ classified sensitive solely to seat two reviewers):
    finding.
 4. Executor repairs and resubmits; round 2 requests go to both
    reviewers. Reviewer A accepts.
-5. **Real interruption, mid-round-2:** stop the maestro service
+5. **Real interruption, mid-round-2:** first record the
+   pre-stop state (task state, verdicts recorded so far,
+   queue counts, audit head) so a verdict counted before the
+   stop cannot be mistaken for recovery after it; then stop
+   the maestro service
    (`maestro serve`) *and* restart the relay service on Contabo
    while reviewer B's verdict is in flight or queued; wait at
    least one wake cycle of each member (Muse hook ~seconds,
    Instinct scheduled wake ~5 min), then restart both. This is
    a process kill and a relay outage, not a clean store close.
-6. Reviewer B accepts (resending the identical sealed verdict
-   if its first send was interrupted). The task must close
+6. Reviewer B accepts (its client queue retries the identical
+   sealed envelope if the first send was interrupted — a
+   transport retry of the same envelope, never a re-drafted
+   verdict). The task must close
    `accepted` exactly once, accepted result = round-2 result,
    no verdict double-counted, no result lost, no duplicate
    review request acted on, owner summary delivered,
