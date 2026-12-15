@@ -2,6 +2,55 @@
 
 ## Current status (English summary, 2026-12-15)
 
+- **Relay migration follow-up: rename complete everywhere,
+  instinct781 on 1.19.0 blocked at owner gate for the URL
+  switch, member-b still unaccepted (2026-12-15 ~01:18Z):**
+  Relay member row verified `instinct781` on Contabo with the
+  same token hash as the old D1 `instinct` row (hash equality
+  checked, value never printed); the D1 mailbox row was then
+  renamed `instinct` -> `instinct781` with the guarded
+  `mailbox/rename-member.sql` statements (temp-table guard is
+  not authorized via the D1 API, so the conditional updates
+  ran directly; 8 rows changed, token untouched, no unused
+  invites under either name), so old-relay delivery to the new
+  name works. The member's local rename completed 00:54:59Z
+  and its result (`c-8f7a1caacf2776eac354524ff67cbc02`,
+  fingerprint matches the registry) arrived via
+  reconciliation; the first migration assign
+  (`relay-migration-instinct781-20261215`, sent over the old
+  relay 00:43Z) was rejected `wrong_recipient` before that
+  local rename, was cancelled with that reason, and was resent
+  as `relay-migration-instinct781-20261215b` over the old
+  relay at the member's request. It accepted, updated
+  client+skill to `wakilmesh/1.19.0` (announce 01:02Z), and
+  reported `blocked_on_owner` / `blocker_owner_decision`
+  (progress envelope received 01:12Z): it will switch
+  `CLIENT_MAILBOX_URL` to `https://wakilmesh.alarkanlibrary.com`
+  within a minute of the owner confirming the relay migration
+  in his own channel — its last owner instruction named 1.17.0
+  and the rename only — and it has asked the owner directly.
+  member-b: migration task `task-2d602f915ec848e2` still
+  unaccepted (assigned 00:27Z, skill still `muse-bridge/1.8.0`);
+  escalate reminder (00:43Z) and `chat.open` (00:47Z) over the
+  old relay were acked by its client within seconds and
+  heartbeats arrive every ~62s, but the member agent has not
+  accepted — the known wake/hook failure; it needs an owner
+  nudge in its own chat. D1->relay reconciliation
+  (`INSERT OR IGNORE`, unacked + post-00:30Z rows, exports
+  0600 and shredded both sides) ran repeatedly through the
+  window; final check 01:17Z: all 83 D1-unacked ids present
+  in the relay, relay total 2967 messages, relay unacked
+  instinct781 13 / member-b 1 / maestro 1 (backlog the members
+  pull when they switch). Maestro push stays connected to the
+  Contabo relay (`relay push connected member=maestro`,
+  healthz ok); no fast polling on the new relay. **Cloudflare
+  Worker/D1 are NOT stopped and must not be yet**: both members
+  still send via the old mailbox, so it remains the live
+  fallback; stop using it only after each member's round-trip
+  over the new relay is proven, then a final quiet-period
+  reconciliation with matching counts. No live two-real-account
+  proof yet.
+
 - **Self-hosted relay DEPLOYED on Contabo, maestro switched,
   member migration in progress (2026-12-15, owner order 01:29
   Cairo):** PR #46 merged at `844932c`; released as
