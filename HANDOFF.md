@@ -16,6 +16,28 @@
   unless it names the broadcast version, carries the broadcast
   fingerprint, is unexpired and signed, and covers SKILL.md and
   client-linux-amd64; the brief names the manifest address.
+- **v1.23.0 deployed live (2026-12-15 ~13:06 Cairo):** maestro
+  binary downloaded from the official v1.23.0 release, SHA-256
+  verified against SHA256SUMS, previous binary kept as
+  `bin/maestro.prev-1.22.0-20261215`, serve restarted on the
+  Contabo relay (healthz ok; serve briefly stopped by a system
+  restart at 13:08 Cairo and was restarted immediately).
+  `maestro update-broadcast` sent the 1.23.0 update task to both
+  present members (instinct781 announcing 1.22.0, member-b
+  announcing 1.19.0) with deadline 15:06 Cairo; escalation to the
+  owner only past that deadline. instinct781 announced
+  wakilmesh/1.23.0 at 13:24 Cairo (done=true, result awaiting
+  review); member-b had not accepted yet at that check. The
+  Saudi-number Instinct
+  account received the v1.22.0/v1.23.0 update on Telegram as
+  strict external reviewer (topic #22, message 70408, read-only,
+  no invite/keys/install request) and replied 13:09 Cairo
+  (70409-70414): design assessment raised, end-to-end proof still
+  missing; notes include update-broadcast filter not requiring
+  member confirmation (release_update.go:308), no public CI on
+  the tags, unsigned SHA256SUMS / no signed manifest in release
+  assets, and a documented multi-member live trial still needed
+  for team board, update flow, and overdue alert lifecycle.
 - **Release update broadcast (2026-12-15, owner order 12:36 Cairo,
   ADR-0017, skill `wakilmesh/1.23.0`):** with every new release the
   maestro tells the team to update on its own initiative — the
