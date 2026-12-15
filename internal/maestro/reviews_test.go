@@ -207,7 +207,7 @@ func TestSensitiveReviewInsufficientReviewersAlerts(t *testing.T) {
 	alerts, _ := f.st.ListAlerts(true)
 	found := false
 	for _, alert := range alerts {
-		if alert.Kind == "review_unassigned" {
+		if strings.HasPrefix(alert.Kind, "review_unassigned") {
 			found = true
 		}
 	}
@@ -285,12 +285,13 @@ func TestOwnerExceptionCloseServiceNotifiesAndAlerts(t *testing.T) {
 	}
 	var exceptionAlert, staleAlert bool
 	for _, alert := range alerts {
-		if alert.Kind == "review_owner_exception_closed" &&
+		if alert.Kind == "review_owner_exception_closed:task-s" &&
 			strings.Contains(alert.Detail, "task-s") &&
-			strings.Contains(alert.Detail, "1 structurally eligible") {
+			strings.Contains(alert.Detail, "1 structurally eligible") &&
+			strings.Contains(alert.Detail, "outcome: done") {
 			exceptionAlert = true
 		}
-		if alert.Kind == "review_unassigned" {
+		if strings.HasPrefix(alert.Kind, "review_unassigned") {
 			staleAlert = true
 		}
 	}
