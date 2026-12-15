@@ -8,7 +8,12 @@ import "wakilmesh/internal/mailbox"
 type (
 	MailboxClient  = mailbox.Client
 	MailboxMessage = mailbox.Message
+	PushEvent      = mailbox.PushEvent
 )
+
+// PushFallbackInterval is the rare safety-poll cadence while relay
+// push is connected (ADR-0014).
+const PushFallbackInterval = mailbox.PushFallbackInterval
 
 var (
 	ErrMailboxAuth         = mailbox.ErrAuth

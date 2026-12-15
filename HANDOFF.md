@@ -2,6 +2,44 @@
 
 ## Current status (English summary, 2026-12-14)
 
+- **Self-hosted relay + WebSocket push implemented, NOT deployed
+  (2026-12-15, owner order 01:29 Cairo; branch `feat/contabo-relay`):**
+  `cmd/relay` + `internal/relay` reimplement the Worker mailbox
+  contract exactly (healthz/join/send/inbox/ack, hash-only
+  invites/tokens, idempotent send + 409, 100-page inbox, Worker
+  rate limits, ADR-0013 retention) on durable SQLite (WAL,
+  synchronous=FULL) with a byte-compatible schema, so the D1
+  tables import and **every live token keeps working unchanged**.
+  New `GET /ws` push (Bearer auth, mail/pending frames, 30s ping);
+  `internal/mailbox.Client.Watch` reconnects with backoff; client
+  `Serve` and maestro `Run` wake on push and poll only as a
+  1-minute fallback while push is connected (configured interval
+  against a legacy relay without `/ws`, so migration/rollback
+  never strands a member). Operator subcommands `seed-invite` /
+  `revoke` / `rename`. ADR-0014, `deploy/` (systemd unit with
+  resource limits + sandboxing, nginx vhost example, migration +
+  backup + rollback guide, no secrets). Skill `wakilmesh/1.19.0`
+  (floors unchanged: sensitive 1.10.0, evidence-delete 1.18.0).
+  PR #46 review repairs (same branch): live push sockets
+  revalidate member+token-hash on every ping/mail hint (revoke/
+  rename/rotation closes them), rate limits are atomic under
+  concurrency with a per-IP join-failure budget, push connections
+  capped per member/total, inbox delivered-marking is one UPDATE,
+  Watch resets backoff only after hello+30s stability and
+  suppresses/debounces reconnect re-announces, DB/WAL/SHM forced
+  0600 in code, healthz checks the DB, seed/revoke delete prior
+  unused invites, deploy guide hardened (0700 state dir, data-only
+  D1 import with `.bail on` + count verification + protected
+  export, mandatory post-switch unacked-D1 reconciliation with
+  `INSERT OR IGNORE` and the mirror step in rollback, nginx
+  `limit_req`/`limit_conn` + Connection map, no relay release
+  binary claimed — build from source).
+  **Nothing deployed, no live member touched, Worker/D1
+  untouched.** Remaining operator steps: deploy relay + TLS proxy
+  on Contabo, export/import D1 tables in a quiet window, switch
+  mailbox URLs maestro-first in one window, verify announce +
+  heartbeat + a real message each way per member.
+
 - **Finite evidence retention + participant expiry + signed
   deletion + Instinct path merged and released as
   [v1.18.0](https://github.com/compnew2006/wakilmesh/releases/tag/v1.18.0),

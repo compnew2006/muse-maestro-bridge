@@ -134,7 +134,7 @@ func (c *Client) refreshIdentityLocked() error {
 		}
 	}
 	old := c.identity.Member()
-	c.identity = renamed
+	c.setIdentity(renamed)
 	c.logger.Info("adopted member rename committed by another process",
 		"from", old, "to", member, "new_fingerprint", renamed.Fingerprint())
 	return nil
@@ -209,7 +209,7 @@ func (c *Client) Rename(from, to string) (oldFingerprint, newFingerprint string,
 			"client: database renamed to %q but identity file replace failed (%w); reopening the client completes the rename", to, err)
 	}
 	oldFingerprint = c.identity.Fingerprint()
-	c.identity = renamed
+	c.setIdentity(renamed)
 	c.logger.Info("member renamed locally", "from", from, "to", to,
 		"old_fingerprint", oldFingerprint, "new_fingerprint", renamed.Fingerprint())
 	return oldFingerprint, renamed.Fingerprint(), nil

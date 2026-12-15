@@ -1,0 +1,48 @@
+# WakilMesh relay (ADR-0014) — systemd unit example.
+# Install: see deploy/README.md. No secrets in this file; the
+# SQLite database is the only state.
+[Unit]
+Description=WakilMesh mailbox relay (self-hosted, WebSocket push)
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=wakilmesh-relay
+Group=wakilmesh-relay
+ExecStart=/usr/local/bin/wakilmesh-relay serve \
+  -addr 127.0.0.1:8787 \
+  -db /var/lib/wakilmesh-relay/relay.db \
+  -trust-proxy-headers
+Restart=on-failure
+RestartSec=5s
+
+# Resource limits: the relay is one small process + SQLite; these
+# caps keep a bug or flood from taking the host with it.
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64
+LimitNOFILE=4096
+
+# Sandboxing: loopback listener only (TLS proxy in front), state
+# confined to its own directory, no privileges to gain.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+StateDirectory=wakilmesh-relay
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/wakilmesh-relay
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"wakilmesh/internal/chat"
@@ -1238,13 +1239,17 @@ func (c *Client) cycleLocked(ctx context.Context) (PollResult, error) {
 	return result, nil
 }
 
-// Serve is the persistent client loop: announce on connect, poll
-// the relay, heartbeat, and on reconnect re-announce so the
-// maestro redelivers anything missed (dedup makes re-offer safe).
-// Transient relay failures back off and stay visible in Status;
-// Serve returns only on context cancellation. Waking the agent is
-// the hook adapter's job (ClaimNext), per ADR-0003: this daemon
-// receives and durably queues, the 5-second hook wakes.
+// Serve is the persistent client loop: announce on connect, then
+// wake on relay push (ADR-0014), heartbeat, and on reconnect
+// re-announce so the maestro redelivers anything missed (dedup
+// makes re-offer safe). While push is connected the inbox poll is
+// only a rare fallback (mailbox.PushFallbackInterval); against a
+// legacy relay without /ws the configured poll interval still
+// applies, so migration never strands a member. Transient relay
+// failures back off and stay visible in Status; Serve returns only
+// on context cancellation. Waking the agent is the hook adapter's
+// job (ClaimNext), per ADR-0003: this daemon receives and durably
+// queues, the 5-second hook wakes.
 func (c *Client) Serve(ctx context.Context) error {
 	c.mu.Lock()
 	joined := c.joined()
@@ -1269,6 +1274,22 @@ func (c *Client) Serve(ctx context.Context) error {
 	}
 	c.mu.Unlock()
 
+	// Push subscription (ADR-0014): wake immediately on mail or
+	// reconnect instead of polling every few seconds.
+	wake := make(chan mailbox.PushEvent, 1)
+	var pushConnected atomic.Bool
+	if mb, err := c.mailboxClient(); err == nil {
+		go mb.Watch(ctx, func(ev mailbox.PushEvent) {
+			select {
+			case wake <- ev:
+			default: // a wake-up is already queued; one cycle drains all
+			}
+		}, func(connected bool) { pushConnected.Store(connected) })
+	} else {
+		c.logger.Warn("push subscription unavailable; polling only", "error", err)
+	}
+	pushReconnect := false
+
 	failures := 0
 	for {
 		c.mu.Lock()
@@ -1279,6 +1300,18 @@ func (c *Client) Serve(ctx context.Context) error {
 			return nil
 		}
 		wait := cfg.pollInterval
+		if cycleErr == nil && pushConnected.Load() {
+			// Push is live: poll only as a rare safety net (and
+			// never slower than the heartbeat cadence presence
+			// depends on).
+			wait = mailbox.PushFallbackInterval
+			if cfg.pollInterval > wait {
+				wait = cfg.pollInterval
+			}
+			if cfg.heartbeatInterval > 0 && cfg.heartbeatInterval < wait {
+				wait = cfg.heartbeatInterval
+			}
+		}
 		if cycleErr != nil {
 			failures++
 			shift := failures
@@ -1296,10 +1329,11 @@ func (c *Client) Serve(ctx context.Context) error {
 			}
 			c.logger.Warn("client cycle failed; backing off",
 				"failures", failures, "wait", wait.String(), "error", cycleErr)
-		} else if failures > 0 || announcePending {
+		} else if failures > 0 || announcePending || pushReconnect {
 			// Reconnected (or first announce never landed):
 			// re-announce for redelivery catch-up.
 			failures = 0
+			pushReconnect = false
 			c.mu.Lock()
 			if err := c.announceLocked(ctx); err != nil {
 				announcePending = true
@@ -1319,6 +1353,11 @@ func (c *Client) Serve(ctx context.Context) error {
 			timer.Stop()
 			c.logger.Info("member client stopping", "member", c.Member())
 			return nil
+		case ev := <-wake:
+			timer.Stop()
+			if ev.Reconnected {
+				pushReconnect = true
+			}
 		case <-timer.C:
 		}
 		// Pick up config interval changes without a restart.

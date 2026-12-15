@@ -138,7 +138,15 @@ type Options struct {
 // for concurrent use; separate Client processes on the same
 // database (daemon, hook, CLI) coordinate through SQLite.
 type Client struct {
-	mu           sync.Mutex
+	mu sync.Mutex
+	// identityMu guards the identity pointer for the lock-free
+	// accessors (Member/Role/Fingerprint), which other goroutines
+	// call while Serve runs: a rename adoption swaps the pointer
+	// under mu, and an unsynchronized accessor read raced it.
+	// Writers hold mu + identityMu; accessors hold identityMu
+	// (read) only; mu-held internal code may read c.identity
+	// directly. Identity values themselves are immutable.
+	identityMu   sync.RWMutex
 	db           *sql.DB
 	dbPath       string
 	identity     *protocol.Identity
@@ -501,14 +509,31 @@ func (c *Client) migrate() error {
 // Close closes the local database. Queued mail survives in the file.
 func (c *Client) Close() error { return c.db.Close() }
 
+// currentIdentity returns the current identity pointer under
+// identityMu. The Identity is immutable, so callers may use the
+// returned value after the lock is released.
+func (c *Client) currentIdentity() *protocol.Identity {
+	c.identityMu.RLock()
+	defer c.identityMu.RUnlock()
+	return c.identity
+}
+
+// setIdentity swaps the identity pointer (rename adoption).
+// Callers hold mu.
+func (c *Client) setIdentity(identity *protocol.Identity) {
+	c.identityMu.Lock()
+	defer c.identityMu.Unlock()
+	c.identity = identity
+}
+
 // Member returns this client's member name.
-func (c *Client) Member() string { return c.identity.Member() }
+func (c *Client) Member() string { return c.currentIdentity().Member() }
 
 // Role returns this client's identity role.
-func (c *Client) Role() protocol.Role { return c.identity.Role() }
+func (c *Client) Role() protocol.Role { return c.currentIdentity().Role() }
 
 // Fingerprint returns the owner-confirmable identity fingerprint.
-func (c *Client) Fingerprint() string { return c.identity.Fingerprint() }
+func (c *Client) Fingerprint() string { return c.currentIdentity().Fingerprint() }
 
 // MaestroName returns the pinned maestro's member name.
 func (c *Client) MaestroName() string { return c.maestroName }

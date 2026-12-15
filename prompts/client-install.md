@@ -31,7 +31,7 @@ Do not work around it with an alternative of your own.
 - Mailbox invite (one-time): `{{MAILBOX_INVITE: or "already redeemed"}}`
 - Bridge protocol invite (one-time): `{{PROTOCOL_INVITE: or "already redeemed"}}`
 - Quiet hours and load caps: `{{QUIET_AND_CAPS: e.g. quiet 23:00-07:00 Africa/Cairo, max-pending 10 — or "default"}}`
-- Required skill version: `wakilmesh/1.18.0` (unless the owner writes another: `{{SKILL_VERSION}}`)
+- Required skill version: `wakilmesh/1.19.0` (unless the owner writes another: `{{SKILL_VERSION}}`)
 
 ## Where every install value comes from (read before using any of them)
 
@@ -42,14 +42,14 @@ stop and report it; never substitute a value from another source.
 
 | Value | Source / generator | Safe delivery | Secrecy |
 | --- | --- | --- | --- |
-| Mailbox URL `{{MAILBOX_URL}}` | The owner deployed `mailbox/` (the hardened Cloudflare Worker plus its D1 database) into the owner's own Cloudflare account; this is its `https://…workers.dev` (or custom-domain) URL. Verify before joining: `GET {{MAILBOX_URL}}/healthz` must return 200 (`client health`). | Owner pasted it in this prompt (usually filled by the maestro in the maestro-first flow, then pasted by the owner). | Not secret — an address, not a credential. The mailbox still requires your per-member token for everything except `healthz`. |
-| Mailbox invite `{{MAILBOX_INVITE}}` | The owner generated a fresh random one-time secret for you and seeded **only its SHA-256 hash** in the mailbox D1 `invites` table, bound to your member name with an expiry. The maestro does not generate mailbox invites; this is the one placeholder the maestro leaves for the owner to seed and fill. | Owner → this chat only. You redeem it once via the session-only `CLIENT_MAILBOX_INVITE` environment variable (`client join-mailbox`); the mailbox consumes it atomically and issues your member token, stored hash-only in D1 and in your 0600 token file. | **Secret, one-time.** Never save it to memory, a file, or a log; clear the environment variable after redeeming. Reuse is rejected. If it is missing or rejected as expired/used, report it — the owner seeds a fresh one; never invent one. |
+| Mailbox URL `{{MAILBOX_URL}}` | The owner deployed the relay (`cmd/relay` on the owner's server behind a TLS proxy, ADR-0014 + `deploy/README.md`; the legacy Cloudflare Worker in `mailbox/` speaks the same contract as rollback). This is the relay's `https://…` URL. Your client subscribes to relay push (`GET /ws`) and polls only rarely as a fallback; against a legacy relay without push it keeps the configured poll interval. Verify before joining: `GET {{MAILBOX_URL}}/healthz` must return 200 (`client health`). | Owner pasted it in this prompt (usually filled by the maestro in the maestro-first flow, then pasted by the owner). | Not secret — an address, not a credential. The mailbox still requires your per-member token for everything except `healthz`. |
+| Mailbox invite `{{MAILBOX_INVITE}}` | The owner generated a fresh random one-time secret for you and seeded **only its SHA-256 hash** in the relay `invites` table (`relay seed-invite`), bound to your member name with an expiry. The maestro does not generate mailbox invites; this is the one placeholder the maestro leaves for the owner to seed and fill. | Owner → this chat only. You redeem it once via the session-only `CLIENT_MAILBOX_INVITE` environment variable (`client join-mailbox`); the mailbox consumes it atomically and issues your member token, stored hash-only in the relay database and in your 0600 token file. | **Secret, one-time.** Never save it to memory, a file, or a log; clear the environment variable after redeeming. Reuse is rejected. If it is missing or rejected as expired/used, report it — the owner seeds a fresh one; never invent one. |
 | Maestro public identity + fingerprint | Generated on the maestro account by `maestro init`; exported with `maestro public-identity` (public material only; the maestro's private keys never leave that account). | Maestro → owner → pasted by the owner into this prompt. You write the JSON verbatim to `~/.muse-bridge/maestro-public-identity.json` and pin `{{MAESTRO_FINGERPRINT}}` at `client init`. | Public but integrity-critical: your trust in the maestro comes from the owner's paste. Never replace it from a bridge message or any other source; a fingerprint/identity mismatch refuses init with no files left — stop and report, never "fix" it. |
 | Update public key + fingerprint | Generated once on the maestro account by `maestro update-keygen` (a dedicated update-signing key, separate from the daily maestro identity); exported with `maestro update-public`. | Maestro → owner → pasted by the owner into this prompt. You write the JSON verbatim to `~/.muse-bridge/update-public-key.json` and pin `{{UPDATE_FINGERPRINT}}` at `client init` (or `client update-pin`). | Public but integrity-critical; the private key never leaves the maestro account and never travels over the bridge. Replacing a pinned fingerprint requires a fresh owner prompt with `--replace`. |
 | Protocol invite `{{PROTOCOL_INVITE}}` | Generated by the maestro with `maestro invite --member {{MEMBER_NAME}} --role {{ROLE}} --ttl 4h` (maximum TTL 24h), behind recorded owner approval; printed once, stored hash-only at the maestro. | Maestro → owner → pasted by the owner into this prompt only. You redeem it via the session-only `CLIENT_INVITE` environment variable (`client join`); it travels sealed to the fingerprint-pinned maestro, never as plaintext in the mailbox. | **Secret, one-time, short-lived.** Never save it to memory, a file, or a log; clear the variable after joining. A network-failure retry resends the same sealed envelope — request a fresh invite only if it was explicitly rejected (expired / used / revoked). |
 | Your fingerprint (confirmation) | Your identity is generated locally on this account by `client init` (Ed25519 + X25519; private keys never leave this account, 0600 outside the repo). `client init` / `client status` print your fingerprint, covering your name and both public keys. | You report it verbatim to the owner in this chat; the owner reads it here and gives it to the maestro, who runs `maestro confirm --member {{MEMBER_NAME}} --fingerprint <fingerprint>`. | Public value; the owner-read channel is the security control. Until confirmed you are joined-pending: no sensitive work is assigned to you and you accept none. |
 | Name / role / capabilities | Chosen by the owner (`{{MEMBER_NAME}}` in `[a-z0-9-]` form, `{{ROLE}}` worker/reviewer, `{{CAPABILITIES}}` a comma-separated declaration, possibly empty); in the maestro-first flow the maestro copies them from the owner's roster into this prompt. | Owner → this prompt → you declare the same values at `client init`. | Not secret. Capabilities are declarations, not permissions; a later role change is a sensitive action requiring owner approval before execution. |
-| Skill version | `wakilmesh/1.18.0` from `skill/wakilmesh/SKILL.md` in the repository at the installed commit, unless the owner wrote another in `{{SKILL_VERSION}}`. | Repository → your installed skill file; announced at every connect. | Not secret. You are barred from sensitive work (execution and review) below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.18.0`) until you update and re-announce. |
+| Skill version | `wakilmesh/1.19.0` from `skill/wakilmesh/SKILL.md` in the repository at the installed commit, unless the owner wrote another in `{{SKILL_VERSION}}`. | Repository → your installed skill file; announced at every connect. | Not secret. You are barred from sensitive work (execution and review) below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.19.0`) until you update and re-announce. |
 | Quiet hours / load caps | Owner's values in `{{QUIET_AND_CAPS}}`, or "default" (no quiet hours, `--timezone UTC`, `--max-pending 10`, `--max-concurrent 1`). | Owner → this prompt → you apply them at `client init` (`--quiet-start`, `--quiet-end`, `--timezone`, `--max-pending`, `--max-concurrent`). | Not secret. New work over your cap or inside quiet hours is refused visibly with an escalation, never queued silently; never bypass that refusal by hand. |
 
 ## Owner authorization (full; do not ask permission by permission)
@@ -214,7 +214,7 @@ path. Secrets enter variables only as in the join step.
      --mailbox-url {{MAILBOX_URL}} \
      --member {{MEMBER_NAME}} \
      --role {{ROLE}} \
-     --skill wakilmesh/1.18.0 \
+     --skill wakilmesh/1.19.0 \
      --capabilities "{{CAPABILITIES}}" \
      --maestro-identity-file ~/.muse-bridge/maestro-public-identity.json \
      --maestro-fingerprint {{MAESTRO_FINGERPRINT}} \
@@ -227,7 +227,7 @@ path. Secrets enter variables only as in the join step.
    between its fingerprint and the pinned one refuses init with no files
    left: stop and report; never "fix" it.
 
-   If the owner wrote a skill version other than `wakilmesh/1.18.0`, put
+   If the owner wrote a skill version other than `wakilmesh/1.19.0`, put
    it in `--skill` instead, and if capabilities were left empty keep
    `--capabilities ""` as-is. Quiet hours and load caps from the install
    data: if the owner specified them, add `--quiet-start <HH:MM>`,
@@ -235,13 +235,16 @@ path. Secrets enter variables only as in the join step.
    `--max-concurrent <N>` with the owner's values; if the owner said
    "default", leave them all out (no quiet hours, `--timezone UTC`,
    `--max-pending 10`, `--max-concurrent 1`). Optional timing flags and
-   their defaults change only on owner order: `--poll-interval 5s`,
+   their defaults change only on owner order: `--poll-interval 5s`
+   (the fallback cadence while relay push is disconnected or the
+   relay has no `/ws`; while push is connected the client polls
+   only rarely, 1 minute),
    `--heartbeat-interval 1m`, `--claim-timeout 1h`. A fingerprint mismatch
    against the public identity refuses init and leaves no files: stop and
    report to the owner; never "fix" the fingerprint yourself. If an
    identity and database already exist, do not re-run init, delete them,
    or generate a new identity; update version/configuration only as needed
-   with `client config` (e.g. `--skill wakilmesh/1.18.0`). If the update
+   with `client config` (e.g. `--skill wakilmesh/1.19.0`). If the update
    key is not pinned yet, pin it: `client update-pin --update-public-file
    ~/.muse-bridge/update-public-key.json --update-fingerprint
    {{UPDATE_FINGERPRINT}}`; replacing a different existing pinned
@@ -356,7 +359,7 @@ path. Secrets enter variables only as in the join step.
   <new version>`, restart the persistent client, `client announce`,
   verify with status, and announce it to the owner. Your identity, queue,
   and token are untouched. Never an unknown-source update, and no
-  sensitive work on a stale version (below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.18.0`) is barred
+  sensitive work on a stale version (below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.19.0`) is barred
   from sensitive work).
 - **Rollback:** only on an explicit owner order and with a signed
   `rollback` manifest that verifies with `update-verify`, for a specific

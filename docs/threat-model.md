@@ -14,8 +14,11 @@
 - Every account belongs to the same owner; no members from other people's
   accounts in v1. The owner is the highest authority, the maestro is the
   owner's delegate inside the task scope, and members execute/review.
-- Current transport is a Cloudflare Worker mailbox **owned by the owner**
-  (ADR-0005): a transport relay and queue only, not a decision-maker or a
+- Current transport is an owner-owned mailbox relay (ADR-0005;
+  since ADR-0014 the self-hosted `cmd/relay` on the owner's server
+  with WebSocket push, the Cloudflare Worker mailbox remaining the
+  legacy/rollback deployment): a transport relay and queue only,
+  not a decision-maker or a
   registry. It is inside the ownership boundary and outside the content
   trust boundary: treated as a channel that may be read or disabled, not
   as a trusted party.

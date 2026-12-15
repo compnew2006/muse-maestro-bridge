@@ -11,26 +11,26 @@ description: >
   for any message arriving over the bridge (wake hook or client queue),
   when assigning/executing/reviewing a team task, asking another member a
   memory question, or installing/upgrading/rolling back/revoking a member.
-  Skill version: wakilmesh/1.18.0
-version: wakilmesh/1.18.0
+  Skill version: wakilmesh/1.19.0
+version: wakilmesh/1.19.0
 ---
 
 # WakilMesh Skill — Operating Constitution
 
 This skill is installed at every team member at the same version. Its
-current version is **`wakilmesh/1.18.0`**, the value you announce in
+current version is **`wakilmesh/1.19.0`**, the value you announce in
 `member.announce` and `heartbeat` (the `skill_version` field) at every
 connection. (Renamed from Muse–Muse Bridge on 2026-12-14, owner
 order, because the mesh works with any assistant that has an
 execution environment. During the transition the maestro also
 accepts the legacy `muse-bridge/1.10.0` announcement at the same
-sensitive floor; announce `wakilmesh/1.18.0` once you run this
+sensitive floor; announce `wakilmesh/1.19.0` once you run this
 skill. Local state stays at `~/.muse-bridge/` and the mailbox
 keeps its address — deliberate compatibility decisions so live
 members are never broken by the rename; do not move or rename
 them.) If this file's version at your account differs from the
 announced version, correct the announcement before any new work
-(`client config --skill wakilmesh/1.18.0` on the client).
+(`client config --skill wakilmesh/1.19.0` on the client).
 
 Binding sources for this skill: the design document
 `docs/superpowers/specs/2026-12-12-muse-bridge-design.md` (historical
@@ -722,17 +722,22 @@ only; there is no web dashboard.
   only. The full step-by-step table is in the two install prompts
   (`prompts/maestro-install.md`, `prompts/client-install.md`) and the
   README; the binding summary is:
-  - *Mailbox URL:* the owner deploys `mailbox/` (hardened Cloudflare
-    Worker + D1) into the owner's own Cloudflare account; the URL is
-    verified by `GET <mailbox-url>/healthz` returning 200 before any join.
-    Not secret — an address, not a credential.
+  - *Mailbox URL:* the owner deploys the relay (`cmd/relay` on the
+    owner's server behind a TLS proxy, ADR-0014; the legacy Cloudflare
+    Worker in `mailbox/` is the rollback speaking the same contract);
+    the URL is verified by `GET <mailbox-url>/healthz` returning 200
+    before any join. Not secret — an address, not a credential. The
+    client subscribes to relay push (`GET /ws`) and polls only rarely
+    as a fallback; against a legacy relay without push it keeps the
+    configured poll interval.
   - *Mailbox invite:* the owner generates a fresh random one-time secret
-    per member and seeds **only its SHA-256 hash** in the mailbox D1
+    per member and seeds **only its SHA-256 hash** in the relay
     `invites` table, bound to the member's name with an expiry. Delivered
     owner → that member's chat only, redeemed once via a session-only
     environment variable (`MAESTRO_MAILBOX_INVITE` /
     `CLIENT_MAILBOX_INVITE`); the issued member token is stored hash-only
-    in D1 and in a 0600 file on the member account. **Secret, one-time;**
+    in the relay database and in a 0600 file on the member account.
+    **Secret, one-time;**
     the maestro never generates mailbox invites.
   - *Maestro public identity + fingerprint:* generated on the maestro
     account by `maestro init`, exported by `maestro public-identity`,
@@ -761,9 +766,9 @@ only; there is no web dashboard.
     declaration); copied into the filled client prompt and declared at
     `client init`. Not secret; capabilities are declarations, not
     permissions.
-  - *Skill version:* `wakilmesh/1.18.0` from the repository at the
+  - *Skill version:* `wakilmesh/1.19.0` from the repository at the
     installed commit unless the owner writes another; announced at every
-    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.18.0`) means no sensitive work.
+    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.19.0`) means no sensitive work.
   - *Limits / quiet hours / load caps:* the owner's values or "default";
     maestro quotas applied with `maestro limits --set …`, member quiet
     hours/caps at `client init`. Not secret; refusals are visible and
@@ -785,7 +790,7 @@ only; there is no web dashboard.
 - **Stale skill version:** announced at every connection; below the
   sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0`
   counts during the rename transition; current is
-  `wakilmesh/1.18.0`), the maestro bars you from sensitive work, execution
+  `wakilmesh/1.19.0`), the maestro bars you from sensitive work, execution
   and review (enforced in its registry, with a `stale_skill` alert), until
   you update and re-announce, and you refuse sensitive work on a stale
   version even if assigned. Ordinary work continues.
@@ -806,8 +811,9 @@ only; there is no web dashboard.
   name; only the name (and therefore the fingerprint, which covers
   it) changes. It is an owner-approved identity act, sequenced
   maestro first (`maestro rename --member <old> --to <new> --reason …`,
-  owner approves, `maestro rename --approval <id>`), then the mailbox
-  row in D1 (same token, new `member_id`; see `mailbox/README.md`),
+  owner approves, `maestro rename --approval <id>`), then the relay
+  row (`relay rename -from <old> -to <new>`; same token, new
+  `member_id`; on the legacy Worker see `mailbox/README.md`),
   then the member runs `client rename --from <old> --to <new>` and
   announces under the new name. A running serve daemon or MCP
   bridge on the same database adopts the new name on its next
@@ -872,7 +878,7 @@ only; there is no web dashboard.
   backups, and a member who refuses or falsely acknowledges is
   outside technical reach — their order stays visibly unacked.
   Never forge either type: orders come only from the maestro, acks
-  are generated by executing one. Below skill `wakilmesh/1.18.0`
+  are generated by executing one. Below skill `wakilmesh/1.19.0`
   your client cannot parse orders and the maestro records yours
   blocked until you update — update promptly. Never forward evidence
   beyond its scope or paste it into memory or chat.

@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"wakilmesh/internal/chat"
@@ -1398,10 +1399,13 @@ func (s *Service) pruneBackups() error {
 	return nil
 }
 
-// Run is the service loop: poll and forward, check alerts, take
-// scheduled backups, apply retention. It runs until ctx is
-// cancelled; transient relay failures are logged and retried on the
-// next tick, never fatal — queued mail waits durably.
+// Run is the service loop: wake on relay push (ADR-0014) to poll
+// and forward, check alerts, take scheduled backups, apply
+// retention. While push is connected the mailbox poll is only a
+// rare fallback (PushFallbackInterval); against a legacy relay
+// without /ws the configured PollInterval still applies. It runs
+// until ctx is cancelled; transient relay failures are logged and
+// retried, never fatal — queued mail waits durably.
 func (s *Service) Run(ctx context.Context) error {
 	s.cfg.Logger.Info("maestro service starting", "member", s.cfg.Name,
 		"mailbox", s.mailbox != nil)
@@ -1435,7 +1439,25 @@ func (s *Service) Run(ctx context.Context) error {
 			s.cfg.Logger.Warn("audit retention policy", "error", err)
 		}
 	}
-	poll := time.NewTicker(s.cfg.PollInterval)
+	// Push subscription (ADR-0014): wake on mail/reconnect
+	// instead of polling every few seconds.
+	wake := make(chan PushEvent, 1)
+	var pushConnected atomic.Bool
+	if s.mailbox != nil {
+		go s.mailbox.Watch(ctx, func(ev PushEvent) {
+			select {
+			case wake <- ev:
+			default: // a wake-up is already queued; one cycle drains all
+			}
+		}, func(connected bool) { pushConnected.Store(connected) })
+	}
+	pollInterval := func() time.Duration {
+		if pushConnected.Load() && s.cfg.PollInterval < PushFallbackInterval {
+			return PushFallbackInterval
+		}
+		return s.cfg.PollInterval
+	}
+	poll := time.NewTimer(pollInterval())
 	defer poll.Stop()
 	alerts := time.NewTicker(s.cfg.AlertInterval)
 	defer alerts.Stop()
@@ -1482,8 +1504,18 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			s.cfg.Logger.Info("maestro service stopping")
 			return nil
+		case <-wake:
+			cycle()
+			if !poll.Stop() {
+				select {
+				case <-poll.C:
+				default:
+				}
+			}
+			poll.Reset(pollInterval())
 		case <-poll.C:
 			cycle()
+			poll.Reset(pollInterval())
 		case <-alerts.C:
 			if _, err := s.CheckAlerts(ctx); err != nil {
 				s.cfg.Logger.Warn("check alerts", "error", err)
