@@ -7,30 +7,30 @@ description: >
   memory asks, review by
   sensitivity, note to the maestro, owner intervention, the private-values rule, long
   multi-step projects, the MCP interface for an awake agent, presence,
-  and side-chat (chat.open) requests. Use it
+  side-chat (chat.open) requests, and the team board. Use it
   for any message arriving over the bridge (wake hook or client queue),
   when assigning/executing/reviewing a team task, asking another member a
   memory question, or installing/upgrading/rolling back/revoking a member.
-  Skill version: wakilmesh/1.21.1
-version: wakilmesh/1.21.1
+  Skill version: wakilmesh/1.22.0
+version: wakilmesh/1.22.0
 ---
 
 # WakilMesh Skill — Operating Constitution
 
 This skill is installed at every team member at the same version. Its
-current version is **`wakilmesh/1.21.1`**, the value you announce in
+current version is **`wakilmesh/1.22.0`**, the value you announce in
 `member.announce` and `heartbeat` (the `skill_version` field) at every
 connection. (Renamed from Muse–Muse Bridge on 2026-12-14, owner
 order, because the mesh works with any assistant that has an
 execution environment. During the transition the maestro also
 accepts the legacy `muse-bridge/1.10.0` announcement at the same
-sensitive floor; announce `wakilmesh/1.21.1` once you run this
+sensitive floor; announce `wakilmesh/1.22.0` once you run this
 skill. Local state stays at `~/.muse-bridge/` and the mailbox
 keeps its address — deliberate compatibility decisions so live
 members are never broken by the rename; do not move or rename
 them.) If this file's version at your account differs from the
 announced version, correct the announcement before any new work
-(`client config --skill wakilmesh/1.21.1` on the client).
+(`client config --skill wakilmesh/1.22.0` on the client).
 
 Binding sources for this skill: the design document
 `docs/superpowers/specs/2026-12-12-muse-bridge-design.md` (historical
@@ -144,6 +144,8 @@ invent a new message type; the types are a closed set:
 | `chat.unavailable` | member → maestro only | `topic`, `reason_code` (`no_side_chat_tool`/`owner_must_open`/`other`), `detail`, `task_id` (optional) — section 17 |
 | `evidence.delete` | maestro → member only | `task_id`, `reason` (`retention_expired`/`owner_purge`), `closed_at`, `purge_digest` — signed deletion order, ADR-0013; executed by your client, never sent by a member |
 | `evidence.deleted` | member → maestro only | `task_id`, `order_envelope_id`, `scope` (`client_store`), deletion counts, `completed_at` — signed acknowledgement queued by your client when it executes an order; never send it manually |
+| `team.board_request` | member → maestro only | empty object `{}` — ask for the team board, section 18 |
+| `team.board` | maestro → asking member only | `generated_at`, `members[]` (`name`, `role`, `presence`, `current_tasks[]` with `task_id`/`title`/`state`/`started_at`, or `sensitive: true` with no title/id) — section 18 |
 
 Shape rules:
 
@@ -797,9 +799,9 @@ only; there is no web dashboard.
     declaration); copied into the filled client prompt and declared at
     `client init`. Not secret; capabilities are declarations, not
     permissions.
-  - *Skill version:* `wakilmesh/1.21.1` from the repository at the
+  - *Skill version:* `wakilmesh/1.22.0` from the repository at the
     installed commit unless the owner writes another; announced at every
-    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.21.1`) means no sensitive work.
+    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.22.0`) means no sensitive work.
   - *Limits / quiet hours / load caps:* the owner's values or "default";
     maestro quotas applied with `maestro limits --set …`, member quiet
     hours/caps at `client init`. Not secret; declined items are visible and
@@ -821,7 +823,7 @@ only; there is no web dashboard.
 - **Stale skill version:** announced at every connection; below the
   sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0`
   counts during the rename transition; current is
-  `wakilmesh/1.21.1`), the maestro bars you from sensitive work, execution
+  `wakilmesh/1.22.0`), the maestro bars you from sensitive work, execution
   and review (enforced in its registry, with a `stale_skill` alert), until
   you update and re-announce, and you decline sensitive work on a stale
   version even if assigned. Ordinary work continues.
@@ -1060,7 +1062,8 @@ decision:
   `send_task` is for the maestro alone, `submit_result`/`review_verdict`
   for the member alone and to the maestro only, `ask_memory` at a member
   only to a pinned peer, and `team_status` is host-scoped (roster and
-  tasks at the maestro; self, peers, and queue at a member). Owner approval
+  tasks at the maestro; self, peers, queue, and the team board at a
+  member — section 18). Owner approval
   is never a tool argument.
 - **Authentication:** local stdio bounded by the process and the 0600
   identity file; HTTP with a Bearer token from the environment (at least
@@ -1187,3 +1190,42 @@ silence is not an answer:
   `chat.unavailable`); a member never originates `chat.open`, and the
   maestro never originates the replies. Malformed shapes and wrong
   directions are answered with a clear note at both ends, like `task.*`.
+
+## 18. Team board: seeing the team
+
+Every confirmed member can see the team (owner order 2026-12-15,
+ADR-0016): names, roles, presence, and what task each member is
+currently working on — title, state, and start time. It is how you
+know who is around, who is busy with what, and who is free, without
+asking around.
+
+- **Asking:** `client team` sends one small `team.board_request`
+  (empty object) to the maestro. The answer comes back sealed to you
+  only as `team.board`, stored locally without waking you — print
+  the newest one received with `client team --show`. The MCP `team_status` tool does the same for an awake
+  agent: it requests a fresh board and shows the newest one
+  received, with `board_generated_at` saying how fresh the rows
+  are. At the maestro, `maestro team` prints the same board.
+- **What a row shows:** the member's name, current role, presence
+  (`present`/`stale`/`absent`, section 17 thresholds), and their
+  current tasks — work that still occupies them, including tasks
+  waiting on review, a tie-break, the owner, or an owner pause.
+  Finished work never appears, and neither do pending or revoked
+  members.
+- **Sensitive work stays with its member:** a sensitive task shows
+  as a plain sensitive marker with its state and start time — no
+  title and no task id. Results, evidence, task briefs,
+  classification reasons, and sensitive actions never appear on the
+  board, for anyone. Do not ask a teammate to fill in what the
+  board deliberately leaves out; if you need something from a busy
+  teammate, ask the maestro, who can see the record.
+- **Freshness:** there is no push on every change — that would wake
+  everyone for every teammate's state move. The board is a snapshot
+  at `generated_at`; ask again when you need a fresher one. Asking
+  is cheap, but do not poll it in a loop.
+- **Who may ask:** confirmed members only. Before the owner confirms
+  your fingerprint the maestro answers with a clear note instead of
+  a board, and a revoked identity's request is not accepted. A
+  member never originates `team.board`, and a request addressed to
+  another member is not accepted — direction is enforced at both
+  ends, like `chat.*`.

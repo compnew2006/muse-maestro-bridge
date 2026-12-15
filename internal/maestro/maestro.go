@@ -33,6 +33,7 @@ import (
 	"wakilmesh/internal/protocol"
 	"wakilmesh/internal/store"
 	"wakilmesh/internal/task"
+	"wakilmesh/internal/teamboard"
 )
 
 // AlertSink receives newly raised alerts for immediate surfacing in
@@ -341,6 +342,22 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			return SubmitResult{}, fmt.Errorf("%w: evidence.deleted from %q to %q; deletion acknowledgements go to the maestro only",
 				evidence.ErrInvalidPayload, env.From, env.To)
 		}
+		// Team board direction (ADR-0016): a member asks the
+		// maestro, and the maestro answers the asking member
+		// only. A board from a member, or a request to another
+		// member, would put a roster snapshot off-record.
+		if env.Type == protocol.MessageTeamBoardRequest &&
+			(env.To != s.cfg.Name || env.From == s.cfg.Name) {
+			_ = s.store.RejectUndecodable(env.From, "team_board_request_not_to_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: team.board_request from %q to %q; board requests go to the maestro only",
+				teamboard.ErrInvalidPayload, env.From, env.To)
+		}
+		if env.Type == protocol.MessageTeamBoard &&
+			(env.From != s.cfg.Name || env.To == s.cfg.Name) {
+			_ = s.store.RejectUndecodable(env.From, "team_board_not_maestro", now)
+			return SubmitResult{}, fmt.Errorf("%w: team.board from %q to %q; the board comes from the maestro only",
+				teamboard.ErrInvalidPayload, env.From, env.To)
+		}
 		// Relayed owner override is maestro-originated and
 		// recorded before sending (RelayOwnerOverride): an
 		// override from a member, or one the record does not
@@ -419,10 +436,18 @@ func (s *Service) Submit(ctx context.Context, env protocol.Envelope) (SubmitResu
 			if env.Type == protocol.MessageFileRequest {
 				s.handleFileRequest(ctx, env)
 			}
+			if env.Type == protocol.MessageTeamBoardRequest {
+				s.handleTeamBoardRequest(ctx, env)
+			}
 		} else if env.Type == protocol.MessageFileManifest {
 			s.renotifyAllocation(ctx, env)
 		} else if env.Type == protocol.MessageFileRequest {
 			s.handleFileRequest(ctx, env)
+		} else if env.Type == protocol.MessageTeamBoardRequest {
+			// A duplicate request re-offers the original board
+			// answer (idempotency-keyed, no second copy): the
+			// member may have missed the first one.
+			s.handleTeamBoardRequest(ctx, env)
 		} else if env.Type == protocol.MessageTaskAccept {
 			// A redelivered accept re-offers the confirmation
 			// (idempotency-keyed, so no second copy queues): the
@@ -750,6 +775,16 @@ func (s *Service) inspectLocalPayload(env protocol.Envelope, now time.Time) (sto
 				evidence.ErrInvalidPayload, env.TaskID, ack.TaskID)
 		}
 		opts.EvidenceDeleted = &ack
+	case protocol.MessageTeamBoardRequest:
+		payload, err := env.OpenPayload(s.identity)
+		if err != nil {
+			_ = s.store.RejectUndecodable(env.From, "team_board_request_undecryptable", now)
+			return opts, fmt.Errorf("%w: team.board_request payload from %q does not open", teamboard.ErrInvalidPayload, env.From)
+		}
+		if err := teamboard.ValidatePayload(env.Type, payload); err != nil {
+			_ = s.store.RejectUndecodable(env.From, "invalid_team_board_request_payload", now)
+			return opts, err
+		}
 	case protocol.MessageEscalate:
 		// Owner-gate maestro notes carry strict shapes and apply
 		// in the accept transaction; other note to the maestro notices
@@ -838,6 +873,10 @@ func (s *Service) SendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 		return protocol.Envelope{}, false, fmt.Errorf(
 			"maestro: %s goes through chat-open (maestro request) or comes from the member, not generic send", typ)
 	}
+	if teamboard.IsTeamBoardType(typ) {
+		return protocol.Envelope{}, false, fmt.Errorf(
+			"maestro: %s is the answer to a member's team.board_request, not generic send", typ)
+	}
 	if evidence.IsEvidenceType(typ) {
 		return protocol.Envelope{}, false, fmt.Errorf(
 			"maestro: %s goes through the recorded evidence lifecycle (retention/owner purge creates the order; the member acknowledges), not generic send", typ)
@@ -872,6 +911,13 @@ func (s *Service) sendAsMaestro(ctx context.Context, to string, typ protocol.Mes
 	}
 	if err := evidence.ValidatePayload(typ, payload); err != nil {
 		return protocol.Envelope{}, false, err
+	}
+	if err := teamboard.ValidatePayload(typ, payload); err != nil {
+		return protocol.Envelope{}, false, err
+	}
+	if typ == protocol.MessageTeamBoardRequest {
+		return protocol.Envelope{}, false, fmt.Errorf(
+			"maestro: team.board_request is a member request, never maestro-originated")
 	}
 	if typ == protocol.MessageEvidenceDeleted {
 		return protocol.Envelope{}, false, fmt.Errorf(

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"wakilmesh/internal/client"
 	"wakilmesh/internal/memory"
@@ -108,7 +109,7 @@ func (b *MemberBridge) ReviewVerdict(ctx context.Context, in ReviewVerdictInput)
 		in.TaskID, "pairwise", payload, in.IdempotencyKey)
 }
 
-func (b *MemberBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatusOutput, error) {
+func (b *MemberBridge) TeamStatus(ctx context.Context, _ TeamStatusInput) (TeamStatusOutput, error) {
 	status, err := b.client.Status()
 	if err != nil {
 		return TeamStatusOutput{}, err
@@ -126,7 +127,41 @@ func (b *MemberBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatusO
 			"outbound_pending": status.OutboundPending,
 			"outbound_failed":  status.OutboundFailed,
 		},
-		Note: "Member scope: self, pinned peers, and own queue only; the roster and task record live at the maestro. " + noWake,
+	}
+	// Team board (ADR-0016): ask the maestro for a fresh board
+	// and show the newest one already received. MCP never waits
+	// for a reply, so the rows can lag one poll behind the
+	// request; board_generated_at says how fresh they are.
+	if _, err := b.client.RequestTeamBoard(ctx, ""); err == nil {
+		out.BoardRequested = true
+	}
+	board, _, found, err := b.client.LatestTeamBoard()
+	if err != nil {
+		return TeamStatusOutput{}, err
+	}
+	if found {
+		out.BoardGeneratedAt = board.GeneratedAt.UTC().Format(time.RFC3339)
+		for _, member := range board.Members {
+			line := MemberStatus{
+				Name: member.Name, Role: string(member.Role),
+				// The board lists confirmed, non-revoked members
+				// only, so a board row is a confirmed teammate.
+				Confirmed: true, Presence: member.Presence,
+			}
+			for _, current := range member.CurrentTasks {
+				taskLine := CurrentTaskStatus{
+					TaskID: current.TaskID, Title: current.Title,
+					State: current.State, Sensitive: current.Sensitive,
+				}
+				if current.StartedAt != nil {
+					taskLine.StartedAt = current.StartedAt.UTC().Format(time.RFC3339)
+				}
+				line.CurrentTasks = append(line.CurrentTasks, taskLine)
+			}
+			out.Members = append(out.Members, line)
+		}
+		out.Note = "Member scope: self, own queue, and the team board (names, roles, presence, current tasks; sensitive tasks show no title or id, and results/evidence never appear). A fresh board was requested; rows are the newest received. " + noWake
+		return out, nil
 	}
 	for _, peer := range peers {
 		out.Members = append(out.Members, MemberStatus{
@@ -136,6 +171,7 @@ func (b *MemberBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatusO
 			Confirmed: false, Revoked: peer.Revoked,
 		})
 	}
+	out.Note = "Member scope: self, pinned peers, and own queue; no team board received yet — one was requested, so look again after the next poll. " + noWake
 	return out, nil
 }
 

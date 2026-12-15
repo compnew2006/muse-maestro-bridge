@@ -51,6 +51,8 @@ const usage = `usage: maestro <command> [flags]
                 with ages, present|stale|absent, running tasks
   chat-open     ask a member to open a new side chat on a topic
                 (--member --topic --purpose [--task])
+  team          team board members see: names, roles, presence,
+                current tasks (sensitive tasks show no title or id)
   confirm       confirm a member fingerprint (owner channel)
   instant-expect record the fingerprint from the member's own reply on
                 its live instant invite; matching join auto-confirms
@@ -148,7 +150,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"limits": c.cmdLimits, "update-keygen": c.cmdUpdateKeygen,
 		"update-public": c.cmdUpdatePublic, "update-sign": c.cmdUpdateSign,
 		"update-verify": c.cmdUpdateVerify, "members": c.cmdMembers,
-		"presence": c.cmdPresence, "chat-open": c.cmdChatOpen,
+		"presence": c.cmdPresence, "chat-open": c.cmdChatOpen, "team": c.cmdTeam,
 		"confirm": c.cmdConfirm, "instant-expect": c.cmdInstantExpect, "role": c.cmdRole, "revoke": c.cmdRevoke,
 		"rename": c.cmdRename, "rename-release": c.cmdRenameRelease,
 		"send": c.cmdSend, "queue": c.cmdQueue, "alerts": c.cmdAlerts,

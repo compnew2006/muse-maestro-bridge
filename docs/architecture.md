@@ -136,12 +136,12 @@
   invite, end-to-end owner intervention).
 
 The unified team skill, `skill/wakilmesh/SKILL.md`
-(`wakilmesh/1.21.1`), is the full operating constitution every member
+(`wakilmesh/1.22.0`), is the full operating constitution every member
 installs: roles, message shapes, task lifecycle and contracts, review,
 sensitivity,
 memory, owner intervention, private-values rule, note to the maestro, install/upgrade/
-rollback/revoke, files, projects, MCP limits, presence, and side
-chats (`chat.open`).
+rollback/revoke, files, projects, MCP limits, presence, side
+chats (`chat.open`), and the team board.
 
 ## Presence and side chats (owner addition, 2026-12-13)
 
@@ -206,6 +206,29 @@ member must say so (`chat.unavailable`), work in the current wake turn
 as the practical fallback, and ask the owner to open the chat. Whether
 a given member account can open side chats is therefore proven only by
 its `chat.opened` reply, never assumed.
+
+## Team board (owner order, 2026-12-15, ADR-0016)
+
+Every confirmed member can see the team: names, roles, presence, and
+what task each member is currently working on (title, state, start
+time). A member asks with `client team` (one small sealed
+`team.board_request`, empty payload) and the maestro answers that
+member only, sealed, with `team.board`; the board is stored
+locally at the member without waking its agent, `client team --show` prints the
+newest received, the MCP `team_status` tool requests a fresh board
+and shows the newest rows, and `maestro team` prints the same board
+from the store. "Current" includes tasks waiting on review, a
+tie-break, the owner, or an owner pause; finished work, pending
+members, and revoked members never appear. A sensitive task shows
+as a plain sensitive marker with state and start time — no title and
+no task id — and results, evidence, briefs, classification reasons,
+sensitive actions, fingerprints, and keys have no field to travel
+in (strict shapes, unknown fields rejected at both ends). Only
+confirmed, non-revoked members receive a board; anyone else gets a
+clear refusal note or a gate rejection, recorded. There is no push
+on every change: that would wake everyone for every teammate's
+state move, so the board is fresh at each request and stamped with
+`generated_at`. Skill `wakilmesh/1.22.0`, section 18.
 
 ## Status: what is proven live, honestly
 

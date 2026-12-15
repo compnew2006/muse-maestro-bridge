@@ -2,6 +2,28 @@
 
 ## Current status (English summary, 2026-12-15)
 
+- **Team board (2026-12-15, owner order 12:24 Cairo):** every
+  confirmed member sees the team — names, roles, presence, and each
+  member's current task (title, state, start time) — over the
+  bridge. New closed-set types `team.board_request` (member →
+  maestro, empty payload) and `team.board` (maestro → asking member
+  only, sealed), strict shapes in `internal/teamboard`, direction
+  enforced at both ends, generic send carries neither. Sensitive
+  tasks show as a plain marker (state + start, no title, no task
+  id); results, evidence, briefs, classification reasons, sensitive
+  actions, fingerprints, and keys have no field to travel in.
+  Unconfirmed members get a clear refusal note (audited), revoked
+  requests are not accepted, pending/revoked members never appear
+  as rows. Duplicate request re-offers the original answer, no
+  second copy. Surfaces: `client team` / `client team --show`,
+  `maestro team`, MCP `team_status` at a member requests a fresh
+  board and shows the newest received (maestro scope carries the
+  same rows beside the full record). No push on change — that would
+  wake everyone for every state move; the board is fresh at each
+  request and stamped `generated_at` (ADR-0016). Skill
+  `wakilmesh/1.22.0` (section 18). Not yet live-tested with real
+  members; independent review pending on the PR.
+
 - **Team-language pass (2026-12-15, owner order 05:36 Cairo):**
   prompts, skill, current docs, code comments, and visible
   error text were reworded from alarm-style phrasing to calm
