@@ -42,7 +42,9 @@
   result, and repair findings; a seated reviewer that round's result,
   contract, and criteria sealed to them alone; other members none of
   it (MCP `team_status` is identity-scoped metadata with no evidence
-  content, and there is no MCP evidence tool). Artifact fetch
+  content, the team board (ADR-0016) shows names/roles/presence and
+  current-task title/state/start to confirmed members with sensitive
+  tasks reduced to a marker, and there is no MCP evidence tool). Artifact fetch
   (`file.request`) is access-checked to the submitter, creator, and
   task participants and **expires 30 days after task closure** by
   default (visible audited decline; owner/maestro distribution does

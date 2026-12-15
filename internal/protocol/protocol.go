@@ -110,6 +110,19 @@ const (
 	// skill >= 1.18.0 and records the rest as blocked, never sent.
 	MessageEvidenceDelete  MessageType = "evidence.delete"
 	MessageEvidenceDeleted MessageType = "evidence.deleted"
+	// Team board (owner order 2026-12-15): a confirmed member asks
+	// the maestro who is on the team, and the maestro answers that
+	// member only with names, roles, presence, and each member's
+	// current task title/state/start. Sensitive tasks appear as a
+	// plain sensitive marker with no title or task id, and results
+	// and evidence never appear. Shapes live in
+	// internal/teamboard; direction is enforced at both ends
+	// (request member -> maestro only, board maestro -> member
+	// only). A pre-1.22 client cannot parse these types, so the
+	// board is only ever an answer to a request from a client that
+	// already speaks them; there is no unsolicited board send.
+	MessageTeamBoardRequest MessageType = "team.board_request"
+	MessageTeamBoard        MessageType = "team.board"
 )
 
 var allMessageTypes = []MessageType{
@@ -120,6 +133,7 @@ var allMessageTypes = []MessageType{
 	MessageChatOpen, MessageChatOpened, MessageChatUnavailable,
 	MessageEffectPropose, MessageEffectDecision, MessageEffectConfirm,
 	MessageEvidenceDelete, MessageEvidenceDeleted,
+	MessageTeamBoardRequest, MessageTeamBoard,
 }
 
 // AllMessageTypes returns every valid message type.

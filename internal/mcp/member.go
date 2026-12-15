@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"wakilmesh/internal/client"
 	"wakilmesh/internal/memory"
@@ -108,7 +109,7 @@ func (b *MemberBridge) ReviewVerdict(ctx context.Context, in ReviewVerdictInput)
 		in.TaskID, "pairwise", payload, in.IdempotencyKey)
 }
 
-func (b *MemberBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatusOutput, error) {
+func (b *MemberBridge) TeamStatus(ctx context.Context, _ TeamStatusInput) (TeamStatusOutput, error) {
 	status, err := b.client.Status()
 	if err != nil {
 		return TeamStatusOutput{}, err
@@ -126,7 +127,58 @@ func (b *MemberBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatusO
 			"outbound_pending": status.OutboundPending,
 			"outbound_failed":  status.OutboundFailed,
 		},
-		Note: "Member scope: self, pinned peers, and own queue only; the roster and task record live at the maestro. " + noWake,
+	}
+	// Team board (ADR-0016): ask the maestro for a fresh board
+	// unless the newest one received is seconds old (coalesced,
+	// so repeated status looks do not queue a request each), and
+	// show the newest board received. MCP never waits for a
+	// reply, so the rows can lag one poll behind the request;
+	// board_generated_at says how fresh they are, and the note
+	// says exactly whether a request was queued, skipped as
+	// fresh enough, or failed.
+	requested, requestErr := b.client.RequestTeamBoardIfStale(ctx, 0)
+	out.BoardRequested = requested
+	board, _, found, err := b.client.LatestTeamBoard()
+	if err != nil {
+		return TeamStatusOutput{}, err
+	}
+	boardNote := func() string {
+		switch {
+		case requestErr != nil:
+			return fmt.Sprintf("A fresh board request failed (%v); rows are the newest received, if any.", requestErr)
+		case requested:
+			return "A fresh board was requested; rows are the newest received."
+		default:
+			return "The newest board is seconds old, so no fresh board was re-requested (coalesced)."
+		}
+	}
+	if found {
+		out.BoardGeneratedAt = board.GeneratedAt.UTC().Format(time.RFC3339)
+		out.OmittedMembers = board.OmittedMembers
+		onBoard := make(map[string]bool, len(board.Members))
+		for _, member := range board.Members {
+			onBoard[member.Name] = true
+			out.Members = append(out.Members, boardMemberStatus(member))
+		}
+		// Pinned peers the board does not list stay visible:
+		// the board is the confirmed roster, a pinned peer may
+		// be pending, revoked, or simply not confirmed yet, and
+		// dropping them once a board exists would hide exactly
+		// the peers the member pinned by hand.
+		for _, peer := range peers {
+			if onBoard[peer.Identity.Member] {
+				continue
+			}
+			out.Members = append(out.Members, MemberStatus{
+				// A pinned peer is not an owner-confirmation
+				// claim: confirmation lives on the maestro
+				// roster.
+				Name: peer.Identity.Member, Role: string(peer.Identity.Role),
+				Confirmed: false, Revoked: peer.Revoked,
+			})
+		}
+		out.Note = "Member scope: self, own queue, the team board (names, roles, presence, current tasks; sensitive tasks show no title or id, and results/evidence never appear), and any pinned peers the board does not list. " + boardNote() + " " + noWake
+		return out, nil
 	}
 	for _, peer := range peers {
 		out.Members = append(out.Members, MemberStatus{
@@ -136,6 +188,7 @@ func (b *MemberBridge) TeamStatus(context.Context, TeamStatusInput) (TeamStatusO
 			Confirmed: false, Revoked: peer.Revoked,
 		})
 	}
+	out.Note = "Member scope: self, pinned peers, and own queue; no team board received yet. " + boardNote() + " Look again after the next poll. " + noWake
 	return out, nil
 }
 
