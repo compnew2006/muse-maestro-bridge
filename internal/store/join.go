@@ -81,11 +81,12 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 		var claimRole protocol.Role
 		var expiresAt int64
 		var consumedAt sql.NullInt64
-		var revoked int
+		var revoked, instant int
+		var expectedFingerprint string
 		err = tx.QueryRow(
-			`SELECT member, role, expires_at, consumed_at, revoked
+			`SELECT member, role, expires_at, consumed_at, revoked, instant, expected_fingerprint
 			 FROM invites WHERE hash = ?`, hash).
-			Scan(&claimMember, &claimRole, &expiresAt, &consumedAt, &revoked)
+			Scan(&claimMember, &claimRole, &expiresAt, &consumedAt, &revoked, &instant, &expectedFingerprint)
 		if errors.Is(err, sql.ErrNoRows) {
 			return reject("invite_invalid", protocol.ErrInviteInvalid)
 		}
@@ -112,6 +113,22 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 		}
 		if err := protocol.ValidateJoinClaim(claim, announce); err != nil {
 			return reject("claim_mismatch", fmt.Errorf("%w: %v", ErrJoinRejected, err))
+		}
+		// Instant join (ADR-0015): auto-confirm in this same
+		// transaction only when the invite is instant, the role is
+		// worker/reviewer (maestro rejected above), and a recorded
+		// expected fingerprint — from the member's own reply in the
+		// owner's chat, recorded before joining — matches the
+		// announced fingerprint. A recorded mismatch does not accept the
+		// join visibly without consuming the invite. No recorded
+		// expectation means joined-pending, never auto-confirmed.
+		autoConfirm := false
+		if instant != 0 && expectedFingerprint != "" {
+			if NormalizeFingerprint(expectedFingerprint) != NormalizeFingerprint(fingerprint) {
+				return reject("fingerprint_mismatch",
+					fmt.Errorf("%w: announced fingerprint does not match the recorded expected fingerprint", ErrJoinRejected))
+			}
+			autoConfirm = true
 		}
 		// A reserved renamed-away name cannot be joined until the
 		// owner releases it (ADR-0011), even with an invite issued
@@ -154,18 +171,19 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 			// announce presence signal, not the heartbeat one.
 			if _, err := tx.Exec(
 				`UPDATE members SET skill_version = ?, capabilities = ?,
+					confirmed = CASE WHEN ? THEN 1 ELSE confirmed END,
 					last_seen_at = ?, last_announce_at = ?, updated_at = ? WHERE name = ?`,
-				join.SkillVersion, string(capsJSON), nanos(now), nanos(now), nanos(now),
+				join.SkillVersion, string(capsJSON), boolInt(autoConfirm), nanos(now), nanos(now), nanos(now),
 				join.Identity.Member); err != nil {
 				return err
 			}
 		} else {
 			if _, err := tx.Exec(
 				`INSERT INTO members (`+memberColumns+`)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, NULL)`,
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, NULL)`,
 				join.Identity.Member, join.Identity.Role, join.Identity.Role, join.Identity.Role,
 				join.Identity.SigningPublicKey, join.Identity.EncryptionPublicKey,
-				fingerprint, join.SkillVersion, string(capsJSON),
+				fingerprint, boolInt(autoConfirm), join.SkillVersion, string(capsJSON),
 				nanos(now), nanos(now), nanos(now), nanos(now)); err != nil {
 				return err
 			}
@@ -173,8 +191,16 @@ func (s *Store) JoinMember(join protocol.JoinPayload, now time.Time) (Member, er
 		if _, err := appendAuditTx(tx, "maestro", "member.joined", join.Identity.Member,
 			map[string]any{"role": string(join.Identity.Role),
 				"fingerprint": fingerprint, "skill_version": join.SkillVersion,
-				"rejoin": ok}, now); err != nil {
+				"rejoin": ok, "instant": instant != 0,
+				"auto_confirmed": autoConfirm}, now); err != nil {
 			return err
+		}
+		if autoConfirm {
+			if _, err := appendAuditTx(tx, "maestro", "fingerprint.auto_confirmed", join.Identity.Member,
+				map[string]any{"fingerprint": fingerprint,
+					"basis": "instant invite, recorded expected fingerprint matched announcement"}, now); err != nil {
+				return err
+			}
 		}
 		member, _, err = getMemberTx(tx, join.Identity.Member)
 		return err

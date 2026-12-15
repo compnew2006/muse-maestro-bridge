@@ -65,14 +65,16 @@ import (
 // already-terminal tasks, with the warning grace protecting them
 // from surprise deletion), the evidence lifecycle record
 // (warning/hold/purge stamps per task), and the member deletion
-// order/ack record.
+// order/ack record. v15 (instant join, ADR-0015) adds
+// invites.instant and invites.expected_fingerprint; older invites
+// default to non-instant with no expectation, never retro-confirmed.
 // Opening an older database migrates it in place: the DDL below is
 // idempotent, so the new tables and triggers appear and the
 // version stamp advances; no older data is touched, except that a
 // pre-Task-9 sensitive task still in flight is parked at the owner
 // gate on migration — sensitive work never rides an upgrade past
 // the approval it never had.
-const schemaVersion = 14
+const schemaVersion = 15
 
 // Store is the maestro's SQLite state. All operations are serialized
 // through one connection and one mutex: the audit hash chain and
@@ -162,7 +164,9 @@ func (s *Store) migrate() error {
 			role TEXT NOT NULL,
 			expires_at INTEGER NOT NULL,
 			consumed_at INTEGER,
-			revoked INTEGER NOT NULL DEFAULT 0)`,
+			revoked INTEGER NOT NULL DEFAULT 0,
+			instant INTEGER NOT NULL DEFAULT 0,
+			expected_fingerprint TEXT NOT NULL DEFAULT '')`,
 		// Member rename aliases (ADR-0011, schema v12): one row per
 		// renamed-away name. state=reserved routes in-flight mail
 		// and blocks invite/join/rename onto the old name;
@@ -790,6 +794,14 @@ func (s *Store) migrate() error {
 		{"closed_at", `ALTER TABLE tasks ADD COLUMN closed_at INTEGER`},
 	} {
 		if err := s.addColumnIfMissing("tasks", col.name, col.ddl); err != nil {
+			return err
+		}
+	}
+	for _, col := range []struct{ name, ddl string }{
+		{"instant", `ALTER TABLE invites ADD COLUMN instant INTEGER NOT NULL DEFAULT 0`},
+		{"expected_fingerprint", `ALTER TABLE invites ADD COLUMN expected_fingerprint TEXT NOT NULL DEFAULT ''`},
+	} {
+		if err := s.addColumnIfMissing("invites", col.name, col.ddl); err != nil {
 			return err
 		}
 	}

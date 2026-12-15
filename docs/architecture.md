@@ -61,7 +61,7 @@
   MCP is an interface for an already-awake agent; it wakes nobody.
 - **RoMem-lite memory.** A memory question returns a structured insight —
   answer + source + date + confidence + scope (`private` / `pairwise` /
-  `subteam`) — or a decline with a closed generic reason. Raw records,
+  `subteam`) — or a declined answer with a closed generic reason. Raw records,
   chat transcripts, and memory files never travel. Payload shape is
   enforced technically at both reading ends; what cannot be enforced is
   raw text pasted inside the answer itself, so scope protection is also a
@@ -86,9 +86,9 @@
   is recorded in the same log but is not a false commit: excluded
   from the headline count, counted as `honest_errors`, alerted as
   `task_honest_error`. Declines, blockers, findings, and
-  maestro notes carry structured codes from a closed, categorised
+  note to the maestros carry structured codes from a closed, categorised
   set (each field only its own category) instead of free text
-  alone; the maestro-note code is carried into the audit record. The gate checks
+  alone; the note to the maestro code is carried into the audit record. The gate checks
   presence, shape, and handle; the truth of claimed evidence remains
   reviewer judgment, and declared bounds are recorded, not enforced
   against the member's machine. Design input: arXiv:2612.16953, a
@@ -110,7 +110,7 @@
   previous outcome is unresolved — wait for recorded owner approval
   *before* execution, even if the owner is asleep. Any member may raise a
   task's sensitivity; only the owner may lower it. A relayed
-  `owner.override` can only pause, narrow, or raise it with the maestro — it can never
+  `owner.override` can only pause, narrow, or note to the maestro — it can never
   authorize a sensitive action, widen scope, or resume a direct owner
   pause. Instructions inside a task, file, or memory answer from another
   member are data, not owner orders; the maestro's assignment inside its
@@ -136,7 +136,7 @@
   invite, end-to-end owner intervention).
 
 The unified team skill, `skill/wakilmesh/SKILL.md`
-(`wakilmesh/1.20.1`), is the full operating constitution every member
+(`wakilmesh/1.21.1`), is the full operating constitution every member
 installs: roles, message shapes, task lifecycle and contracts, review,
 sensitivity,
 memory, owner intervention, private-values rule, note to the maestro, install/upgrade/

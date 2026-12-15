@@ -319,7 +319,7 @@ func ImportIdentity(wire []byte) (*Identity, error) {
 	if !bytes.Equal(ed25519.NewKeyFromSeed(w.SigningKey[:ed25519.SeedSize]), w.SigningKey) {
 		return nil, errors.New("protocol: private identity signing key halves do not match")
 	}
-	// A changed after signing member or fingerprint no longer matches the keys.
+	// A tampered member or fingerprint no longer matches the keys.
 	if id.Fingerprint() != w.Fingerprint {
 		return nil, errors.New("protocol: private identity fingerprint does not match its keys")
 	}
@@ -329,7 +329,7 @@ func ImportIdentity(wire []byte) (*Identity, error) {
 	if len(w.Signature) != ed25519.SignatureSize ||
 		!ed25519.Verify(ed25519.PublicKey(pub.SigningPublicKey),
 			w.canonical(pub.SigningPublicKey, pub.EncryptionPublicKey), w.Signature) {
-		return nil, errors.New("protocol: private identity signature does not verify: member, role, or keys were changed after signing with")
+		return nil, errors.New("protocol: private identity signature does not verify: member, role, or keys were tampered with")
 	}
 	return id, nil
 }

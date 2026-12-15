@@ -9,8 +9,19 @@
   owner confirmation, stopping the link). Behaviour, protocol
   identifiers, and tests are unchanged in meaning; real limits
   stay stated and no official platform support is claimed.
-  Skill version `wakilmesh/1.20.1` (wording only).
+  Skill version `wakilmesh/1.21.1` (wording only, on top of
+  instant join 1.21.0).
 
+- **Instant join (2026-12-15, owner order 05:33 Cairo):** one
+  install prompt under the owner's direct order, invite inside it;
+  the member replies with its fingerprint in its own chat before
+  joining, the maestro records it on the live instant invite
+  (`maestro instant-expect`) without asking again, and a matching
+  join announcement auto-confirms in the join transaction, then the
+  first task follows. Mismatch refuses visibly, invite unconsumed;
+  no recorded expectation stays joined-pending; instant never
+  grants maestro/a sensitive role. ADR-0015, schema v15, skill
+  `wakilmesh/1.21.0`. No invite sent to the evaluating account.
 - **Evaluating Instinct account refusal — account limit, not a
   code defect (2026-12-15):** the Saudi-number Instinct account
   declined to join, including a bounded non-sensitive trial

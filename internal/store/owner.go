@@ -1410,12 +1410,24 @@ type inviteKey struct {
 	Member     string `json:"member"`
 	Role       string `json:"role"`
 	TTLSeconds int64  `json:"ttl_seconds"`
+	Instant    bool   `json:"instant,omitempty"`
+}
+
+// InviteOptions carries the instant-join binding recorded on an
+// invite at issue time (ADR-0015). Instant never widens the role:
+// worker/reviewer only, one-time, short-lived, bound to one name.
+type InviteOptions struct {
+	Instant bool
 }
 
 // RequestInvite records a pending owner approval for inviting a
 // new member (secrets/permissions). No invite secret exists until
 // the owner approves and IssueApprovedInvite spends the approval.
 func (s *Store) RequestInvite(member string, role protocol.Role, ttl time.Duration, actor, reason string, now time.Time) (ApprovalRequest, error) {
+	return s.RequestInviteWithOptions(member, role, ttl, InviteOptions{}, actor, reason, now)
+}
+
+func (s *Store) RequestInviteWithOptions(member string, role protocol.Role, ttl time.Duration, opts InviteOptions, actor, reason string, now time.Time) (ApprovalRequest, error) {
 	if err := requireNow(now); err != nil {
 		return ApprovalRequest{}, err
 	}
@@ -1437,11 +1449,11 @@ func (s *Store) RequestInvite(member string, role protocol.Role, ttl time.Durati
 			return &rejection{err}
 		}
 		key, _ := json.Marshal(inviteKey{Member: member, Role: string(role),
-			TTLSeconds: int64(ttl / time.Second)})
+			TTLSeconds: int64(ttl / time.Second), Instant: opts.Instant})
 		var err error
 		req, err = createApprovalTx(tx, ApprovalKindInviteIssue, member, "",
 			string(key), []task.SensitiveAction{task.SensitiveSecretsPermissions},
-			fmt.Sprintf("invite new member %s as %s (ttl %s): %s", member, role, ttl, reason),
+			fmt.Sprintf("invite new member %s as %s (ttl %s, instant=%v): %s", member, role, ttl, opts.Instant, reason),
 			actor, now)
 		return err
 	})
@@ -1479,7 +1491,7 @@ func (s *Store) IssueApprovedInvite(approvalID, actor string, now time.Time) (pr
 			return err
 		}
 		secret, err = issueInviteTx(tx, key.Member, protocol.Role(key.Role),
-			time.Duration(key.TTLSeconds)*time.Second, actor, now)
+			time.Duration(key.TTLSeconds)*time.Second, key.Instant, actor, now)
 		return err
 	})
 	return secret, err

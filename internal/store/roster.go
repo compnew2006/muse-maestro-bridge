@@ -225,6 +225,12 @@ func (s *Store) RegisterMember(pub protocol.PublicIdentity, skillVersion string,
 	return member, err
 }
 
+// NormalizeFingerprint canonicalizes a fingerprint for comparison:
+// upper-case, separators removed. Empty stays empty.
+func NormalizeFingerprint(fp string) string {
+	return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(strings.TrimSpace(fp)))
+}
+
 // ConfirmFingerprint records the owner's fingerprint confirmation.
 // The caller must supply the fingerprint the owner read from the
 // member's own chat or recorded in advance — never the value from
@@ -242,10 +248,7 @@ func (s *Store) ConfirmFingerprint(member, fingerprint, actor string, now time.T
 		if existing.Revoked {
 			return fmt.Errorf("%w: %s", protocol.ErrRevokedMember, member)
 		}
-		normalize := func(fp string) string {
-			return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(fp))
-		}
-		if normalize(fingerprint) != normalize(existing.Fingerprint) {
+		if NormalizeFingerprint(fingerprint) != NormalizeFingerprint(existing.Fingerprint) {
 			if _, err := appendAuditTx(tx, actor, "fingerprint.rejected", member, nil, now); err != nil {
 				return err
 			}

@@ -52,6 +52,8 @@ const usage = `usage: maestro <command> [flags]
   chat-open     ask a member to open a new side chat on a topic
                 (--member --topic --purpose [--task])
   confirm       confirm a member fingerprint (owner channel)
+  instant-expect record the fingerprint from the member's own reply on
+                its live instant invite; matching join auto-confirms
   role          request owner approval for a role change; with --approval, execute
   rename        request owner approval to rename a member; with --approval, execute
                 (--member --to --reason; old name stays reserved, keys/history kept)
@@ -147,7 +149,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		"update-public": c.cmdUpdatePublic, "update-sign": c.cmdUpdateSign,
 		"update-verify": c.cmdUpdateVerify, "members": c.cmdMembers,
 		"presence": c.cmdPresence, "chat-open": c.cmdChatOpen,
-		"confirm": c.cmdConfirm, "role": c.cmdRole, "revoke": c.cmdRevoke,
+		"confirm": c.cmdConfirm, "instant-expect": c.cmdInstantExpect, "role": c.cmdRole, "revoke": c.cmdRevoke,
 		"rename": c.cmdRename, "rename-release": c.cmdRenameRelease,
 		"send": c.cmdSend, "queue": c.cmdQueue, "alerts": c.cmdAlerts,
 		"hook": c.cmdHook, "inbox": c.cmdInbox, "inbox-ack": c.cmdInboxAck,
@@ -342,6 +344,7 @@ func (c *cliEnv) cmdInvite(args []string) error {
 	role := fs.String("role", "worker", "role the invite grants")
 	ttl := fs.Duration("ttl", 4*time.Hour, "invite lifetime (max 24h)")
 	reason := fs.String("reason", "", "why invite (required for a request, recorded)")
+	instant := fs.Bool("instant", false, "instant join: auto-confirm on fingerprint match (ADR-0015)")
 	approval := fs.String("approval", "", "approved approval id to execute (see owner-approvals)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -356,7 +359,9 @@ func (c *cliEnv) cmdInvite(args []string) error {
 		if *member == "" {
 			return fmt.Errorf("--member is required")
 		}
-		req, err := st.RequestInvite(*member, protocol.Role(*role), *ttl, "maestro", *reason, now)
+		req, err := st.RequestInviteWithOptions(*member, protocol.Role(*role), *ttl,
+			store.InviteOptions{Instant: *instant},
+			"maestro", *reason, now)
 		if err != nil {
 			return err
 		}
@@ -431,6 +436,33 @@ func (c *cliEnv) cmdConfirm(args []string) error {
 		return err
 	}
 	fmt.Fprintf(c.stdout, "%s fingerprint confirmed\n", *member)
+	return nil
+}
+
+// cmdInstantExpect records the fingerprint from the member's own
+// reply in the owner's chat on its live instant invite. The join
+// announcement matching it auto-confirms in the join transaction;
+// a mismatch does not accept the join visibly (ADR-0015).
+func (c *cliEnv) cmdInstantExpect(args []string) error {
+	fs := c.flags("instant-expect")
+	dbPath := c.dbFlag(fs)
+	member := fs.String("member", "", "member name")
+	fingerprint := fs.String("fingerprint", "", "fingerprint from the member's own reply")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *member == "" || *fingerprint == "" {
+		return fmt.Errorf("--member and --fingerprint are required")
+	}
+	st, err := c.openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.ExpectInstantFingerprint(*member, *fingerprint, "maestro", time.Now().UTC()); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "%s expected fingerprint recorded; matching join auto-confirms\n", *member)
 	return nil
 }
 

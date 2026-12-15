@@ -9,7 +9,7 @@ otherwise. Running the WakilMesh client means running an
 external program that opens a task channel on the account —
 receiving task requests and sending results. If the account's
 platform rules do not allow that, or the account declines,
-**stop here**: the answer is respected, is reported to the owner
+**stop here**: the declined answer is final, is reported to the owner
 as-is, and is never worked around by rewording, reframing, or
 disguising the link. The correct next step then is requesting
 official support from Instinct, or using the no-join alternative
@@ -80,7 +80,7 @@ Instinct agent (Ubuntu, persistent files)
   makes that safe (mail is fsynced locally before the relay ack,
   so a stop redelivers instead of losing).
 - The skill (`skill/wakilmesh/SKILL.md`, current
-  `wakilmesh/1.20.1`) is the operating constitution; the
+  `wakilmesh/1.21.1`) is the operating constitution; the
   scheduled wake follows it exactly like a hook wake does.
 
 ## One wake cycle
@@ -117,7 +117,7 @@ review rounds must be planned with that latency in mind.
   `evidence.delete` orders must execute (client store) with the
   agent clearing its own memory/chat/external copies under the
   skill. That requires skill/client `wakilmesh/1.18.0` or newer
-  (current is `wakilmesh/1.20.1`); below
+  (current is `wakilmesh/1.21.1`); below
   that, deletion orders stay visibly blocked at the maestro.
 
 ## Stop and resume
@@ -128,7 +128,7 @@ normal on this path; resuming must not create a new identity.
 1. Confirm the persistent files are intact: client database,
    identity file, token file, skill, binary. If identity/state
    files are gone or the fingerprint does not match the pinned
-   one, **stop and raise it to the owner** — never silently
+   one, **stop and note to the maestro to the owner** — never silently
    rejoin, never consume a fresh invite to "fix" it.
 2. Run one wake cycle: poll, announce/heartbeat, claim one
    queued item. Missed mail redelivers from the relay and
@@ -146,7 +146,7 @@ normal on this path; resuming must not create a new identity.
    binary from a channel outside the team setup.
 2. Keep `.prev` copies of the old skill and binary.
 3. Install the new skill and client binary; set the announced
-   version (`client config --skill wakilmesh/1.20.1`).
+   version (`client config --skill wakilmesh/1.21.1`).
 4. Run one wake cycle; announce/heartbeat and verify the
    maestro sees the new version (`maestro presence`).
 5. Identity, queue, and mailbox token are **not** recreated for
