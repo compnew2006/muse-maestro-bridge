@@ -20,9 +20,16 @@
 // Rate limits mirror the Worker (ADR-0006 §4) and are enforced
 // from database state so they survive restarts: 10 failed joins
 // per claimed member in 10 minutes (the valid invite is not
-// consumed while limited), 30 failed authentications per client
-// IP (stored only as a hash) in 10 minutes, 300 sends per sender
-// per minute. Retention mirrors ADR-0013: acked bodies deleted
+// consumed while limited), 30 failed joins per client IP in
+// 10 minutes (rotating claimed names does not dodge the join
+// limit), 30 failed authentications per client IP (stored only
+// as a hash) in 10 minutes, 300 sends per sender per minute.
+// Check-and-record is atomic under concurrency (rateMu), so a
+// parallel burst cannot slip past a limit between the count and
+// the insert. Live push connections are capped per member and in
+// total, and revalidated against the database on every ping: a
+// revoke, rename, or token rotation closes the socket within one
+// ping interval. Retention mirrors ADR-0013: acked bodies deleted
 // after ACKED_MESSAGE_RETENTION_DAYS (default 7, clamped 1..90),
 // auth log and dead invites after 90 days, unacked mail never
 // age-deleted.
@@ -55,13 +62,22 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Limits mirror mailbox/worker.js LIMITS exactly.
+// Limits mirror mailbox/worker.js LIMITS, plus the relay-only
+// per-IP join-failure budget and push connection caps.
 const (
 	JoinFailuresPerMember   = 10
+	JoinFailuresPerIP       = 30
 	JoinWindowMinutes       = 10
 	AuthFailuresPerIP       = 30
 	AuthWindowMinutes       = 10
 	SendsPerSenderPerMinute = 300
+
+	// Push connection caps: one live client per member is the
+	// norm, a reconnect may briefly overlap, and the maestro is a
+	// member too. The caps bound file descriptors a single
+	// (possibly compromised) token — or the whole team — can pin.
+	DefaultMaxWSPerMember = 4
+	DefaultMaxWSTotal     = 128
 
 	// MaxBody mirrors the Worker body cap (and mailbox.MaxBody).
 	MaxBody = 65536
@@ -134,8 +150,10 @@ CREATE INDEX IF NOT EXISTS idx_auth_log_ts
 // Options configures a Server. Zero values get the defaults noted.
 type Options struct {
 	// DBPath is the SQLite database file (required). Its directory
-	// must exist; the file is created 0600 by SQLite's umask rules
-	// of the process — run under a dedicated user (deploy/).
+	// must exist. The database file and its WAL/SHM sidecars are
+	// forced to 0600 by Open (and re-checked on authenticated
+	// traffic) regardless of umask or a pre-existing wider mode —
+	// still run under a dedicated user (deploy/).
 	DBPath string
 	// TrustProxyHeaders makes the client IP for auth rate limiting
 	// come from X-Real-IP (set/overwritten by the reverse proxy)
@@ -147,11 +165,19 @@ type Options struct {
 	// when > 0. Clamped to 1..90 like the Worker.
 	AckedRetentionDays int
 	// PingInterval is the WebSocket keepalive ping cadence
-	// (default 30s). A failed ping closes the connection; the
-	// client reconnects with backoff and re-pulls its inbox.
+	// (default 30s). Every ping first revalidates the member and
+	// token hash against the database, so a revoke, rename, or
+	// token rotation closes the connection within one interval.
+	// A failed ping also closes it; the client reconnects with
+	// backoff and re-pulls its inbox.
 	PingInterval time.Duration
-	Now          func() time.Time
-	Logger       *slog.Logger
+	// MaxWSPerMember / MaxWSTotal cap live push connections
+	// (defaults DefaultMaxWSPerMember / DefaultMaxWSTotal).
+	// Excess upgrades are refused 429 before the handshake.
+	MaxWSPerMember int
+	MaxWSTotal     int
+	Now            func() time.Time
+	Logger         *slog.Logger
 }
 
 // Server is the relay. Safe for concurrent use.
@@ -165,6 +191,16 @@ type Server struct {
 	cleanupMu   sync.Mutex
 	lastCleanup time.Time
 
+	// rateMu makes every rate-limit check-and-record atomic:
+	// join (member + IP counts, invite consumption, failure log),
+	// authentication (IP count, failure log), and send (sender
+	// count, insert) each run as one critical section, so a
+	// concurrent burst cannot observe a stale count and slip
+	// past the limit. The relay is a single process by design
+	// (deploy/); the database state makes the counts themselves
+	// survive restarts.
+	rateMu sync.Mutex
+
 	// Live WebSocket connections: hijacked from net/http, so the
 	// HTTP server's Shutdown/Close does not touch them. Close()
 	// closes them explicitly so clients see the drop and
@@ -173,12 +209,56 @@ type Server struct {
 	ws   map[*websocket.Conn]struct{}
 }
 
+// enforceDBPerms forces the database file and its WAL/SHM
+// sidecars to 0600. SQLite creates sidecars under the process
+// umask, and an imported or pre-existing database may arrive
+// wider; the queue holds sealed envelopes, metadata, and token
+// hashes, so the mode is enforced in code, not left to deploy
+// discipline. Missing sidecars are fine (not yet created, or
+// checkpointed away); only an existing file with a wider mode is
+// chmodded. A ":memory:" path has no files to protect.
+func enforceDBPerms(dbPath string) error {
+	if dbPath == ":memory:" || strings.Contains(dbPath, "?") {
+		return nil
+	}
+	for _, path := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		info, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("relay: stat %s: %w", path, err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			if err := os.Chmod(path, 0o600); err != nil {
+				return fmt.Errorf("relay: chmod %s: %w", path, err)
+			}
+		}
+	}
+	return nil
+}
+
 // Open creates (or opens) the relay database at opts.DBPath in WAL
 // mode and applies the schema. The database is the queue: keep it
 // on durable disk and back it up like any other store.
 func Open(opts Options) (*Server, error) {
 	if opts.DBPath == "" {
 		return nil, errors.New("relay: DBPath is required")
+	}
+	// Create the file 0600 up front (and tighten a pre-existing
+	// wider file) so there is no window where SQLite writes the
+	// queue into a world-readable database.
+	if opts.DBPath != ":memory:" && !strings.Contains(opts.DBPath, "?") {
+		f, err := os.OpenFile(opts.DBPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("relay: create db file: %w", err)
+		}
+		if err := f.Close(); err != nil {
+			return nil, fmt.Errorf("relay: create db file: %w", err)
+		}
+		if err := enforceDBPerms(opts.DBPath); err != nil {
+			return nil, err
+		}
 	}
 	dsn := "file:" + opts.DBPath +
 		"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)" +
@@ -195,6 +275,12 @@ func Open(opts Options) (*Server, error) {
 		db.Close()
 		return nil, fmt.Errorf("relay: schema: %w", err)
 	}
+	// The schema write creates the WAL/SHM sidecars under the
+	// process umask; tighten them before serving anything.
+	if err := enforceDBPerms(opts.DBPath); err != nil {
+		db.Close()
+		return nil, err
+	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -205,6 +291,12 @@ func Open(opts Options) (*Server, error) {
 	}
 	if opts.PingInterval <= 0 {
 		opts.PingInterval = 30 * time.Second
+	}
+	if opts.MaxWSPerMember <= 0 {
+		opts.MaxWSPerMember = DefaultMaxWSPerMember
+	}
+	if opts.MaxWSTotal <= 0 {
+		opts.MaxWSTotal = DefaultMaxWSTotal
 	}
 	return &Server{db: db, opts: opts, now: now, logger: logger, hub: newHub(), ws: map[*websocket.Conn]struct{}{}}, nil
 }
@@ -238,6 +330,21 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
 			return
 		}
+		// Health means the queue database answers, not just that
+		// the process is up: a relay with a dead/locked database
+		// must fail the check so the proxy/monitor notices.
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		// Touch a real table (an empty members table is healthy;
+		// a missing/corrupt one is not).
+		var one int
+		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM members LIMIT 1`).Scan(&one)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			s.logger.Error("relay healthz db check", "error", err)
+			writeJSON(w, http.StatusServiceUnavailable,
+				map[string]any{"ok": false, "error": "db_unavailable"})
+			return
+		}
 		// Same body as the Worker so existing health checks and
 		// install prompts keep working verbatim.
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "muse-bridge-mailbox"})
@@ -248,7 +355,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleJoin(w, r)
 	case "/send", "/inbox", "/ack", "/ws":
-		member, rateLimited, err := s.authenticate(r, r.URL.Path)
+		member, tokenHash, rateLimited, err := s.authenticate(r, r.URL.Path)
 		if err != nil {
 			s.serverError(w, r, err)
 			return
@@ -273,7 +380,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		case r.URL.Path == "/ack" && r.Method == http.MethodPost:
 			s.handleAck(w, r, member)
 		case r.URL.Path == "/ws" && r.Method == http.MethodGet:
-			s.handleWS(w, r, member)
+			s.handleWS(w, r, member, tokenHash)
 		default:
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method_not_allowed"})
 		}
@@ -316,16 +423,19 @@ func randomToken() (string, error) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, out any) bool {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
-	if err != nil || len(raw) > maxRequestBytes {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad_json"})
-		return false
-	}
-	if err := json.Unmarshal(raw, out); err != nil {
+	if !decodeJSONBody(r, out) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad_json"})
 		return false
 	}
 	return true
+}
+
+func decodeJSONBody(r *http.Request, out any) bool {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
+	if err != nil || len(raw) > maxRequestBytes {
+		return false
+	}
+	return json.Unmarshal(raw, out) == nil
 }
 
 // clientIPMarker returns the auth-log marker for the client IP:
@@ -362,46 +472,103 @@ func (s *Server) logAuthFailure(path, claimed, reason string) {
 	}
 }
 
-func (s *Server) failureCount(claimed string, since time.Time) (int, error) {
+// failureCount counts auth-log rows for one claimed marker.
+// path "" counts every path; "/join" counts join failures only;
+// "!/join" counts authentication failures only, so the join and
+// auth per-IP budgets stay separate even though both log the IP
+// marker. Rows imported from D1 keep their meaning: Worker join
+// failures claimed the member, auth failures claimed the IP.
+func (s *Server) failureCount(claimed, path string, since time.Time) (int, error) {
+	query := `SELECT COUNT(*) FROM auth_log WHERE claimed_member = ? AND ts > ?`
+	args := []any{claimed, iso(since)}
+	switch {
+	case path == "":
+	case strings.HasPrefix(path, "!"):
+		query += ` AND path <> ?`
+		args = append(args, strings.TrimPrefix(path, "!"))
+	default:
+		query += ` AND path = ?`
+		args = append(args, path)
+	}
 	var n int
-	err := s.db.QueryRow(
-		`SELECT COUNT(*) FROM auth_log WHERE claimed_member = ? AND ts > ?`,
-		claimed, iso(since),
-	).Scan(&n)
+	err := s.db.QueryRow(query, args...).Scan(&n)
 	return n, err
+}
+
+// logJoinFailure records a failed join against both budgets: the
+// claimed member (when it has a valid shape) and the client IP
+// marker, so rotating claimed names cannot dodge the per-IP join
+// limit. Callers hold rateMu: count-check + record is atomic.
+func (s *Server) logJoinFailure(claimedMember, ipMarker, reason string) {
+	if claimedMember != "" {
+		s.logAuthFailure("/join", claimedMember, reason)
+	}
+	if ipMarker != "" {
+		s.logAuthFailure("/join", ipMarker, reason)
+	}
+	if claimedMember == "" && ipMarker == "" {
+		s.logAuthFailure("/join", "", reason)
+	}
 }
 
 // authenticate resolves the Bearer token to a member, mirroring
 // the Worker: per-IP failure rate limit first, then hash lookup.
 // Failures are logged with the IP marker only — never the token.
-func (s *Server) authenticate(r *http.Request, path string) (member string, rateLimited bool, err error) {
+// The token hash is returned for WebSocket revalidation. The
+// count check and the failure record are one critical section
+// (rateMu), so a concurrent burst of bad tokens records exactly
+// AuthFailuresPerIP failures and rate-limits the rest.
+func (s *Server) authenticate(r *http.Request, path string) (member, tokenHash string, rateLimited bool, err error) {
 	marker := s.clientIPMarker(r)
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
 	if marker != "" {
-		n, err := s.failureCount(marker, s.now().Add(-AuthWindowMinutes*time.Minute))
+		n, err := s.failureCount(marker, "!/join", s.now().Add(-AuthWindowMinutes*time.Minute))
 		if err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		if n >= AuthFailuresPerIP {
-			return "", true, nil
+			return "", "", true, nil
 		}
 	}
 	match := bearerRE.FindStringSubmatch(r.Header.Get("Authorization"))
 	if match == nil {
 		s.logAuthFailure(path, marker, "missing_or_malformed_bearer")
-		return "", false, nil
+		return "", "", false, nil
 	}
+	tokenHash = sha256hex(match[1])
 	err = s.db.QueryRow(
 		`SELECT member_id FROM members WHERE token_hash = ? AND revoked_at IS NULL`,
-		sha256hex(match[1]),
+		tokenHash,
 	).Scan(&member)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.logAuthFailure(path, marker, "unknown_or_revoked_token")
-		return "", false, nil
+		return "", "", false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
-	return member, false, nil
+	return member, tokenHash, false, nil
+}
+
+// memberTokenActive revalidates a live push connection: the same
+// member name must still hold the same token hash, unrevoked. A
+// revoke, a rename (the row now carries another name), or a
+// re-join rotating the token all fail this check.
+func (s *Server) memberTokenActive(member, tokenHash string) bool {
+	var one int
+	err := s.db.QueryRow(
+		`SELECT 1 FROM members
+		 WHERE member_id = ? AND token_hash = ? AND revoked_at IS NULL`,
+		member, tokenHash,
+	).Scan(&one)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// Fail closed: a database error must not keep a possibly
+		// revoked connection alive. The client reconnects with
+		// backoff and re-authenticates from scratch.
+		s.logger.Warn("relay ws revalidation", "member", member, "error", err)
+	}
+	return err == nil
 }
 
 func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
@@ -409,62 +576,107 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		Member string `json:"member"`
 		Invite string `json:"invite"`
 	}
-	if !decodeJSON(w, r, &body) {
+	marker := s.clientIPMarker(r)
+	if !decodeJSONBody(r, &body) {
+		// Bad JSON is a join failure too: count it against the
+		// per-IP budget (atomically) so malformed floods are
+		// bounded like invite guesses.
+		s.rateMu.Lock()
+		status := http.StatusBadRequest
+		payload := map[string]any{"error": "bad_json"}
+		if marker != "" {
+			if n, err := s.failureCount(marker, "/join",
+				s.now().Add(-JoinWindowMinutes*time.Minute)); err == nil &&
+				n >= JoinFailuresPerIP {
+				status = http.StatusTooManyRequests
+				payload = map[string]any{"error": "rate_limited"}
+			}
+		}
+		if status == http.StatusBadRequest {
+			s.logJoinFailure("", marker, "bad_json")
+		}
+		s.rateMu.Unlock()
+		writeJSON(w, status, payload)
 		return
 	}
-	if !protocol.ValidMemberName(body.Member) || body.Invite == "" {
-		claimed := ""
-		if protocol.ValidMemberName(body.Member) {
-			claimed = body.Member
+	// One critical section for the whole join: per-IP and
+	// per-member failure counts, invite consumption, member
+	// upsert, and failure records are atomic against concurrent
+	// joins, so parallel guesses cannot exceed either budget or
+	// consume one invite twice.
+	s.rateMu.Lock()
+	status, payload := s.joinLocked(body.Member, body.Invite, marker)
+	s.rateMu.Unlock()
+	writeJSON(w, status, payload)
+}
+
+// joinLocked runs under rateMu. It returns the HTTP status and
+// body instead of writing, so no network write happens inside
+// the critical section.
+func (s *Server) joinLocked(member, invite, marker string) (int, map[string]any) {
+	since := s.now().Add(-JoinWindowMinutes * time.Minute)
+	// Per-IP budget first: it bounds invite guessing across
+	// rotating claimed names and bad-shape floods alike.
+	if marker != "" {
+		n, err := s.failureCount(marker, "/join", since)
+		if err != nil {
+			s.logger.Error("relay join rate check", "error", err)
+			return http.StatusInternalServerError, map[string]any{"error": "internal"}
 		}
-		s.logAuthFailure("/join", claimed, "bad_join_shape")
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad_join_shape"})
-		return
+		if n >= JoinFailuresPerIP {
+			return http.StatusTooManyRequests, map[string]any{"error": "rate_limited"}
+		}
+	}
+	if !protocol.ValidMemberName(member) || invite == "" {
+		claimed := ""
+		if protocol.ValidMemberName(member) {
+			claimed = member
+		}
+		s.logJoinFailure(claimed, marker, "bad_join_shape")
+		return http.StatusBadRequest, map[string]any{"error": "bad_join_shape"}
 	}
 	// Rate limit before consuming: a burst of guesses pauses joins
 	// for this member without burning the real invite.
-	n, err := s.failureCount(body.Member, s.now().Add(-JoinWindowMinutes*time.Minute))
+	n, err := s.failureCount(member, "/join", since)
 	if err != nil {
-		s.serverError(w, r, err)
-		return
+		s.logger.Error("relay join rate check", "error", err)
+		return http.StatusInternalServerError, map[string]any{"error": "internal"}
 	}
 	if n >= JoinFailuresPerMember {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "rate_limited"})
-		return
+		return http.StatusTooManyRequests, map[string]any{"error": "rate_limited"}
 	}
 	now := iso(s.now())
 	consumed, err := s.db.Exec(
 		`UPDATE invites SET used_at = ?
 		 WHERE invite_hash = ? AND member_id = ? AND used_at IS NULL
 		   AND datetime(expires_at) > datetime(?)`,
-		now, sha256hex(body.Invite), body.Member, now,
+		now, sha256hex(invite), member, now,
 	)
 	if err != nil {
-		s.serverError(w, r, err)
-		return
+		s.logger.Error("relay join consume", "error", err)
+		return http.StatusInternalServerError, map[string]any{"error": "internal"}
 	}
 	changed, _ := consumed.RowsAffected()
 	if changed == 0 {
-		s.logAuthFailure("/join", body.Member, "invite_invalid_used_or_expired")
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invite_invalid_used_or_expired"})
-		return
+		s.logJoinFailure(member, marker, "invite_invalid_used_or_expired")
+		return http.StatusUnauthorized, map[string]any{"error": "invite_invalid_used_or_expired"}
 	}
 	token, err := randomToken()
 	if err != nil {
-		s.serverError(w, r, err)
-		return
+		s.logger.Error("relay join token", "error", err)
+		return http.StatusInternalServerError, map[string]any{"error": "internal"}
 	}
 	if _, err := s.db.Exec(
 		`INSERT INTO members (member_id, token_hash, joined_at, revoked_at)
 		 VALUES (?, ?, ?, NULL)
 		 ON CONFLICT(member_id) DO UPDATE SET token_hash = excluded.token_hash,
 		   joined_at = excluded.joined_at, revoked_at = NULL`,
-		body.Member, sha256hex(token), now,
+		member, sha256hex(token), now,
 	); err != nil {
-		s.serverError(w, r, err)
-		return
+		s.logger.Error("relay join member", "error", err)
+		return http.StatusInternalServerError, map[string]any{"error": "internal"}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"member": body.Member, "token": token})
+	return http.StatusOK, map[string]any{"member": member, "token": token}
 }
 
 func (s *Server) handleSend(w http.ResponseWriter, r *http.Request, sender string) {
@@ -481,47 +693,57 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request, sender strin
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad_message_shape"})
 		return
 	}
+	// Count + insert are one critical section: a concurrent burst
+	// from one sender queues at most SendsPerSenderPerMinute.
+	s.rateMu.Lock()
+	status, payload, queued := s.sendLocked(sender, body.ID, body.To, body.Body)
+	s.rateMu.Unlock()
+	if queued {
+		// Push after the durable insert: a notification must never
+		// announce mail that a crash could still lose.
+		s.hub.notify(body.To, body.ID, sender)
+	}
+	writeJSON(w, status, payload)
+}
+
+// sendLocked runs under rateMu and reports whether a new message
+// was queued (so the caller pushes after unlocking).
+func (s *Server) sendLocked(sender, id, to, body string) (int, map[string]any, bool) {
 	var recent int
 	if err := s.db.QueryRow(
 		`SELECT COUNT(*) FROM messages WHERE sender = ? AND created_at > ?`,
 		sender, iso(s.now().Add(-time.Minute)),
 	).Scan(&recent); err != nil {
-		s.serverError(w, r, err)
-		return
+		s.logger.Error("relay send rate check", "error", err)
+		return http.StatusInternalServerError, map[string]any{"error": "internal"}, false
 	}
 	if recent >= SendsPerSenderPerMinute {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "rate_limited"})
-		return
+		return http.StatusTooManyRequests, map[string]any{"error": "rate_limited"}, false
 	}
 	inserted, err := s.db.Exec(
 		`INSERT OR IGNORE INTO messages (id, sender, recipient, body, created_at)
 		 VALUES (?, ?, ?, ?, ?)`,
-		body.ID, sender, body.To, body.Body, iso(s.now()),
+		id, sender, to, body, iso(s.now()),
 	)
 	if err != nil {
-		s.serverError(w, r, err)
-		return
+		s.logger.Error("relay send insert", "error", err)
+		return http.StatusInternalServerError, map[string]any{"error": "internal"}, false
 	}
 	if changed, _ := inserted.RowsAffected(); changed > 0 {
-		// Push after the durable insert: a notification must never
-		// announce mail that a crash could still lose.
-		s.hub.notify(body.To, body.ID, sender)
-		writeJSON(w, http.StatusOK, map[string]any{"id": body.ID, "queued": true})
-		return
+		return http.StatusOK, map[string]any{"id": id, "queued": true}, true
 	}
 	var exSender, exRecipient, exBody string
 	err = s.db.QueryRow(
-		`SELECT sender, recipient, body FROM messages WHERE id = ?`, body.ID,
+		`SELECT sender, recipient, body FROM messages WHERE id = ?`, id,
 	).Scan(&exSender, &exRecipient, &exBody)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		s.serverError(w, r, err)
-		return
+		s.logger.Error("relay send conflict check", "error", err)
+		return http.StatusInternalServerError, map[string]any{"error": "internal"}, false
 	}
-	if err == nil && exSender == sender && exRecipient == body.To && exBody == body.Body {
-		writeJSON(w, http.StatusOK, map[string]any{"id": body.ID, "queued": true, "duplicate": true})
-		return
+	if err == nil && exSender == sender && exRecipient == to && exBody == body {
+		return http.StatusOK, map[string]any{"id": id, "queued": true, "duplicate": true}, false
 	}
-	writeJSON(w, http.StatusConflict, map[string]any{"error": "id_conflict"})
+	return http.StatusConflict, map[string]any{"error": "id_conflict"}, false
 }
 
 type inboxMessage struct {
@@ -558,12 +780,23 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, member stri
 		return
 	}
 	rows.Close()
-	// Mark delivered (first delivery only), like the Worker.
-	now := iso(s.now())
-	for _, m := range messages {
+	// Mark delivered (first delivery only), like the Worker, in
+	// ONE update for the whole page: a 100-message page is one
+	// write, not a hundred, and delivered_at IS NULL keeps the
+	// first-delivery stamp exact under concurrent inbox pulls.
+	if len(messages) > 0 {
+		placeholders := make([]string, len(messages))
+		args := make([]any, 0, len(messages)+1)
+		args = append(args, iso(s.now()))
+		for i, m := range messages {
+			placeholders[i] = "?"
+			args = append(args, m.ID)
+		}
 		if _, err := s.db.Exec(
-			`UPDATE messages SET delivered_at = COALESCE(delivered_at, ?) WHERE id = ?`,
-			now, m.ID,
+			`UPDATE messages SET delivered_at = ?
+			 WHERE delivered_at IS NULL AND id IN (`+
+				strings.Join(placeholders, ",")+`)`,
+			args...,
 		); err != nil {
 			s.serverError(w, r, err)
 			return
@@ -617,30 +850,44 @@ type pushEvent struct {
 // hub tracks live WebSocket connections per member. notify is
 // non-blocking: a slow or stuck connection drops frames (its
 // client re-pulls on reconnect and on the rare fallback poll).
+// add reserves a slot atomically against the per-member and
+// total caps, so concurrent upgrades cannot overshoot either.
 type hub struct {
 	mu    sync.Mutex
 	conns map[string]map[chan pushEvent]struct{}
+	total int
 }
 
 func newHub() *hub {
 	return &hub{conns: map[string]map[chan pushEvent]struct{}{}}
 }
 
-func (h *hub) add(member string) chan pushEvent {
-	ch := make(chan pushEvent, 16)
+// add reserves a connection slot for member, or reports false
+// when the per-member or total cap is already reached. The
+// reservation is released by remove on every exit path.
+func (h *hub) add(member string, maxPerMember, maxTotal int) (chan pushEvent, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if len(h.conns[member]) >= maxPerMember || h.total >= maxTotal {
+		return nil, false
+	}
+	ch := make(chan pushEvent, 16)
 	if h.conns[member] == nil {
 		h.conns[member] = map[chan pushEvent]struct{}{}
 	}
 	h.conns[member][ch] = struct{}{}
-	return ch
+	h.total++
+	return ch, true
 }
 
 func (h *hub) remove(member string, ch chan pushEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if _, ok := h.conns[member][ch]; !ok {
+		return
+	}
 	delete(h.conns[member], ch)
+	h.total--
 	if len(h.conns[member]) == 0 {
 		delete(h.conns, member)
 	}
@@ -670,7 +917,15 @@ func (s *Server) Connected(member string) int {
 	return len(s.hub.conns[member])
 }
 
-func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, member string) {
+func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, member, tokenHash string) {
+	// Reserve a capped slot BEFORE the upgrade, so excess
+	// connections are a plain 429 and never pin a socket.
+	ch, ok := s.hub.add(member, s.opts.MaxWSPerMember, s.opts.MaxWSTotal)
+	if !ok {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too_many_connections"})
+		return
+	}
+	defer s.hub.remove(member, ch)
 	// Default coder/websocket origin checking stays on: browser
 	// cross-origin upgrades are refused, non-browser clients (no
 	// Origin header) pass. Auth already happened above.
@@ -690,8 +945,6 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, member string)
 	}()
 	conn.SetReadLimit(1024) // clients send nothing but pongs
 	ctx := r.Context()
-	ch := s.hub.add(member)
-	defer s.hub.remove(member, ch)
 	s.logger.Info("relay push connected", "member", member)
 	defer s.logger.Info("relay push disconnected", "member", member)
 
@@ -736,10 +989,31 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, member string)
 		case <-readDone:
 			return
 		case ev := <-ch:
+			// Same revalidation before a mail hint leaves: no
+			// sender/id metadata to a just-revoked socket while
+			// waiting for the next ping tick.
+			if !s.memberTokenActive(member, tokenHash) {
+				s.logger.Info("relay push closed: member/token no longer active",
+					"member", member)
+				_ = conn.Close(websocket.StatusPolicyViolation, "member revoked or renamed")
+				return
+			}
 			if err := write(ev); err != nil {
 				return
 			}
 		case <-ping.C:
+			// Revalidate BEFORE pinging: authentication at upgrade
+			// time is not enough for a long-lived socket. A member
+			// revoked, renamed, or re-joined (token rotated) since
+			// connect — by this process or an operator command on
+			// the same database — loses the socket within one ping
+			// interval, and receives no further mail hints.
+			if !s.memberTokenActive(member, tokenHash) {
+				s.logger.Info("relay push closed: member/token no longer active",
+					"member", member)
+				_ = conn.Close(websocket.StatusPolicyViolation, "member revoked or renamed")
+				return
+			}
 			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			err := conn.Ping(pctx)
 			cancel()
@@ -801,6 +1075,13 @@ func (s *Server) Cleanup() error {
 }
 
 func (s *Server) maybeCleanup() {
+	// Re-tighten DB/WAL/SHM modes on authenticated traffic: a
+	// sidecar recreated after a checkpoint (or widened by an
+	// operator/import) returns to 0600 without waiting for a
+	// restart. Stat-only when already correct.
+	if err := enforceDBPerms(s.opts.DBPath); err != nil {
+		s.logger.Warn("relay db perms", "error", err)
+	}
 	s.cleanupMu.Lock()
 	if s.now().Sub(s.lastCleanup) < time.Hour {
 		s.cleanupMu.Unlock()
@@ -819,7 +1100,10 @@ func (s *Server) maybeCleanup() {
 
 // SeedInvite creates a one-time mailbox invite for member and
 // returns the secret (printed once by the operator command; only
-// its hash is stored). This replaces seeding D1 by hand.
+// its hash is stored). This replaces seeding D1 by hand. Any
+// earlier unused invite for the same member is deleted in the
+// same transaction: re-seeding is how a leaked or stale invite
+// is replaced, and only the newest secret may join.
 func (s *Server) SeedInvite(member string, ttl time.Duration) (string, error) {
 	if !protocol.ValidMemberName(member) {
 		return "", fmt.Errorf("relay: invalid member name %q", member)
@@ -831,20 +1115,41 @@ func (s *Server) SeedInvite(member string, ttl time.Duration) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.db.Exec(
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		`DELETE FROM invites WHERE member_id = ? AND used_at IS NULL`, member,
+	); err != nil {
+		return "", fmt.Errorf("relay: seed invite: %w", err)
+	}
+	if _, err := tx.Exec(
 		`INSERT INTO invites (invite_hash, member_id, expires_at, used_at)
 		 VALUES (?, ?, ?, NULL)`,
 		sha256hex(secret), member, iso(s.now().Add(ttl)),
 	); err != nil {
 		return "", fmt.Errorf("relay: seed invite: %w", err)
 	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("relay: seed invite: %w", err)
+	}
 	return secret, nil
 }
 
-// RevokeMember revokes a member's token (auth fails from then on;
-// queued mail is kept for a later re-join under the same name).
+// RevokeMember revokes a member's token (auth fails from then on,
+// live push sockets close at the next revalidation; queued mail
+// is kept for a later re-join under the same name). Unused
+// invites for the member are deleted in the same transaction, so
+// a previously seeded invite cannot resurrect a revoked member.
 func (s *Server) RevokeMember(member string) error {
-	res, err := s.db.Exec(
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(
 		`UPDATE members SET revoked_at = ? WHERE member_id = ? AND revoked_at IS NULL`,
 		iso(s.now()), member,
 	)
@@ -854,7 +1159,12 @@ func (s *Server) RevokeMember(member string) error {
 	if changed, _ := res.RowsAffected(); changed == 0 {
 		return fmt.Errorf("relay: no active member %q", member)
 	}
-	return nil
+	if _, err := tx.Exec(
+		`DELETE FROM invites WHERE member_id = ? AND used_at IS NULL`, member,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RenameMember is the relay half of ADR-0011, replacing

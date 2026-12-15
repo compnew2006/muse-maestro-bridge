@@ -19,7 +19,9 @@ replace 5-second polling with instant push.
 existing client and maestro work against it with **unchanged
 tokens**:
 
-- `GET /healthz` — same body (`{"ok":true,"service":"muse-bridge-mailbox"}`).
+- `GET /healthz` — same body (`{"ok":true,"service":"muse-bridge-mailbox"}`),
+  but only when the queue database answers (a real table); a dead
+  database is `503 {"ok":false,"error":"db_unavailable"}`.
 - `POST /join` — one-time invite, hash only, atomic consumption;
   issued token stored hash-only.
 - `POST /send` — idempotent by message ID, 65536-byte body cap,
@@ -32,8 +34,17 @@ tokens**:
   SHA-256-hash-only in SQLite; auth errors never echo a token.
 - Rate limits mirror the Worker and are enforced from database
   state: 10 failed joins/member/10min (valid invite not consumed
-  while limited), 30 failed auths/IP-hash/10min, 300
-  sends/sender/min.
+  while limited), 30 failed joins/IP-hash/10min (rotating claimed
+  names does not dodge the join limit), 30 failed auths/IP-hash/
+  10min, 300 sends/sender/min. Check-and-record is atomic under
+  concurrency for join, auth, and send. The nginx example adds
+  `limit_req`/`limit_conn` bounds at the proxy.
+- The database file and its WAL/SHM sidecars are forced to
+  `0600` in code (on open and on authenticated traffic), not
+  left to umask or deploy discipline. Seeding an invite deletes
+  the member's earlier unused invites; revoking deletes unused
+  invites too, so neither a stale invite nor a pre-revoke invite
+  can join.
 - Retention mirrors ADR-0013: acked bodies deleted after
   `ACKED_MESSAGE_RETENTION_DAYS` (default 7, clamped 1..90), auth
   log and dead invites after 90 days, unacked mail never
@@ -63,13 +74,25 @@ connected recipient: `{"type":"mail","id":…,"sender":…}`, plus a
 frame is a hint only — the client still pulls `/inbox` and acks
 through the durable path, so a dropped or duplicated frame loses
 nothing and envelope dedup absorbs repeats. Server pings every
-30s; a dead peer is dropped.
+30s; a dead peer is dropped. Every ping (and every mail hint)
+first revalidates member + token hash against the database, so a
+revoke, rename, or token rotation closes a live socket within
+one ping interval. Live connections are capped per member (4)
+and in total (128); excess upgrades are `429` before the
+handshake. Inbox delivered-marking is one `UPDATE … WHERE
+delivered_at IS NULL AND id IN (…)` per page.
 
 `internal/mailbox.Client.Watch` subscribes with reconnect backoff
-(1s doubling to 60s, jittered) and reports connectivity. The
-client `Serve` loop and the maestro `Run` loop wake on push
-(mail or reconnect → pull + re-announce for catch-up) instead of
-polling every 5 seconds:
+(1s doubling to 60s, jittered) and reports connectivity (true
+only after the relay hello). The backoff resets only after a
+stable connection (hello + 30s), so an accept-then-drop relay
+keeps it growing. The first connection emits no reconnect
+wake-up (startup already announced and pulled — no duplicate
+re-announce), and reconnect wake-ups are debounced to one per
+30s; pending-mail hints are never debounced. The client `Serve`
+loop and the maestro `Run` loop wake on push (mail or reconnect
+→ pull + re-announce for catch-up) instead of polling every
+5 seconds:
 
 - Push connected → inbox poll only as a rare safety net
   (`mailbox.PushFallbackInterval`, 1 minute; never slower than

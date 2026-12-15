@@ -48,8 +48,8 @@ service.
 
 | Capability | How |
 |---|---|
-| ⚡ **Wake-on-message** | A persistent client per member plus a 5-second wake hook. Proven live: ~15 s from message creation to turn start; missed mail is delivered on reconnect, deduplicated |
-| 🔐 **Signed, encrypted envelopes** | Ed25519 signatures, X25519 + HKDF-SHA256 + AES-256-GCM payloads, relayed through an owner-owned Cloudflare Worker mailbox that sees ciphertext and metadata only |
+| ⚡ **Wake-on-message** | A persistent client per member subscribing to relay WebSocket push (ADR-0014; 1-minute fallback poll, configured interval against a legacy relay without push) plus a 5-second local wake hook. Proven live on the legacy Worker transport: ~15 s from message creation to turn start; missed mail is delivered on reconnect, deduplicated |
+| 🔐 **Signed, encrypted envelopes** | Ed25519 signatures, X25519 + HKDF-SHA256 + AES-256-GCM payloads, relayed through an owner-owned mailbox relay (self-hosted `cmd/relay` with WebSocket push, ADR-0014; the Cloudflare Worker mailbox is the legacy/rollback deployment) that sees ciphertext and metadata only |
 | 🧠 **RoMem-lite memory** | Raw memory never leaves its owner. A memory question returns a scope-limited insight — answer + source + date + confidence — or a refusal |
 | 📜 **Agent Contract Protocol** | Every task carries a contract — stable context handle, pre-declared file scope/tools/time budget/allowed actions, required verification evidence. A result that misses the handle or evidence is returned with a structured code and logged as a false commit, never completed on assertion (ADR-0008) |
 | ⚖️ **Sensitivity-based review** | One reviewer for normal tasks, two independent reviewers for large or sensitive ones, no self-review, two repair rounds, then escalation to the owner |
@@ -78,14 +78,18 @@ service.
              │ signed, encrypted envelopes      ▼
              ▼                            member agent (any assistant)
  ┌──────────────────────────────────────────────────────────────┐
- │ Owner-owned Cloudflare Worker mailbox (relay only)           │
+ │ Owner-owned mailbox relay (transport only, ADR-0014):       │
+ │ self-hosted cmd/relay + WebSocket push; Worker = rollback.  │
  │ Sees ciphertext + metadata. No inbound address is assumed    │
- │ on any member; both sides poll the mailbox.             │
+ │ on any member; both sides subscribe for push, poll rarely.  │
  └──────────────────────────────────────────────────────────────┘
 ```
 
 Member environments have no documented stable inbound address, so transport
-goes through a mailbox in the owner's own Cloudflare account. It is a
+goes through an owner-owned mailbox relay: the self-hosted `cmd/relay`
+on the owner's server (ADR-0014, WebSocket push with a rare fallback
+poll), with the Cloudflare Worker mailbox as the legacy/rollback
+deployment speaking the same contract and tokens. It is a
 relay, not a trust root: joining uses one-time invites, member
 fingerprints are confirmed by the owner from each member's own chat,
 and updates are signed with a separately pinned update key. A member
@@ -171,7 +175,8 @@ execution record in [HANDOFF.md](HANDOFF.md).
 ## FAQ
 
 **Is this a public service or multi-tenant?** No. All accounts belong
-to one owner, the mailbox lives in that owner's Cloudflare account, and
+to one owner, the mailbox relay lives on that owner's own server
+(the legacy Worker mailbox in their Cloudflare account is the rollback), and
 follow-up happens in the maestro chat — there is no web dashboard.
 
 **Can the mailbox read my messages?** No. Envelopes are signed and

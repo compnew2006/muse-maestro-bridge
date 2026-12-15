@@ -20,6 +20,20 @@
   resource limits + sandboxing, nginx vhost example, migration +
   backup + rollback guide, no secrets). Skill `wakilmesh/1.19.0`
   (floors unchanged: sensitive 1.10.0, evidence-delete 1.18.0).
+  PR #46 review repairs (same branch): live push sockets
+  revalidate member+token-hash on every ping/mail hint (revoke/
+  rename/rotation closes them), rate limits are atomic under
+  concurrency with a per-IP join-failure budget, push connections
+  capped per member/total, inbox delivered-marking is one UPDATE,
+  Watch resets backoff only after hello+30s stability and
+  suppresses/debounces reconnect re-announces, DB/WAL/SHM forced
+  0600 in code, healthz checks the DB, seed/revoke delete prior
+  unused invites, deploy guide hardened (0700 state dir, data-only
+  D1 import with `.bail on` + count verification + protected
+  export, mandatory post-switch unacked-D1 reconciliation with
+  `INSERT OR IGNORE` and the mirror step in rollback, nginx
+  `limit_req`/`limit_conn` + Connection map, no relay release
+  binary claimed — build from source).
   **Nothing deployed, no live member touched, Worker/D1
   untouched.** Remaining operator steps: deploy relay + TLS proxy
   on Contabo, export/import D1 tables in a quiet window, switch

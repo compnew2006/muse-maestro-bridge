@@ -85,17 +85,25 @@ func TestWatchPushAndReconnect(t *testing.T) {
 	go bob.Watch(watchCtx, func(ev mailbox.PushEvent) { events <- ev },
 		func(c bool) { connected.Store(c) })
 
-	if ev := waitEvent(t, events, "connect wake-up"); !ev.Reconnected {
-		t.Fatalf("first event not reconnect: %+v", ev)
+	// First connect emits no Reconnected wake-up (startup already
+	// announced + pulled); connected state flips on hello.
+	deadline := time.Now().Add(5 * time.Second)
+	for !connected.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
 	}
 	if !connected.Load() {
 		t.Fatal("state not connected after connect")
+	}
+	select {
+	case ev := <-events:
+		t.Fatalf("first connect emitted an event: %+v", ev)
+	case <-time.After(300 * time.Millisecond):
 	}
 
 	// Wait until the subscription is registered server-side: a
 	// send racing the connect is announced as a pending hint
 	// instead of a named frame (both wake a real client).
-	deadline := time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(5 * time.Second)
 	for f.srv.Connected("bob") == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -130,17 +138,17 @@ func TestWatchPushAndReconnect(t *testing.T) {
 		t.Fatal("state stayed connected after relay death")
 	}
 	f.start()
-	if ev := waitEvent(t, events, "reconnect wake-up"); !ev.Reconnected {
-		t.Fatalf("reconnect event: %+v", ev)
+	// The reconnect lands inside the debounce window, so no
+	// Reconnected wake-up (no duplicate re-announce) — but the
+	// pending-mail hint for the still-unacked p-1 still wakes
+	// the caller. The gate's after-window emission is unit
+	// tested in push_internal_test.go.
+	ev = waitEvent(t, events, "pending hint after reconnect")
+	if ev.Reconnected {
+		t.Fatalf("debounced reconnect emitted wake-up: %+v", ev)
 	}
-	// Pending hint for the still-unacked p-1 may follow; drain it.
-	select {
-	case ev := <-events:
-		if ev.Pending != 1 {
-			t.Fatalf("pending hint: %+v", ev)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("no pending hint after reconnect")
+	if ev.Pending != 1 {
+		t.Fatalf("pending hint: %+v", ev)
 	}
 	if _, err := alice.Send(ctx, "p-2", "bob", "again"); err != nil {
 		t.Fatal(err)
