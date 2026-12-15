@@ -31,9 +31,24 @@
   maestro row present, withheld-marker degrade + visible failure
   note/audit, requester-scoped answer keys, `reviewing` seat
   rows, pinned peers merged in MCP with an honest conditional
-  note, 30s coalescing both ends. Independent re-review ACCEPT (merge-ready)
-  2026-12-15 12:43 Cairo; release v1.22.0, live deploy and member
-  update follow the merge — not yet live-tested at merge time.
+  note, 30s coalescing both ends. Independent re-review ACCEPT
+  (merge-ready) 2026-12-15 12:43 Cairo; merged PR #56 12:45 Cairo
+  (merge commit `20c7083`, full test suite green), released
+  v1.22.0 12:46 Cairo (maestro+client linux/amd64, SHA256SUMS,
+  download-verified), maestro binary deployed live 12:46 Cairo
+  (previous kept as `bin/maestro.prev-1.21.1-20261215`, serve
+  restarted, relay healthz ok, `maestro team` board live).
+  instinct781 updated over the bridge and announced
+  `wakilmesh/1.22.0` 12:51 Cairo; his `client team --show`
+  returned the live board (all three rows, roles, presence,
+  current tasks; no sensitive task was live, so the sensitive
+  marker is test-proven, not yet live-proven). His update result
+  awaits review (only reviewer is the executor — owner-exception
+  close is the path, as with 1.21.1). member-b's 1.22.0 update
+  task is assigned (his stale 1.21.1 task cancelled as
+  superseded) but his agent had not accepted it while his client
+  heartbeat stayed live on 1.19.0 — same pattern as 1.21.1; an
+  owner nudge in his own chat is the next step.
 
 - **v1.21.1 live deploy (2026-12-15, owner order 12:11 Cairo):**
   maestro binary from the v1.21.1 release installed after download
