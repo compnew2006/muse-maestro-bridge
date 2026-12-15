@@ -11,26 +11,26 @@ description: >
   for any message arriving over the bridge (wake hook or client queue),
   when assigning/executing/reviewing a team task, asking another member a
   memory question, or installing/upgrading/rolling back/revoking a member.
-  Skill version: wakilmesh/1.20.0
-version: wakilmesh/1.20.0
+  Skill version: wakilmesh/1.21.0
+version: wakilmesh/1.21.0
 ---
 
 # WakilMesh Skill — Operating Constitution
 
 This skill is installed at every team member at the same version. Its
-current version is **`wakilmesh/1.20.0`**, the value you announce in
+current version is **`wakilmesh/1.21.0`**, the value you announce in
 `member.announce` and `heartbeat` (the `skill_version` field) at every
 connection. (Renamed from Muse–Muse Bridge on 2026-12-14, owner
 order, because the mesh works with any assistant that has an
 execution environment. During the transition the maestro also
 accepts the legacy `muse-bridge/1.10.0` announcement at the same
-sensitive floor; announce `wakilmesh/1.20.0` once you run this
+sensitive floor; announce `wakilmesh/1.21.0` once you run this
 skill. Local state stays at `~/.muse-bridge/` and the mailbox
 keeps its address — deliberate compatibility decisions so live
 members are never broken by the rename; do not move or rename
 them.) If this file's version at your account differs from the
 announced version, correct the announcement before any new work
-(`client config --skill wakilmesh/1.20.0` on the client).
+(`client config --skill wakilmesh/1.21.0` on the client).
 
 Binding sources for this skill: the design document
 `docs/superpowers/specs/2026-12-12-muse-bridge-design.md` (historical
@@ -779,14 +779,27 @@ only; there is no web dashboard.
     reads it there and gives it to the maestro, who runs
     `maestro confirm`. Never confirm from the join announcement alone;
     until confirmed, no sensitive work.
+  - *Instant join (ADR-0015):* one install prompt under the owner's
+    direct order in the member's own chat (consent gate unchanged),
+    invite inside it. The invite is issued `--instant`, one-time,
+    short-lived, bound to one name and a worker/reviewer role — never
+    maestro, never a sensitive role or widened permission. The member
+    replies with its fingerprint in its own chat before joining; the
+    maestro records it on the live invite (`maestro instant-expect`)
+    without asking the owner again, and a join announcement matching
+    that recorded expectation auto-confirms in the join transaction
+    itself, then the maestro assigns the first task. A recorded
+    mismatch refuses the join visibly and audited, invite unconsumed;
+    no recorded expectation means joined-pending, never
+    auto-confirmed on the announcement alone.
   - *Name / role / capabilities:* chosen by the owner in the roster (name
     `[a-z0-9-]`, role `worker`/`reviewer`, capabilities a comma-separated
     declaration); copied into the filled client prompt and declared at
     `client init`. Not secret; capabilities are declarations, not
     permissions.
-  - *Skill version:* `wakilmesh/1.20.0` from the repository at the
+  - *Skill version:* `wakilmesh/1.21.0` from the repository at the
     installed commit unless the owner writes another; announced at every
-    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.20.0`) means no sensitive work.
+    connect. Below the sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0` counts during the rename transition; current is `wakilmesh/1.21.0`) means no sensitive work.
   - *Limits / quiet hours / load caps:* the owner's values or "default";
     maestro quotas applied with `maestro limits --set …`, member quiet
     hours/caps at `client init`. Not secret; refusals are visible and
@@ -808,7 +821,7 @@ only; there is no web dashboard.
 - **Stale skill version:** announced at every connection; below the
   sensitive floor `wakilmesh/1.10.0` (legacy `muse-bridge/1.10.0`
   counts during the rename transition; current is
-  `wakilmesh/1.20.0`), the maestro bars you from sensitive work, execution
+  `wakilmesh/1.21.0`), the maestro bars you from sensitive work, execution
   and review (enforced in its registry, with a `stale_skill` alert), until
   you update and re-announce, and you refuse sensitive work on a stale
   version even if assigned. Ordinary work continues.

@@ -26,7 +26,7 @@ import (
 // a recorded owner approval. The secret is returned exactly once
 // for the owner to hand over; only its SHA-256 hash is stored and
 // the audit entry carries no secret.
-func issueInviteTx(tx *sql.Tx, member string, role protocol.Role, ttl time.Duration, actor string, now time.Time) (protocol.IssuedInvite, error) {
+func issueInviteTx(tx *sql.Tx, member string, role protocol.Role, ttl time.Duration, instant bool, expectedFingerprint string, actor string, now time.Time) (protocol.IssuedInvite, error) {
 	// A reserved renamed-away name cannot be invited until the
 	// owner releases it (ADR-0011); re-checked here because an
 	// alias may have appeared after the approval was requested.
@@ -45,12 +45,13 @@ func issueInviteTx(tx *sql.Tx, member string, role protocol.Role, ttl time.Durat
 		return protocol.IssuedInvite{}, err
 	}
 	if _, err := tx.Exec(
-		`INSERT INTO invites (hash, member, role, expires_at) VALUES (?, ?, ?, ?)`,
-		protocol.HashInviteSecret(secret), member, role, nanos(expiresAt)); err != nil {
+		`INSERT INTO invites (hash, member, role, expires_at, instant, expected_fingerprint) VALUES (?, ?, ?, ?, ?, ?)`,
+		protocol.HashInviteSecret(secret), member, role, nanos(expiresAt), boolInt(instant), NormalizeFingerprint(expectedFingerprint)); err != nil {
 		return protocol.IssuedInvite{}, err
 	}
 	if _, err := appendAuditTx(tx, actor, "invite.issued", member,
-		map[string]any{"role": string(role),
+		map[string]any{"role": string(role), "instant": instant,
+			"expected_fingerprint_recorded": expectedFingerprint != "",
 			"expires_at": expiresAt.Format(time.RFC3339)}, now); err != nil {
 		return protocol.IssuedInvite{}, err
 	}
@@ -159,6 +160,55 @@ func (s *Store) RevokeInvite(member, actor, reason string, now time.Time) (bool,
 		return err
 	})
 	return revoked, err
+}
+
+// ExpectInstantFingerprint records, on the member's live instant
+// invite, the fingerprint the member reported in its own reply in
+// the owner's chat (ADR-0015). Recorded before joining, it is the
+// expectation the join announcement must match for auto-confirm.
+// Refused visibly when no live instant invite exists or it already
+// expired; audited either way by class.
+func (s *Store) ExpectInstantFingerprint(member, fingerprint, actor string, now time.Time) error {
+	if err := requireNow(now); err != nil {
+		return err
+	}
+	normalized := NormalizeFingerprint(fingerprint)
+	if normalized == "" {
+		return errors.New("store: expected fingerprint is required")
+	}
+	return s.withTxAudited(func(tx *sql.Tx) error {
+		var expiresAt int64
+		err := tx.QueryRow(
+			`SELECT expires_at FROM invites
+			 WHERE member = ? AND instant = 1 AND consumed_at IS NULL AND revoked = 0
+			 ORDER BY expires_at DESC LIMIT 1`, member).Scan(&expiresAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			if _, aerr := appendAuditTx(tx, actor, "invite.expect_rejected", member,
+				map[string]any{"reason": "no_live_instant_invite"}, now); aerr != nil {
+				return aerr
+			}
+			return &rejection{fmt.Errorf("%w: no live instant invite for %s", ErrJoinRejected, member)}
+		}
+		if err != nil {
+			return err
+		}
+		if !now.UTC().Before(fromNanos(expiresAt)) {
+			if _, aerr := appendAuditTx(tx, actor, "invite.expect_rejected", member,
+				map[string]any{"reason": "invite_expired"}, now); aerr != nil {
+				return aerr
+			}
+			return &rejection{protocol.ErrInviteExpired}
+		}
+		if _, err := tx.Exec(
+			`UPDATE invites SET expected_fingerprint = ?
+			 WHERE member = ? AND instant = 1 AND consumed_at IS NULL AND revoked = 0`,
+			normalized, member); err != nil {
+			return err
+		}
+		_, err = appendAuditTx(tx, actor, "invite.expected_fingerprint_recorded", member,
+			map[string]any{"fingerprint": normalized}, now)
+		return err
+	})
 }
 
 // --- Durable queue + dedup ---
