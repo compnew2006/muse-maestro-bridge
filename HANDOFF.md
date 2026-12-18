@@ -1,6 +1,28 @@
 # HANDOFF — WakilMesh execution record
 
-## Current status (English summary, 2026-12-15)
+## Current status (English summary, 2026-12-18)
+
+- **Separate team relay deployed (2026-12-18, owner order
+  05:30 Cairo):** a second, fully separate relay for a new
+  independent team runs on Contabo at
+  `https://wakilmesh2.alarkanlibrary.com` (DNS-only A record,
+  Let's Encrypt certificate expiring 2027-03-18, nginx vhost
+  backed up before the change and `nginx -t` verified before
+  reload). Isolation: its own system user
+  `wakilmesh-relay2`, systemd unit `wakilmesh-relay2`, state
+  `/var/lib/wakilmesh-relay2/relay.db` (0700/0600), loopback
+  port 127.0.0.1:8788, binary built from main `78a9fd3` at
+  `/opt/wakilmesh-team2/wakilmesh-relay`. The current team's
+  relay (`wakilmesh.alarkanlibrary.com`, port 8787), Odoo, and
+  mail were not touched and stayed healthy throughout. Proof:
+  `healthz` ok on both relays, and a throwaway `smoke-test`
+  mailbox join returned 200 with a token issued, then was
+  revoked. A one-time mailbox invite for the new team's
+  `maestro` (72h TTL, hash only in the new relay database) was
+  seeded and delivered inside the filled maestro install
+  prompt kept outside the repo at mode 0600; no invite value
+  is recorded here. The new team is not linked to the current
+  maestro in any way.
 
 - **v1.24.0 released and broadcast (2026-12-15):** release
   published from main `897af4e` with maestro/client linux/amd64,
